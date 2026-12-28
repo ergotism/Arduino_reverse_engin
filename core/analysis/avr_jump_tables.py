@@ -263,9 +263,14 @@ def find_jump_tables(insns: Mapping[int, Instruction], flash: Mapping[int, int])
             continue
         tables.entries[insn.target] = jump
         if insn.mnemonic.endswith("jmp"):
+            before = set(tables.words)
             targets = switch_targets(insns, flash, address, tables.words)
             if targets:
                 tables.sites[address] = (jump, targets)
+                # Цели по порядку записей именно этой таблицы — доказательство
+                # диспетчеризации у jmp-сайта (ключ — адрес перехода).
+                tables.ordered[address] = [tables.words[k]
+                                           for k in sorted(set(tables.words) - before)]
         else:
             targets = constructor_targets(insns, flash, address, tables.words)
             if targets:
