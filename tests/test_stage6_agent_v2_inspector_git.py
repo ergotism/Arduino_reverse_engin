@@ -315,7 +315,7 @@ def test_gui_stage4_widgets_and_mainwindow_integration(tmp_path: Path):
         config.save()
 
         win = MainWindow(toolchain=ToolchainPaths(), workspace_dir=tmp_path / "ws")
-        assert win.main_tabs.count() == 1  # v2: только placeholder, страницы — по требованию
+        assert win.main_tabs.count() == 2  # v2: placeholder + постоянная вкладка графа
         assert win.ai_dock.tabs.count() == 4
         assert win.git_window is not None
 

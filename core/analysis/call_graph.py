@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict, deque
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -65,60 +64,6 @@ class GraphData:
     nodes: Dict[str, GraphNode] = field(default_factory=dict)
     edges: List[GraphEdge] = field(default_factory=list)
     truncated: bool = False
-
-    def to_dict(self) -> Dict[str, Any]:
-        """Сериализация в JSON (файл графа проекта; открывается интерактивным холстом, не PNG)."""
-        return {
-            "kind": self.kind,
-            "title": self.title,
-            "truncated": self.truncated,
-            "nodes": {
-                nid: {
-                    "title": nd.title, "subtitle": nd.subtitle,
-                    "body_lines": list(nd.body_lines),
-                    "address_hex": nd.address_hex, "role": nd.role,
-                    "layer": int(nd.layer),
-                    "x": float(nd.x), "y": float(nd.y),
-                    "width": float(nd.width), "height": float(nd.height),
-                }
-                for nid, nd in self.nodes.items()
-            },
-            "edges": [
-                {"src": ed.src, "dst": ed.dst, "kind": ed.kind,
-                 "weight": int(ed.weight), "is_back_edge": bool(ed.is_back_edge)}
-                for ed in self.edges
-            ],
-        }
-
-    @classmethod
-    def from_dict(cls, data: Mapping[str, Any]) -> "GraphData":
-        """Обратная сборка из JSON файла графа (позиции сохраняются как есть)."""
-        gd = cls(kind=str(data.get("kind") or "call"),
-                 title=str(data.get("title") or ""),
-                 truncated=bool(data.get("truncated", False)))
-        for nid, raw in (data.get("nodes") or {}).items():
-            if not isinstance(raw, Mapping):
-                continue
-            gd.nodes[str(nid)] = GraphNode(
-                node_id=str(nid), title=str(raw.get("title") or nid),
-                subtitle=str(raw.get("subtitle") or ""),
-                body_lines=[str(x) for x in (raw.get("body_lines") or [])],
-                address_hex=str(raw.get("address_hex") or ""),
-                role=str(raw.get("role") or "normal"),
-                layer=int(raw.get("layer") or 0),
-                x=float(raw.get("x") or 0.0), y=float(raw.get("y") or 0.0),
-                width=float(raw.get("width") or 195.0),
-                height=float(raw.get("height") or 52.0),
-            )
-        for raw in data.get("edges") or []:
-            if isinstance(raw, Mapping) and raw.get("src") in gd.nodes and raw.get("dst") in gd.nodes:
-                gd.edges.append(GraphEdge(
-                    src=str(raw["src"]), dst=str(raw["dst"]),
-                    kind=str(raw.get("kind") or "call"),
-                    weight=int(raw.get("weight") or 1),
-                    is_back_edge=bool(raw.get("is_back_edge", False)),
-                ))
-        return gd
 
     def to_dot(self) -> str:
         """Экспортирует граф в текстовый формат Graphviz DOT."""
@@ -669,7 +614,7 @@ def layout_layered_graph(
             succs_map[ed.src].append(ed.dst)
             preds_map[ed.dst].append(ed.src)
 
-    for _ in range(4):
+    for _ in range(2):
         for r in range(1, max_layer + 1):
             prev_pos = {nid: i for i, nid in enumerate(layers_map[r - 1])}
             layers_map[r].sort(
@@ -691,30 +636,25 @@ def layout_layered_graph(
                 )
             )
 
-    # 3) Координаты (x, y): слои сверху вниз; широкий слой переносится
-    # под-слоями змейкой (иначе graph растягивается в километры по горизонтали
-    # и читать его целиком невозможно — пользователь смотрит вниз, не вбок).
-    max_row_w = 1500.0
+    # 3) Координаты (x, y), центрируем каждый слой по горизонтали
     cur_y = 24.0
     for r in range(max_layer + 1):
         row = layers_map[r]
         if not row:
             continue
+        row_h = 0.0
         for nid in row:
             nd = graph.nodes[nid]
             nd.width = node_w
             nd.height = node_h_base + len(nd.body_lines) * line_h
-        per_row = max(1, int((max_row_w + h_gap) // (node_w + h_gap)))
-        for start in range(0, len(row), per_row):
-            chunk = row[start:start + per_row]
-            chunk_h = max(graph.nodes[nid].height for nid in chunk)
-            total_w = len(chunk) * node_w + (len(chunk) - 1) * h_gap
-            cur_x = -total_w / 2.0
-            for nid in chunk:
-                nd = graph.nodes[nid]
-                nd.x = cur_x
-                nd.y = cur_y
-                cur_x += node_w + h_gap
-            cur_y += chunk_h + v_gap * 0.6
+            row_h = max(row_h, nd.height)
+        total_w = len(row) * node_w + (len(row) - 1) * h_gap
+        cur_x = -total_w / 2.0
+        for nid in row:
+            nd = graph.nodes[nid]
+            nd.x = cur_x
+            nd.y = cur_y
+            cur_x += node_w + h_gap
+        cur_y += row_h + v_gap
 
     return graph

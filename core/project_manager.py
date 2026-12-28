@@ -53,10 +53,9 @@ class ProjectManager:
         self.backup_dir: Path | None = None
         self.asm_dir: Path | None = None
         self.src_dir: Path | None = None
-        # Файловые артефакты проекта (v2): графы — graphs/*.json (интерактивный
-        # холст), офлайн-документация — docs/index.html, заметки — notes.md,
-        # строки прошивки — strings.txt (корень проекта).
-        self.graphs_dir: Path | None = None
+        # Файловые артефакты проекта (v2): офлайн-документация — docs/index.html,
+        # заметки — notes.md, строки прошивки — strings.txt (корень проекта).
+        # Граф файлом не является: это постоянная вкладка окна (см. GUI).
         self.docs_dir: Path | None = None
         self.metadata_file: Path | None = None
         # Диагностика последней загрузки analysis_db.json (см. load_analysis_db).
@@ -68,7 +67,6 @@ class ProjectManager:
         self.backup_dir = project_dir / "backup"
         self.asm_dir = project_dir / "disasm"
         self.src_dir = project_dir / "reconstructed_src"
-        self.graphs_dir = project_dir / "graphs"
         self.docs_dir = project_dir / "docs"
         self.metadata_file = project_dir / "project.json"
 
@@ -89,9 +87,9 @@ class ProjectManager:
     def _ensure_artifact_dirs(self) -> None:
         """Каталоги артефактов и заготовка notes.md (не затирает существующие)."""
         assert self.backup_dir and self.asm_dir and self.src_dir
-        assert self.graphs_dir and self.docs_dir
+        assert self.docs_dir
         for directory in (self.backup_dir, self.asm_dir, self.src_dir,
-                          self.graphs_dir, self.docs_dir):
+                          self.docs_dir):
             directory.mkdir(parents=True, exist_ok=True)
         notes = self.notes_file
         if notes is not None and not notes.exists():

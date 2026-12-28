@@ -105,8 +105,6 @@ class GraphWidget(QWidget):
     """Панель интерактивного графа вызовов (Call Graph) и CFG функции."""
 
     address_selected = Signal(str)
-    # Текущий GraphData перерисован — владелец окна сохраняет его JSON-файлом проекта.
-    graph_data_changed = Signal(object)
 
     def __init__(self, parent: Optional[QWidget] = None, *, theme_name: str = "dark"):
         super().__init__(parent)
@@ -223,22 +221,6 @@ class GraphWidget(QWidget):
         self.scene.setBackgroundBrush(QBrush(QColor(self._pal["editor_bg"])))
         self.lbl_status.setStyleSheet(f"font-size: 11px; color: {self._pal['text_muted']};")
         self._render_graph(self._current_graph)
-
-    def current_graph_data(self) -> GraphData:
-        return self._current_graph
-
-    def load_graph_data(self, gd: GraphData) -> None:
-        """Показать сохранённый граф (JSON файла проекта) как есть, с его позициями."""
-        self._current_graph = gd
-        self._selected_node_id = ""
-        mode_data = str(self.cmb_mode.currentData() or "")
-        if gd.kind != mode_data:
-            for idx in range(self.cmb_mode.count()):
-                if self.cmb_mode.itemData(idx) == gd.kind:
-                    self.cmb_mode.setCurrentIndex(idx)
-                    break
-        self._render_graph(gd)
-        self.fit_graph()
 
     def set_data(self, db: Optional[AnalysisDB], raw_asm: str) -> None:
         self._db = db
@@ -420,8 +402,7 @@ class GraphWidget(QWidget):
         sub_font = QFont("Consolas", 9)
         body_font = QFont("Consolas", 9)
 
-        # 1) Рёбра (обратные — разводим по отдельным дорожкам справа)
-        self._back_lanes: dict[str, int] = {}
+        # 1) Рёбра
         for ed in gd.edges:
             u = gd.nodes.get(ed.src)
             v = gd.nodes.get(ed.dst)
@@ -480,7 +461,6 @@ class GraphWidget(QWidget):
             f"{gd.title} — узлов: {len(gd.nodes)}, рёбер: {len(gd.edges)}{trunc}. "
             "Двойной клик по узлу → переход в ASM."
         )
-        self.graph_data_changed.emit(gd)
 
     def _edge_pen(self, ed: GraphEdge, *, highlighted: bool) -> QPen:
         col_hex = {
@@ -498,52 +478,30 @@ class GraphWidget(QWidget):
             pen.setStyle(Qt.PenStyle.DashLine)
         return pen
 
-    def _edge_path(self, u: GraphNode, v: GraphNode, is_back: bool) -> Tuple[QPainterPath, QPointF, float]:
-        """Угловая маршрутизация: прямые рёбра идут через канал между слоями
-        (вертикаль → горизонталь под углом → вертикаль в цель), поэтому связи
-        не проходят сквозь тела блоков; обратные — дорожками справа по своим
-        полосам, чтобы не слипались в одну дугу."""
+    @staticmethod
+    def _edge_path(u: GraphNode, v: GraphNode, is_back: bool) -> Tuple[QPainterPath, QPointF, float]:
         path = QPainterPath()
         if not is_back:
             p0 = QPointF(u.x + u.width / 2.0, u.y + u.height)
             p3 = QPointF(v.x + v.width / 2.0, v.y)
-            if p3.y() > p0.y() + 4.0:
-                mid_y = (p0.y() + p3.y()) / 2.0
-                p1 = QPointF(p0.x(), mid_y)
-                p2 = QPointF(p3.x(), mid_y)
-                path.moveTo(p0)
-                path.lineTo(p1)
-                path.lineTo(p2)
-                path.lineTo(p3)
-                angle = math.atan2(p3.y() - p2.y(), p3.x() - p2.x())
-                return path, p3, angle
-            # Тот же ряд (страховка): плавная кривая вниз-вверх
-            dy = max(24.0, abs(p3.y() - p0.y()) * 0.5 + 12.0)
+            dy = max(24.0, (p3.y() - p0.y()) * 0.5)
             c1 = QPointF(p0.x(), p0.y() + dy)
             c2 = QPointF(p3.x(), p3.y() - dy)
             path.moveTo(p0)
             path.cubicTo(c1, c2, p3)
             angle = math.atan2(p3.y() - c2.y(), p3.x() - c2.x())
             return path, p3, angle
-        # Обратное ребро — дорожка справа (каждое своё смещение по src)
-        lanes = getattr(self, "_back_lanes", None)
-        if lanes is None:
-            lanes = self._back_lanes = {}
-        lane = lanes.get(u.node_id, 0)
-        lanes[u.node_id] = lane + 1
-        if u.node_id == v.node_id:  # self-loop: петля справа от узла
-            rx = u.x + u.width + 30.0 + lane * 20.0
-            p0 = QPointF(u.x + u.width, u.y + u.height * 0.3)
-            p3 = QPointF(v.x + v.width, v.y + v.height * 0.7)
-        else:
-            rx = max(u.x + u.width, v.x + v.width) + 30.0 + lane * 20.0
-            p0 = QPointF(u.x + u.width, u.y + u.height * 0.5)
-            p3 = QPointF(v.x + v.width, v.y + v.height * 0.5)
+        # Обратное ребро — обходная дуга справа
+        p0 = QPointF(u.x + u.width, u.y + u.height * 0.5)
+        p3 = QPointF(v.x + v.width, v.y + v.height * 0.5)
+        bump = max(36.0, abs(p0.y() - p3.y()) * 0.25)
+        rx = max(p0.x(), p3.x()) + bump
+        c1 = QPointF(rx, p0.y())
+        c2 = QPointF(rx, p3.y())
         path.moveTo(p0)
-        path.lineTo(QPointF(rx, p0.y()))
-        path.lineTo(QPointF(rx, p3.y()))
-        path.lineTo(p3)
-        return path, p3, math.pi  # стрелка смотрит влево, в узел
+        path.cubicTo(c1, c2, p3)
+        angle = math.atan2(p3.y() - c2.y(), p3.x() - c2.x())
+        return path, p3, angle
 
     def focus_selected(self) -> None:
         if not self._selected_node_id or self._current_graph.kind != "call":
