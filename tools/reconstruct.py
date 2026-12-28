@@ -54,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-smt", action="store_true", help="не запускать SMT-проверку блоков (S3)")
     parser.add_argument("--smt-timeout-ms", type=int, default=5000,
                         help="таймаут SMT на блок, мс")
+    parser.add_argument("--no-dread", action="store_true",
+                        help="не запускать DREAD (лестница замен + хост-дифференциал + мутации)")
     parser.add_argument("--json-out", type=Path, default=None, help="куда записать JSON-отчёт")
     args = parser.parse_args(argv)
 
@@ -88,6 +90,11 @@ def main(argv: list[str] | None = None) -> int:
         generate_semantic=args.diagnostic_semantic,
         wrap_sketch_without_core=args.wrap_sketch,
         build_sketch=args.build_sketch,
+        mode=args.mode,
+        generate_pseudo_c=not args.no_pseudo_c,
+        run_smt_blocks=not args.no_smt,
+        smt_timeout_ms=args.smt_timeout_ms,
+        run_dread=not args.no_dread,
         original_hex=original_hex,
     )
     pipeline = ReconstructionPipeline(

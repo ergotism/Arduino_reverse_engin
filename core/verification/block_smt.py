@@ -12,8 +12,9 @@
 
 Проверяются только выходы: записываемые регистры и флаг C (остальные
 флаги лифтер не моделирует — честно указано в preconditions отчёта).
-CBMC добавлен как статус-зонд: харнесс генерации — следующий шаг, пока
-cbmc — только UNKNOWN с фиксированной причиной.
+CBMC-сторона: C-харнессы блоков генерируются всегда (кандидат — те же
+строки сайдкара, ожидание — независимая C-модель ASM), запускаются при
+наличии бинаря `cbmc`; без бинаря статус UNKNOWN с причиной, никогда PASS.
 """
 from __future__ import annotations
 
@@ -95,13 +96,14 @@ def smt_available() -> bool:
 
 
 def cbmc_status() -> dict[str, Any]:
-    """Зонд CBMC: бинарь может отсутствовать; харнесс пилота не генерируется."""
+    """Зонд CBMC: бинарь может отсутствовать, харнессы блоков генерируются
+    всегда (см. generate_cbmc_harness), запускаются — только при наличии."""
     path = shutil.which("cbmc")
     if path is None:
         return {"available": False, "status": "UNKNOWN",
-                "reason": "cbmc не найден в PATH (пилот S3: SMT-сторона)"}
+                "reason": "cbmc не найден в PATH; харнессы генерируются, проверка не запускается"}
     return {"available": True, "status": "UNKNOWN",
-            "reason": "cbmc найден; генерация харнесса блоков — следующий шаг S3"}
+            "reason": "cbmc найден; проверка блоков — run_cbmc_blocks"}
 
 
 # --- ASM-сторона: кодирование из ISA (независимо от лифтера) -----------------
@@ -441,7 +443,9 @@ def _def_use(mnemonic: str, ops: list[str]) -> tuple[set[int], set[int]]:
         return regs(ops[:1]) | {_CARRY_REG}, regs(ops[:1])
     if mn in ("rol", "ror"):
         return regs(ops[:1]) | {_CARRY_REG}, regs(ops[:1]) | {_CARRY_REG}
-    if mn in ("mov", "and", "or", "eor", "andi", "ori", "eori", "sbr", "cbr"):
+    if mn == "mov":
+        return regs(ops[:1]), regs(ops[1:2])
+    if mn in ("and", "or", "eor", "andi", "ori", "eori", "sbr", "cbr"):
         return regs(ops[:1]), regs(ops[:2])
     if mn in ("add", "sub", "subi"):
         return regs(ops[:1]) | {_CARRY_REG}, regs(ops[:2])
@@ -718,15 +722,281 @@ def _check_block(entry: int, records: list[dict[str, Any]], timeout_ms: int) -> 
     return result
 
 
+# --- CBMC: харнессы блоков и запуск при наличии бинаря -------------------------
+
+def _c_asm_statements(records: list[dict[str, Any]]) -> list[str]:
+    """C-модель ASM-блока (переменные a_rN/a_C, временные _w/_c/_sw)."""
+    out: list[str] = []
+
+    def reg_name(i, ops):
+        r = _reg(ops[i]) if len(ops) > i else None
+        if r is None:
+            raise _ParseError(f"нет регистра в операнде {i}")
+        return f"a_r{r}"
+
+    def imm_of(i, ops):
+        v = _imm(ops[i]) if len(ops) > i else None
+        if v is None:
+            raise _ParseError(f"нет непосредственного операнда {i}")
+        return v & 0xFF
+
+    for rec in records:
+        mn = str(rec["mnemonic"]).lower()
+        ops = _operands_of(rec)
+        if mn == "nop":
+            continue
+        if mn == "ldi":
+            out.append(f"a_r{_reg(ops[0])} = 0x{imm_of(1, ops):02X}u;")
+        elif mn == "mov":
+            out.append(f"{reg_name(0, ops)} = {reg_name(1, ops)};")
+        elif mn == "clr":
+            out.append(f"{reg_name(0, ops)} = 0u;")
+        elif mn == "ser":
+            out.append(f"{reg_name(0, ops)} = 0xFFu;")
+        elif mn == "sec":
+            out.append("a_C = 1u;")
+        elif mn == "clc":
+            out.append("a_C = 0u;")
+        elif mn in ("inc", "dec"):
+            sign = "+" if mn == "inc" else "-"
+            out.append(f"{reg_name(0, ops)} = (uint8_t)({reg_name(0, ops)} {sign} 1u);")
+        elif mn == "neg":
+            d = reg_name(0, ops)
+            out += [f"_w = {d};", f"{d} = (uint8_t)(0u - _w);", f"a_C = (_w != 0u);"]
+        elif mn == "com":
+            d = reg_name(0, ops)
+            out += [f"{d} = (uint8_t)~{d};", "a_C = 1u;"]
+        elif mn == "swap":
+            d = reg_name(0, ops)
+            out.append(f"_w = {d};")
+            out.append(f"{d} = (uint8_t)((_w << 4) | (_w >> 4));")
+        elif mn in ("lsl", "lsr", "asr", "rol", "ror"):
+            d = reg_name(0, ops)
+            if mn == "lsl":
+                out += [f"_w = {d};", "a_C = ((_w >> 7) & 1u);", f"{d} = (uint8_t)(_w << 1);"]
+            elif mn == "lsr":
+                out += [f"_w = {d};", "a_C = (_w & 1u);", f"{d} = (uint8_t)(_w >> 1);"]
+            elif mn == "asr":
+                out += [f"_sw = (int8_t){d};", "a_C = ((unsigned)_sw & 1u);",
+                        f"{d} = (uint8_t)(_sw >> 1);"]
+            elif mn == "rol":
+                out += [f"_w = {d};", "_c = a_C;", "a_C = ((_w >> 7) & 1u);",
+                        f"{d} = (uint8_t)((_w << 1) | _c);"]
+            else:
+                out += [f"_w = {d};", "_c = a_C;", "a_C = (_w & 1u);",
+                        f"{d} = (uint8_t)((_w >> 1) | (_c << 7));"]
+        elif mn == "tst":
+            continue
+        elif mn == "cp":
+            out.append(f"a_C = ({reg_name(0, ops)} < {reg_name(1, ops)});")
+        elif mn == "cpi":
+            out.append(f"a_C = ({reg_name(0, ops)} < 0x{imm_of(1, ops):02X}u);")
+        elif mn == "cpc":
+            out.append(f"_w = (unsigned){reg_name(1, ops)} + a_C;")
+            out.append(f"a_C = ((unsigned){reg_name(0, ops)} < _w);")
+        elif mn in ("add", "adc", "sub", "sbc", "and", "or", "eor",
+                    "andi", "ori", "eori", "subi", "sbci", "sbr", "cbr"):
+            d = reg_name(0, ops)
+            chained = mn in ("adc", "sbc", "sbci")
+            out.append("_c = a_C;" if chained else "_c = 0u;")
+            if mn in ("add", "adc", "sub", "sbc", "and", "or", "eor"):
+                s = reg_name(1, ops)
+            else:
+                k = imm_of(1, ops)
+                if mn == "cbr":
+                    k = (~k) & 0xFF
+                s = f"0x{k:02X}u"
+            if mn in ("add", "adc"):
+                out.append(f"_w = (unsigned){d} + (unsigned)({s}) + _c;")
+                out.append(f"{d} = (uint8_t)_w;")
+                out.append("a_C = (_w > 0xFFu);")
+            elif mn in ("sub", "sbc", "subi", "sbci"):
+                out.append(f"_w = (unsigned)({s}) + _c;")
+                out.append(f"a_C = ((unsigned){d} < _w);")
+                out.append(f"{d} = (uint8_t)({d} - ({s}) - _c);")
+            elif mn in ("and", "andi", "sbr", "cbr"):
+                out.append(f"{d} = (uint8_t)({d} & ({s}));")
+            elif mn in ("or", "ori"):
+                out.append(f"{d} = (uint8_t)({d} | ({s}));")
+            else:
+                out.append(f"{d} = (uint8_t)({d} ^ ({s}));")
+        else:
+            raise _ParseError(f"CBMC-модель не поддерживает {mn}")
+    return out
+
+
+def _block_io_maps(records: list[dict[str, Any]]):
+    """(live-in регистры, читается ли C, последние определения, посл. определение C)."""
+    written: set[int] = set()
+    live_in: set[int] = set()
+    carry_read = False
+    last_def: dict[int, int] = {}
+    last_carry: Optional[int] = None
+    for rec in records:
+        mn = str(rec["mnemonic"]).lower()
+        defs, uses = _def_use(mn, _operands_of(rec))
+        for u in uses:
+            if u == _CARRY_REG:
+                if _CARRY_REG not in written:
+                    carry_read = True
+            elif u not in written:
+                live_in.add(u)
+        for d in defs:
+            written.add(d)
+            if d == _CARRY_REG:
+                last_carry = int(rec["address"])
+            else:
+                last_def[d] = int(rec["address"])
+    return live_in, carry_read, last_def, last_carry
+
+
+def generate_cbmc_harness(entry: int, records: list[dict[str, Any]]) -> str:
+    """C-харнесс блока: кандидатные строки сайдкара + C-модель ASM + assert'ы."""
+    live_in, carry_read, last_def, last_carry = _block_io_maps(records)
+    lhs_names: list[str] = []
+    defined: set[str] = set()
+    input_vars: list[str] = []
+    cand_lines: list[str] = []
+    ident_re = re.compile(r"[A-Za-z_]\w*")
+    casts = set(_CAST_TYPES)
+    for rec in records:
+        for line in rec.get("cpp", []) or []:
+            text = str(line).strip()
+            if not text or text.startswith("/*"):
+                continue
+            m = _ASSIGN_RE.match(text)
+            if not m:
+                raise _ParseError(f"строка кандидата не присваивание: {text!r}")
+            lhs, expr = m.group(1), m.group(2)
+            expr_no_lits = re.sub(
+                r"(?<![A-Za-z_0-9])0[xX][0-9A-Fa-f]+|(?<![A-Za-z_0-9])\d+\b", " ", expr)
+            for name in ident_re.findall(expr_no_lits):
+                if name not in casts and name not in defined and name not in input_vars:
+                    input_vars.append(name)
+            if lhs not in lhs_names:
+                lhs_names.append(lhs)
+            if lhs not in input_vars:
+                defined.add(lhs)
+            cand_lines.append(text)
+    lines = [
+        "/* CBMC-харнесс блока (S3): кандидат = строки сайдкара лифтера,",
+        "   ожидание = C-модель ASM из ISA. Входы — nondet. */",
+        "#include <stdint.h>",
+        "extern uint8_t nondet_u8(void);",
+        "int main(void) {",
+        "  unsigned _w = 0u; unsigned _c = 0u; int _sw = 0;",
+    ]
+    for r in sorted(live_in):
+        lines.append(f"  uint8_t a_r{r} = nondet_u8();")
+    lines.append("  uint8_t a_C = (uint8_t)(nondet_u8() & 1u);")
+    all_vars = list(dict.fromkeys(lhs_names + input_vars))
+    for name in all_vars:
+        if name not in ("_w", "_c", "_sw"):
+            lines.append(f"  uint8_t {name} = 0u;")
+    for name in input_vars:
+        mapped = _var_to_asm_input(name)
+        if mapped is None:
+            raise _ParseError(f"переменная кандидата {name!r} не отображается на вход ASM")
+        kind, number = mapped
+        init = "a_C" if kind == "carry" else f"a_r{number}"
+        if f"a_r{number}" not in "\n".join(lines) and kind == "reg" and number not in live_in:
+            lines.append(f"  uint8_t a_r{number} = nondet_u8();")
+        lines.append(f"  {name} = {init};")
+    lines += [f"  {ln}" for ln in cand_lines]
+    lines += [f"  {ln}" for ln in _c_asm_statements(records)]
+    for reg_no, def_addr in sorted(last_def.items()):
+        cand = f"v_0x{def_addr:04X}_r{reg_no}"
+        if cand not in all_vars:
+            cand = f"r{reg_no}" if f"r{reg_no}" in all_vars else None
+        if cand is not None:
+            lines.append(
+                f'  __CPROVER_assert((unsigned){cand} == (unsigned)a_r{reg_no}, "r{reg_no}");')
+    if last_carry is not None:
+        cand = f"v_0x{last_carry:04X}_C"
+        if cand in all_vars:
+            lines.append(f'  __CPROVER_assert((unsigned){cand} == (unsigned)a_C, "C");')
+    lines.append("  return 0;")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def run_cbmc_blocks(sidecar: dict[int, list[dict[str, Any]]], program: Any = None,
+                    *, timeout_s: int = 30) -> dict[str, Any]:
+    """CBMC по блокам: нет бинаря — UNKNOWN с подсчитанными харнессами."""
+    import subprocess
+    import tempfile
+    from pathlib import Path as _Path
+
+    blocks = _segment_blocks(sidecar, program)
+    cbmc_path = shutil.which("cbmc")
+    results: list[dict[str, Any]] = []
+    harnesses = 0
+    if cbmc_path is None:
+        for entry, records in blocks:
+            try:
+                generate_cbmc_harness(entry, records)
+                harnesses += 1
+                reason = "cbmc не найден в PATH; харнесс сгенерирован, проверка не запускалась"
+            except _ParseError as exc:
+                reason = f"харнесс не сгенерирован: {exc}"
+            results.append({
+                "entry": f"0x{entry:04X}", "start": f"0x{int(records[0]['address']):04X}",
+                "status": "UNKNOWN", "reason": reason,
+            })
+        return {"available": False, "status": "UNKNOWN",
+                "reason": "cbmc не найден в PATH (харнессы генерируются офлайн)",
+                "harnesses": harnesses, "blocks": results}
+    for entry, records in blocks:
+        item = {"entry": f"0x{entry:04X}",
+                "start": f"0x{int(records[0]['address']):04X}", "status": "UNKNOWN"}
+        try:
+            harness = generate_cbmc_harness(entry, records)
+        except _ParseError as exc:
+            item["reason"] = f"харнесс не сгенерирован: {exc}"
+            results.append(item)
+            continue
+        harnesses += 1
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = _Path(tmp) / "block.c"
+                path.write_text(harness, encoding="utf-8")
+                proc = subprocess.run(
+                    [cbmc_path, str(path), "--function", "main"],
+                    capture_output=True, text=True, timeout=timeout_s)
+            output = (proc.stdout or "") + (proc.stderr or "")
+            if "VERIFICATION SUCCESSFUL" in output:
+                item.update(status="CBMC_PROVEN", reason="CBMC: VERIFICATION SUCCESSFUL")
+            elif "VERIFICATION FAILED" in output:
+                item.update(status="CBMC_FAILED", reason="CBMC: VERIFICATION FAILED (контрпример в выводе cbmc)")
+            else:
+                item["reason"] = f"cbmc завершился без вердикта (rc={proc.returncode})"
+        except subprocess.TimeoutExpired:
+            item["reason"] = f"cbmc не уложился в {timeout_s} с"
+        except Exception as exc:  # запуск cbmc не должен ронять отчёт
+            item["reason"] = f"cbmc не запустился: {exc}"
+        results.append(item)
+    statuses = [r["status"] for r in results]
+    if results and all(s == "CBMC_PROVEN" for s in statuses):
+        overall = "CBMC_PROVEN"
+    elif any(s == "CBMC_FAILED" for s in statuses):
+        overall = "CBMC_FAILED"
+    else:
+        overall = "UNKNOWN"
+    return {"available": True, "status": overall, "harnesses": harnesses, "blocks": results}
+
+
 def check_blocks(sidecar: dict[int, list[dict[str, Any]]],
-                 *, timeout_ms: int = 5000, program: Any = None) -> BlockEquivalenceReport:
+                 *, timeout_ms: int = 5000, program: Any = None,
+                 run_cbmc: bool = True) -> BlockEquivalenceReport:
     """Эквивалентность блоков по сайдкару строгого лифтинга.
 
     `program` (IRProgram) нужен для точной сегментации по меткам: из одного
-    сайдкара цели структурирующих ветвей не восстановить."""
+    сайдкара цели структурирующих ветвей не восстановить. CBMC-сторона:
+    харнессы генерируются всегда, запускаются при наличии бинаря."""
     report = BlockEquivalenceReport(z3_available=z3 is not None, cbmc=cbmc_status())
     if not sidecar:
         return report
     for entry, records in _segment_blocks(sidecar, program):
         report.blocks.append(_check_block(entry, records, timeout_ms))
+    report.cbmc = run_cbmc_blocks(sidecar, program) if run_cbmc else cbmc_status()
     return report

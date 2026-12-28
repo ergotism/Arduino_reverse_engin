@@ -38,12 +38,14 @@ from core.analysis.pin_usage import PinReport, analyze_pins
 from core.analysis.pseudo_c import build_pseudo_c
 from core.artifacts import (
     ArtifactRegistry, KIND_ASM, KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
-    KIND_EVIDENCE, KIND_IR, KIND_PSEUDO_C, KIND_SKETCH, KIND_SMT_REPORT,
+    KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR, KIND_MERGED_CPP,
+    KIND_PSEUDO_C, KIND_SKETCH, KIND_SMT_REPORT,
     KIND_SKETCH_NATIVE, KIND_SKETCH_SEMANTIC, KIND_CPP_IR, KIND_REPORT, KIND_ARDUINO_HEX,
     VERDICT_BUILD_OK, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
     sha256_file, sha256_text,
 )
 from core.verification.block_smt import check_blocks
+from core.verification.dread import run_dread
 
 PIPELINE_GENERATOR = "reconstruction_pipeline"
 PIPELINE_GENERATOR_VERSION = "1"
@@ -89,6 +91,10 @@ class PipelineOptions:
     generate_pseudo_c: bool = True
     run_smt_blocks: bool = True
     smt_timeout_ms: int = 5000
+    # S4: DREAD (лестница замен + хост-дифференциал + мутации SMT).
+    run_dread: bool = True
+    dread_coverage_threshold: float = 0.8
+    dread_max_mutants: int = 200
     wrap_sketch_without_core: bool = False
     build_sketch: bool = False
     original_sha256: str = ""
@@ -109,6 +115,7 @@ class PipelineReport:
     mode: str = ""
     dual_track: dict[str, Any] = field(default_factory=dict)
     smt: dict[str, Any] = field(default_factory=dict)
+    dread: dict[str, Any] = field(default_factory=dict)
     sketch_dir: str = ""
     hex_path: str = ""
     summary: str = ""
@@ -125,6 +132,7 @@ class PipelineReport:
             "mode": self.mode,
             "dual_track": self.dual_track,
             "smt": self.smt,
+            "dread": self.dread,
             "sketch_dir": self.sketch_dir,
             "hex_path": self.hex_path,
         }
@@ -495,6 +503,71 @@ class ReconstructionPipeline:
             except Exception as exc:
                 self._stage("smt_blocks", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
                             f"SMT не выполнился: {exc}", started=started)
+
+        # 4e) S4: DREAD — лестница замен, эмуляция+сравнение, мутации ----------------
+        started = time.monotonic()
+        if not opts.run_dread:
+            self._stage("dread", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "DREAD отключён опцией", started=started)
+        else:
+            try:
+                _strict = strict_lift if strict_lift is not None else lift_program(
+                    self.program, semantic=False)
+                _heur = build_heuristic_cpp(self.program, f_cpu=self.f_cpu)
+                _dread = run_dread(
+                    self.program, _strict, _heur,
+                    smt_blocks=(self.report.smt or {}).get("blocks"),
+                    smt_timeout_ms=opts.smt_timeout_ms,
+                    coverage_threshold=opts.dread_coverage_threshold,
+                    max_mutants=opts.dread_max_mutants)
+                self.report.dread = {k: v for k, v in _dread.items() if k != "merged_code"}
+                self.report.dread["merged_code_sha256"] = sha256_text(_dread["merged_code"])
+                dread_id = ""
+                if self.report.sketch_dir:
+                    merged_path = Path(self.report.sketch_dir) / "merged.cpp"
+                    merged_path.write_text(_dread["merged_code"], encoding="utf-8")
+                    self.registry.register_file(
+                        KIND_MERGED_CPP, merged_path, inputs=dual_inputs,
+                        generator="dread_merged", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified")
+                    dread_path = Path(self.report.sketch_dir) / "dread_report.json"
+                    dread_path.write_text(
+                        json.dumps(self.report.dread, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+                    dread_id = self.registry.register_file(
+                        KIND_DREAD_REPORT, dread_path, inputs=dual_inputs,
+                        generator="dread", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified").id
+                else:
+                    self.registry.register_text(
+                        KIND_MERGED_CPP, _dread["merged_code"], inputs=dual_inputs,
+                        generator="dread_merged", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified")
+                    dread_id = self.registry.register_text(
+                        KIND_DREAD_REPORT,
+                        json.dumps(self.report.dread, ensure_ascii=False, indent=2) + "\n",
+                        inputs=dual_inputs, generator="dread", mcu=self.mcu_type,
+                        f_cpu=self.f_cpu, board_id=opts.board_id, status="unverified").id
+                _d2 = _dread.get("dread2") or {}
+                _d3 = _dread.get("dread3") or {}
+                _detail = (
+                    f"DREAD {_dread['verdict']}: функций сравнено "
+                    f"{_d2.get('compared', 0)}, покрытие "
+                    f"{(_dread.get('coverage_ratio') or 0):.2f}, мутантов убито "
+                    f"{_d3.get('killed', 0)}/{_d3.get('evaluated', 0)} "
+                    f"(kill-rate {_d3.get('kill_rate')})")
+                if _dread["problems"]:
+                    _detail += "; " + "; ".join(_dread["problems"][:2])
+                if _dread["verdict"] == "PASS":
+                    self._stage("dread", STAGE_OK, VERDICT_PASS, _detail, dread_id, started)
+                elif _dread["verdict"] == "FAIL":
+                    self._stage("dread", STAGE_FAILED, VERDICT_FAIL, _detail, dread_id, started)
+                else:
+                    self._stage("dread", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                                _detail, dread_id, started)
+            except Exception as exc:
+                self._stage("dread", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            f"DREAD не выполнился: {exc}", started=started)
 
         # 5) Сборка скетча ------------------------------------------------------------
         started = time.monotonic()

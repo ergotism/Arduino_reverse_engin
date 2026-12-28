@@ -17,13 +17,20 @@
 - ``sem_isr_plain`` — тело ISR обычной функцией (medium): в скетче это
   станет ``ISR(...)``, здесь вектор не доказан;
 - ``stub_body`` — пустая функция без инструкций (low), тело не выдумывается.
+- ``progmem_table`` — Z-арифметика lpm свёрнута в именованную таблицу
+  `static const uint8_t table[] PROGMEM` (medium);
+- ``sram_counter`` — ISR-инкрементируемый 16-битный счётчик назван
+  `ticks`/`countdown` (medium), байтовые доступы переписаны на него;
+- ``sram_coalesce`` / ``sram_name`` — смежные SRAM-байты слиты в массив
+  `g_sram_0x…[]`, одиночные переименованы (medium/low);
+- ``isr_frame_fold`` — push/pop и SREG-сохранение ISR свёрнуты (medium).
 """
 from __future__ import annotations
 
 import copy as _copy
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from core.analysis.arduino_semantic import _sequence, _split_liftoff, _transliterate_function
 from core.analysis.ir_native_cpp import STATUS_FALLBACK, STATUS_OK, lift_program
@@ -57,6 +64,9 @@ class HeuristicResult:
     guesses: list[Guess] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
     provenance: dict[int, str] = field(default_factory=dict)  # entry -> technique
+    sections: dict[int, str] = field(default_factory=dict)  # entry -> финальный текст тела
+    translit_prototypes: dict[int, str] = field(default_factory=dict)  # entry -> строка прототипа
+    sram_refs: dict[int, dict[str, Any]] = field(default_factory=dict)  # addr -> план переименования
 
     def has_todo(self) -> bool:
         return "TODO(native)" in self.code
@@ -67,6 +77,7 @@ class HeuristicResult:
             "problems": list(self.problems),
             "provenance": {f"0x{e:04X}": t for e, t in sorted(self.provenance.items())},
             "todo_free": not self.has_todo(),
+            "sram_refs": {f"0x{a:04X}": dict(info) for a, info in sorted(self.sram_refs.items())},
         }
 
 
@@ -128,6 +139,9 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
     }
 
     sections: list[str] = []
+    section_by_entry: dict[int, str] = {}
+    translit_prototype_by_entry: dict[int, str] = {}
+    replaced_translit: set[int] = set()
     extra_prototypes: list[str] = []
     for entry in sorted(program.functions):
         fn = program.functions[entry]
@@ -150,7 +164,9 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
                                             "тело ISR обычной функцией; вектор в C++-программе не доказан"))
                 block = [block[0] + "  // GUESS sem_isr_plain"] + list(block[1:])
             result.provenance[entry] = "strict_lift"
-            sections.append("\n".join(block))
+            section_text = "\n".join(block)
+            sections.append(section_text)
+            section_by_entry[entry] = section_text
             continue
 
         # fallback / partial: тело целиком транслитерацией (без TODO).
@@ -167,8 +183,11 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
             result.problems.append(
                 f"0x{entry:04X} {orig_name}: тело не восстановлено даже эвристически (stub)")
             sections.append(stub)
+            section_by_entry[entry] = stub
             continue
         extra_prototypes.append(block[1] + ";")
+        translit_prototype_by_entry[entry] = block[1] + ";"
+        replaced_translit.add(entry)
         result.guesses.append(Guess(
             entry, entry, "sem_transliteration", "medium",
             f"лифтер: {status}" + (f" ({reason})" if reason else "")))
@@ -176,7 +195,63 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
             result.guesses.append(Guess(entry, entry, "sem_isr_plain", "medium",
                                         "ISR перенесена транслитерацией обычной функцией"))
         result.provenance[entry] = "sem_transliteration"
-        sections.append("\n".join(block))
+        section_text = "\n".join(block)
+        sections.append(section_text)
+        section_by_entry[entry] = section_text
+
+    # --- S2 v2: ISR-кадр, PROGMEM-таблицы, SRAM-имена ---------------------------
+    extra_globals: list[str] = []
+    for entry in sorted(section_by_entry):
+        fn = program.functions[entry]
+        if result.provenance.get(entry) == "sem_transliteration" and getattr(fn, "is_isr", False):
+            folded, did_fold = _fold_isr_frame(section_by_entry[entry])
+            if did_fold:
+                section_by_entry[entry] = folded
+                result.guesses.append(Guess(
+                    entry, entry, "isr_frame_fold", "medium",
+                    "push/pop и SREG-сохранение ISR свёрнуты (контекст даёт железо)"))
+    table_infos: dict[int, dict[str, Any]] = {}
+    for entry in sorted(section_by_entry):
+        if result.provenance.get(entry) != "strict_lift":
+            continue
+        if "pgm_read_byte" not in section_by_entry[entry]:
+            continue
+        info = _detect_progmem_table(program, entry)
+        if info is not None:
+            table_infos[entry] = info
+    if table_infos:
+        bases = sorted({info["base"] for info in table_infos.values()})
+        names_by_base = {
+            base: ("table" if len(bases) == 1 else f"table_0x{base:04X}") for base in bases
+        }
+        emitted_bases: set[int] = set()
+        for entry, info in sorted(table_infos.items()):
+            base = info["base"]
+            table_name = names_by_base[base]
+            if base not in emitted_bases:
+                emitted_bases.add(base)
+                values = ", ".join(f"0x{b:02X}" for b in info["bytes"])
+                extra_globals.append(
+                    f"static const uint8_t {table_name}[] PROGMEM = {{{values}}};"
+                    f"  /* GUESS progmem_table @0x{base:04X} */")
+            rewritten = _rewrite_progmem_section(
+                section_by_entry[entry], entry, table_name, info)
+            if rewritten is not None:
+                section_by_entry[entry] = rewritten
+                result.guesses.append(Guess(
+                    entry, entry, "progmem_table", "medium",
+                    f"lpm-таблица @{base:04X} ({len(info['bytes'])} байт) named {table_name}"))
+    sections = [section_by_entry[e] for e in sorted(section_by_entry)]
+    sram_refs, sram_guesses = _detect_sram_claims(
+        program, list(prologue) + sections)
+    result.guesses.extend(sram_guesses)
+    result.sram_refs = sram_refs
+    if sram_refs:
+        sections = [_transform_sram_text(s, sram_refs) for s in sections]
+        section_by_entry = {e: _transform_sram_text(t, sram_refs)
+                            for e, t in section_by_entry.items()}
+    result.sections = dict(section_by_entry)
+    result.translit_prototypes = dict(translit_prototype_by_entry)
 
     lines = [
         "// Эвристический C++-трек (план v2 §S2): полная программа из того же IR.",
@@ -194,7 +269,25 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
     # стак-хелпер и прототипы strict_lift-функций (дубли с транслитерацией
     # отфильтрованы ниже по имени).
     clean_prologue = [ln for ln in prologue if ln.strip() != "#include <stdint.h>"]
+    # Прототипы лифтера для тел, заменённых транслитерацией, дублируют
+    # translit-прототипы с другой сигнатурой — убираем лифтерные.
+    if replaced_translit:
+        drop_re = re.compile(
+            r"^static\s+\w+\s+fn_0x([0-9A-Fa-f]+)\s*\(")
+        clean_prologue = [
+            ln for ln in clean_prologue
+            if not (m := drop_re.match(ln.strip()))
+            or int(m.group(1), 16) not in replaced_translit
+        ]
+    if sram_refs:
+        clean_prologue = _transform_sram_decls(clean_prologue, sram_refs)
     lines += clean_prologue
+    if extra_globals:
+        lines += extra_globals + [""]
+        if not any("#include <avr/pgmspace.h>" in ln for ln in lines):
+            at = next((i for i, ln in enumerate(lines)
+                       if ln.strip() == "#include <avr/interrupt.h>"), 4)
+            lines.insert(at + 1, "#include <avr/pgmspace.h>")
     if translit_ctx["defines"]:
         lines += sorted(translit_ctx["defines"])
     # ctx["uses_stack"] транслитерации живёт в локальной копии ctx и сюда не
@@ -208,3 +301,336 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
         lines.append(section)
     result.code = "\n".join(lines) + "\n"
     return result
+
+
+# --- S2 v2: сворачивание ISR, PROGMEM-таблицы, SRAM-имена ------------------------
+
+def _try_int(token: Any) -> Optional[int]:
+    try:
+        return int(str(token).strip(), 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _flash_byte(program: Any, address: int) -> Optional[int]:
+    flash = getattr(program, "flash", None)
+    if flash is None:
+        return None
+    value = None
+    try:
+        value = flash.get(address) if hasattr(flash, "get") else (
+            flash[address] if 0 <= address < len(flash) else None)
+    except Exception:
+        return None
+    return (int(value) & 0xFF) if value is not None else None
+
+
+def _fold_isr_frame(section: str) -> tuple[str, bool]:
+    """Убрать push/pop стековой рамки транслитерации и SREG-сейв ISR."""
+    lines = section.splitlines()
+    if not any("__sem_stack[" in ln for ln in lines):
+        return section, False
+    out: list[str] = []
+    for ln in lines:
+        if "__sem_stack[" in ln:
+            continue
+        if re.match(r"\s*r\d+\s*=\s*REG_IO_0x3F\s*;", ln):  # сохранение SREG
+            continue
+        if re.match(r"\s*SREG\s*=\s*r\d+\s*;", ln):  # восстановление SREG
+            continue
+        out.append(ln)
+    for i, ln in enumerate(out):
+        if ln.strip() == "{":
+            out.insert(i + 1,
+                       "    /* GUESS isr_frame_fold: push/pop и SREG-сохранение свёрнуты */")
+            break
+    return "\n".join(out), True
+
+
+def _detect_progmem_table(program: Any, entry: int) -> Optional[dict[str, Any]]:
+    """Паттерн: andi idx,mask; …; lpm rD,Z при Z = base+idx (шаг 1)."""
+    seq = _sequence(program, entry)
+    lpm_at = [i for i, (_a, mn, _o, _r) in enumerate(seq) if mn == "lpm"]
+    if len(lpm_at) != 1:
+        return None
+    lpm_idx = lpm_at[0]
+    for ai, (_a, mn, ops, _r) in enumerate(seq[:lpm_idx]):
+        if mn != "andi" or len(ops) != 2:
+            continue
+        m = re.fullmatch(r"r(\d+)", ops[0].strip())
+        mask = _try_int(ops[1])
+        if not m or mask is None or mask <= 0 or mask & (mask + 1):
+            continue
+        idx_reg = int(m.group(1))
+        addresses: list[int] = []
+        ok = True
+        for idx in range(mask + 1):
+            regs: dict[int, int] = {idx_reg: idx}
+            carry = 0
+            for (_a2, mn2, ops2, _r2) in seq[ai + 1:lpm_idx]:
+                advanced = _simulate_z_step_full(mn2, ops2, regs, carry)
+                if advanced is None:
+                    ok = False
+                    break
+                regs, carry = advanced
+            if not ok or 30 not in regs or 31 not in regs:
+                ok = False
+                break
+            addresses.append((regs[31] << 8) | regs[30])
+        if not ok:
+            continue
+        if any(addresses[i + 1] != addresses[i] + 1 for i in range(len(addresses) - 1)):
+            continue
+        data = [_flash_byte(program, a) for a in addresses]
+        if any(b is None for b in data):
+            continue
+        return {"base": addresses[0], "bytes": data, "mask": mask, "idx_reg": idx_reg}
+    return None
+
+
+def _simulate_z_step_full(mnemonic: str, ops: list[str], regs: dict[int, int],
+                          carry: int) -> Optional[tuple[dict[int, int], int]]:
+    """Конкретная симуляция Z-вычисления; None — шаг вне семейства."""
+
+    def reg_no(token: str) -> Optional[int]:
+        m = re.fullmatch(r"r(\d+)", token.strip())
+        return int(m.group(1)) if m else None
+
+    def need(r: Optional[int]) -> Optional[int]:
+        return regs.get(r) if r is not None else None
+
+    mn = mnemonic
+    if mn == "mov" and len(ops) == 2:
+        d, s = reg_no(ops[0]), need(reg_no(ops[1]))
+        if d is None or s is None:
+            return None
+        regs[d] = s
+        return regs, carry
+    if mn == "ldi" and len(ops) == 2:
+        d, k = reg_no(ops[0]), _try_int(ops[1])
+        if d is None or k is None:
+            return None
+        regs[d] = k & 0xFF
+        return regs, carry
+    if mn == "clr" and ops:
+        d = reg_no(ops[0])
+        if d is None:
+            return None
+        regs[d] = 0
+        return regs, carry
+    if mn in ("subi", "sbci", "addi", "adc") and len(ops) == 2:
+        # addi в AVR нет — оставлено только для полноты таблицы
+        d = reg_no(ops[0])
+        v = need(d)
+        if d is None or v is None:
+            return None
+        if mn == "adc":
+            s = need(reg_no(ops[1]))
+            if s is None:
+                return None
+            total = v + s + carry
+            regs[d] = total & 0xFF
+            return regs, 1 if total > 0xFF else 0
+        k = _try_int(ops[1])
+        if k is None:
+            return None
+        if mn == "subi":
+            regs[d] = (v - k) & 0xFF
+            return regs, 1 if v < k else 0
+        total = k + carry  # sbci
+        regs[d] = (v - total) & 0xFF
+        return regs, 1 if v < total else 0
+    if mn == "andi" and len(ops) == 2:
+        d, k = reg_no(ops[0]), _try_int(ops[1])
+        v = need(d)
+        if d is None or k is None or v is None:
+            return None
+        regs[d] = v & k
+        return regs, carry
+    return None
+
+
+def _rewrite_progmem_section(section: str, entry: int, table_name: str,
+                             info: Mapping[str, Any]) -> Optional[str]:
+    lines = section.splitlines()
+    if not lines:
+        return None
+    sig_idx = next(
+        (i for i, ln in enumerate(lines)
+         if ln.startswith("static ") and f"fn_0x{entry:04X}(" in ln), None)
+    if sig_idx is None:
+        return None
+    idx_param = f"in_r{info['idx_reg']}"
+    if idx_param not in lines[sig_idx]:
+        return None
+    header = lines[0] + "  // GUESS progmem_table"
+    return "\n".join([
+        header,
+        lines[sig_idx],
+        "{",
+        f"    return pgm_read_byte(&{table_name}[{idx_param} & 0x{int(info['mask']):02X}]);",
+        "}",
+    ])
+
+
+def _detect_sram_claims(program: Any, texts: list[str]) -> tuple[dict[int, dict[str, Any]], list[Guess]]:
+    joined = "\n".join(texts)
+    addrs: set[int] = set()
+    for m in re.finditer(r"__sram_0x([0-9A-Fa-f]+)", joined):
+        addrs.add(int(m.group(1), 16))
+    for m in re.finditer(r"volatile uint8_t \*\)\s*(0x[0-9A-Fa-f]+)", joined):
+        a = int(m.group(1), 16)
+        if a >= 0x100:
+            addrs.add(a)
+    refs: dict[int, dict[str, Any]] = {}
+    guesses: list[Guess] = []
+    claimed: set[int] = set()
+    functions = getattr(program, "functions", None) or {}
+    # 16-битные счётчики: ISR делает lds A; subi 0xFF/0x01; sts A.
+    for entry in sorted(functions):
+        if not getattr(functions[entry], "is_isr", False):
+            continue
+        seq = _sequence(program, entry)
+        for i, (_a, mn, ops, _r) in enumerate(seq):
+            if mn != "lds" or len(ops) < 2:
+                continue
+            base = _try_int(ops[1])
+            reg = ops[0].strip()
+            if base is None:
+                continue
+            for j in range(i + 1, min(i + 7, len(seq))):
+                _a2, mn2, ops2, _r2 = seq[j]
+                if mn2 != "subi" or len(ops2) < 2 or ops2[0].strip() != reg:
+                    continue
+                step = _try_int(ops2[1])
+                for k in range(j + 1, min(j + 4, len(seq))):
+                    if seq[k][1] == "sts" and len(seq[k][2]) >= 1 \
+                            and _try_int(seq[k][2][0]) == base:
+                        if step == 0xFF:
+                            name, note = "ticks", "ISR инкрементирует 16-битный счётчик"
+                        elif step == 0x01:
+                            name, note = "countdown", "ISR декрементирует 16-битный счётчик"
+                        else:
+                            break
+                        refs[base] = {"kind": "counter", "name": name, "part": "low"}
+                        refs[base + 1] = {"kind": "counter", "name": name, "part": "high"}
+                        claimed.update({base, base + 1})
+                        addrs.update({base, base + 1})
+                        guesses.append(Guess(entry, base, "sram_counter", "medium", note))
+                        break
+                break
+    rest = sorted(addrs - claimed)
+    runs: list[list[int]] = []
+    for a in rest:
+        if runs and a == runs[-1][-1] + 1:
+            runs[-1].append(a)
+        else:
+            runs.append([a])
+    for run in runs:
+        if len(run) >= 2:
+            arr = f"g_sram_0x{run[0]:04X}"
+            for off, a in enumerate(run):
+                refs[a] = {"kind": "array", "name": arr, "offset": off}
+            guesses.append(Guess(0, run[0], "sram_coalesce", "medium",
+                                 f"слиты {len(run)} смежных SRAM-байт в массив {arr}"))
+        else:
+            a = run[0]
+            refs[a] = {"kind": "var", "name": f"g_sram_0x{a:04X}"}
+            guesses.append(Guess(0, a, "sram_name", "low", "одиночный SRAM-байт переименован"))
+    return refs, guesses
+
+
+_SRAM_TOKEN = r"(?:__sram_0x([0-9A-Fa-f]+)|\*\(\(volatile uint8_t \*\)\s*(0x[0-9A-Fa-f]+)\))"
+_SRAM_TOKEN_RE = re.compile(_SRAM_TOKEN)
+
+
+def _sram_addr_of(match: re.Match) -> Optional[int]:
+    text = match.group(1) or match.group(2)
+    try:
+        return int(text, 16) if text else None
+    except ValueError:
+        return None
+
+
+def _sram_read_expr(info: Mapping[str, Any]) -> str:
+    if info.get("kind") == "counter":
+        return (f"(uint8_t){info['name']}" if info.get("part") == "low"
+                else f"(uint8_t)({info['name']} >> 8)")
+    if info.get("kind") == "array":
+        return f"{info['name']}[{int(info.get('offset') or 0)}]"
+    return str(info.get("name") or "")
+
+
+def _transform_sram_text(text: str, refs: Mapping[int, Mapping[str, Any]]) -> str:
+    def repl(m: re.Match) -> str:
+        addr = _sram_addr_of(m)
+        if addr is None or addr not in refs:
+            return m.group(0)
+        return _sram_read_expr(refs[addr])
+
+    lhs_re = re.compile(rf"^(\s*)(?:\(\s*)?{_SRAM_TOKEN}\s*\)?\s*=\s*(.+);\s*$")
+    out: list[str] = []
+    for line in text.splitlines():
+        m = lhs_re.match(line)
+        if m:
+            # группы: 1=indent, 2=__sram hex, 3=raw hex, 4=expr
+            addr_text = m.group(2) or m.group(3)
+            addr = int(addr_text, 16) if addr_text else None
+            info = refs.get(addr) if addr is not None else None
+            if info is not None:
+                indent, expr = m.group(1), _SRAM_TOKEN_RE.sub(repl, m.group(4))
+                name = str(info["name"])
+                if info.get("kind") == "counter" and info.get("part") == "low":
+                    out.append(f"{indent}{name} = (uint16_t)(({name} & 0xFF00u) | (uint8_t)({expr}));")
+                elif info.get("kind") == "counter":
+                    out.append(f"{indent}{name} = (uint16_t)(({name} & 0x00FFu) | ((uint8_t)({expr}) << 8));")
+                elif info.get("kind") == "array":
+                    out.append(f"{indent}{name}[{int(info.get('offset') or 0)}] = {expr};")
+                else:
+                    out.append(f"{indent}{name} = {expr};")
+                continue
+        out.append(_SRAM_TOKEN_RE.sub(repl, line))
+    return "\n".join(out)
+
+
+def _transform_sram_decls(lines: list[str],
+                          refs: Mapping[int, Mapping[str, Any]]) -> list[str]:
+    lengths: dict[str, int] = {}
+    for info in refs.values():
+        lengths[str(info.get("name"))] = lengths.get(str(info.get("name")), 0) + 1
+    out: list[str] = []
+    emitted: set[str] = set()
+    decl_re = re.compile(r"^\s*static uint8_t __sram_0x([0-9A-Fa-f]+)\s*;")
+    for ln in lines:
+        m = decl_re.match(ln)
+        if not m:
+            out.append(ln)
+            continue
+        addr = int(m.group(1), 16)
+        info = refs.get(addr)
+        if info is None:
+            out.append(ln)
+            continue
+        name = str(info["name"])
+        if name in emitted:
+            continue  # остальные байты объекта уже объявлены одним объектом
+        emitted.add(name)
+        if info.get("kind") == "counter":
+            out.append(f"static uint16_t {name};  /* GUESS sram_counter */")
+        elif info.get("kind") == "array":
+            out.append(f"static uint8_t {name}[{lengths.get(name, 1)}];  /* GUESS sram_coalesce */")
+        else:
+            out.append(f"static uint8_t {name};  /* GUESS sram_name */")
+    # Объекты, встретившиеся только сырыми указателями (без __sram-объявления).
+    for info in refs.values():
+        name = str(info["name"])
+        if name in emitted:
+            continue
+        emitted.add(name)
+        if info.get("kind") == "counter":
+            out.append(f"static uint16_t {name};  /* GUESS sram_counter */")
+        elif info.get("kind") == "array":
+            out.append(f"static uint8_t {name}[{lengths.get(name, 1)}];  /* GUESS sram_coalesce */")
+        else:
+            out.append(f"static uint8_t {name};  /* GUESS sram_name */")
+    return out

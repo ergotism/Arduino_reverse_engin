@@ -210,9 +210,38 @@ def test_smt_unavailable_is_unknown_never_pass():
     # Без z3-solи проверки обязаны деградировать в UNKNOWN.
     report = check_blocks({0x0100: [_rec(0x0100, "add", ["r24", "r22"],
                                          ["v_0x0100_r24 = (uint8_t)(in_r24 + in_r22);"])]})
-    assert report.cbmc["status"] == "UNKNOWN"
+    if not report.cbmc.get("available"):
+        assert report.cbmc["status"] == "UNKNOWN"
+        assert report.cbmc["harnesses"] >= 1  # харнесс сгенерирован офлайн
     if not smt_available():
         assert report.blocks and all(b.status == "UNKNOWN" for b in report.blocks)
+
+
+def test_heuristic_s2_named_objects_and_isr_fold():
+    heur = build_heuristic_cpp(_prog(), f_cpu=F_CPU)
+    code = heur.code
+    # SRAM-счётчик ISR назван ticks и coalesced в uint16_t.
+    assert "static uint16_t ticks;" in code
+    assert "__sram_0x0100" not in code
+    assert "0x0100" not in code  # сырые указатели транслитерации тоже заменены
+    assert "(uint8_t)ticks" in code
+    # PROGMEM-таблица pick свёрнута в именованный массив.
+    assert "static const uint8_t table[] PROGMEM = {0x01, 0x02, 0x04, 0x08};" in code
+    assert "pgm_read_byte(&table[in_r24 & 0x03])" in code
+    # ISR-кадр транслитерации свёрнут, sem-стек не используется.
+    assert "__sem_stack[__sem_sp++]" not in code
+    assert "__sem_stack[--__sem_sp]" not in code
+    assert "isr_frame_fold" in code
+    techniques = {g.technique for g in heur.guesses}
+    assert {"progmem_table", "sram_counter", "isr_frame_fold"} <= techniques
+    refs = heur.sram_refs
+    assert refs[0x0100]["name"] == "ticks" and refs[0x0101]["part"] == "high"
+
+
+def test_heuristic_no_duplicate_prototypes():
+    code = build_heuristic_cpp(_prog(), f_cpu=F_CPU).code
+    proto = [ln for ln in code.splitlines() if "fn_0x0094" in ln and ln.rstrip().endswith(";")]
+    assert len(proto) == 1, proto
 
 
 # --- S1-rev пайплайн-режимы -------------------------------------------------------
