@@ -1,0 +1,385 @@
+"""S5 (план v2 §5): готовый Arduino-скетч из merged-тел + метки готовности.
+
+Скетч собирается из тел merged-трека, а не из evidence в вакууме:
+``setup()`` — тело reset (+ пре-цикловая часть main), ``loop()`` — тело
+main (бесконечный цикл как есть), ISR — обёртки ``ISR(...)`` вокруг тел.
+Метки: ``SKETCH_NOT_READY`` (нет тел / TODO / не собирается хостом),
+``SKETCH_READY`` (все тела на месте, хост-синтаксис чист, TODO нет),
+``SKETCH_VERIFIED`` (дополнительно DREAD PASS и каждая функция закрыта
+SMT по блокам либо DREAD-2 сравнением). Бюджет flash/SRAM без avr-тулкита
+не проверяется и честно помечается UNKNOWN, а не выдумывается.
+"""
+from __future__ import annotations
+
+import re
+from typing import Any, Optional
+
+from core.verification.dread import host_syntax_check
+
+LABEL_READY = "SKETCH_READY"
+LABEL_VERIFIED = "SKETCH_VERIFIED"
+LABEL_NOT_READY = "SKETCH_NOT_READY"
+
+_FN_SIG_RE = re.compile(
+    r"^(?P<sig>static\s+[\w:\*]+\s+fn_0x(?P<addr>[0-9A-Fa-f]+)\s*\((?P<params>[^)]*)\))\s*$", re.M)
+_DECL_RE = re.compile(
+    r"^\s*(?:static\s+)?(?:u?int8_t|u?int16_t|u?int32_t|int|unsigned|bool|char|long)\b[^;]*;\s*$")
+_INF_LOOP_RE = re.compile(r"^\s*(?:for\s*\(\s*;\s*;\s*\)|while\s*\(\s*(?:1|true)\s*\))\s*\{?")
+_RETURN_RE = re.compile(r"^return\b.*;\s*$")
+_PROTO_RE = re.compile(r"^\s*static\s+[\w:\*]+\s+fn_0x([0-9A-Fa-f]+)\s*\([^)]*\)\s*;\s*$")
+
+
+def _brace_end(code: str, open_idx: int) -> int:
+    """Индекс закрывающей ``}`` для ``{`` в open_idx (пропуск комментариев/строк)."""
+    depth = 0
+    i = open_idx
+    n = len(code)
+    state = None  # None | 'line' | 'block' | 'str' | 'char'
+    while i < n:
+        ch = code[i]
+        nxt = code[i + 1] if i + 1 < n else ""
+        if state == "line":
+            if ch == "\n":
+                state = None
+        elif state == "block":
+            if ch == "*" and nxt == "/":
+                state = None
+                i += 1
+        elif state in ("str", "char"):
+            quote = '"' if state == "str" else "'"
+            if ch == "\\":
+                i += 1
+            elif ch == quote:
+                state = None
+        elif ch == "/" and nxt == "/":
+            state = "line"
+            i += 1
+        elif ch == "/" and nxt == "*":
+            state = "block"
+            i += 1
+        elif ch == '"':
+            state = "str"
+        elif ch == "'":
+            state = "char"
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return n - 1
+
+
+def _split_functions(code: str) -> tuple[str, dict[int, dict[str, Any]]]:
+    """(пролог, {addr: {sig, params, body, section}}) по определениям fn_0x*."""
+    functions: dict[int, dict[str, Any]] = {}
+    prologue_end = len(code)
+    for m in _FN_SIG_RE.finditer(code):
+        addr = int(m.group("addr"), 16)
+        open_idx = code.find("{", m.end())
+        if open_idx < 0:
+            continue
+        close_idx = _brace_end(code, open_idx)
+        start = m.start()
+        # комментарии-шапка секции над сигнатурой (непрерывный блок //)
+        lines_before = code[:start].splitlines(keepends=True)
+        header = ""
+        idx = len(lines_before) - 1
+        collected = []
+        while idx >= 0 and lines_before[idx].strip().startswith("//"):
+            collected.append(lines_before[idx])
+            idx -= 1
+        if collected:
+            header = "".join(reversed(collected))
+            start = len(code[:start]) - len(header)
+        functions[addr] = {
+            "sig": m.group("sig"), "params": m.group("params").strip(),
+            "body": code[open_idx + 1:close_idx],
+            "section": code[start:close_idx + 1],
+            "header": header,
+        }
+        prologue_end = min(prologue_end, start)
+    return code[:prologue_end], functions
+
+
+def _depths(lines: list[str]) -> list[int]:
+    """Глубина вложенности скобок перед каждой строкой (внутри тела — 0)."""
+    out = []
+    depth = 0
+    for line in lines:
+        out.append(depth)
+        depth += line.count("{") - line.count("}")
+    return out
+
+
+def _clean_body(body: str, *, drop_calls: set[int] = frozenset()) -> str:
+    """Убрать top-level return и вызовы drop_calls; закрыть хвостовую метку ``;``."""
+    lines = body.splitlines()
+    depths = _depths(lines)
+    kept = []
+    for line, depth in zip(lines, depths):
+        stripped = line.strip()
+        if depth == 0 and _RETURN_RE.match(stripped):
+            continue
+        if depth == 0 and drop_calls:
+            hit = False
+            for addr in drop_calls:
+                if re.search(rf"\bfn_0x{addr:04X}\s*\(", line) and stripped.endswith(";"):
+                    hit = True
+                    break
+            if hit:
+                continue
+        kept.append(line)
+    text = "\n".join(kept).strip("\n")
+    meaningful = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+    if meaningful and meaningful[-1].endswith(":"):
+        text = text.rstrip() + "\n  ;\n"
+    return text
+
+
+def _split_main(body: str) -> tuple[str, str, str]:
+    """(decls, pre_loop, loop_part): верхние объявления и тело по бесконечному циклу."""
+    lines = body.splitlines()
+    depths = _depths(lines)
+    decls: list[str] = []
+    rest_start = 0
+    li = 0
+    while li < len(lines):
+        stripped = lines[li].strip()
+        if not stripped or stripped.startswith("//") or stripped.startswith("/*") \
+                or stripped.endswith(":"):
+            li += 1
+            continue
+        if _DECL_RE.match(lines[li]):
+            decls.append(lines[li])
+            li += 1
+            continue
+        break
+    rest_start = li
+    loop_idx = None
+    for j in range(rest_start, len(lines)):
+        if depths[j] == 0 and _INF_LOOP_RE.match(lines[j]):
+            loop_idx = j
+            break
+    if loop_idx is None:
+        pre = "\n".join(lines[rest_start:])
+        return "\n".join(decls), pre, ""
+    pre = "\n".join(lines[rest_start:loop_idx])
+    loop_part = "\n".join(lines[loop_idx:])
+    return "\n".join(decls), pre, loop_part
+
+
+def _find_main_addr(program, functions: dict, reset_addr: Optional[int]) -> Optional[int]:
+    """main = функция, вызываемая из reset хвостом, либо по имени."""
+    if reset_addr is not None and reset_addr in functions:
+        body = functions[reset_addr]["body"]
+        for m in re.finditer(r"\bfn_0x([0-9A-Fa-f]+)\s*\(", body):
+            addr = int(m.group(1), 16)
+            if addr in functions and addr != reset_addr:
+                return addr
+    for addr, fn in sorted(program.functions.items()):
+        if "main" in str(fn.name).lower() and addr in functions:
+            return addr
+    return None
+
+
+def _smt_verified_functions(smt_blocks: Optional[list]) -> set[int]:
+    """Функции, у которых все не-UNKNOWN блоки SMT-PROVEN и есть хоть один PROVEN."""
+    by_entry: dict[int, list[str]] = {}
+    for b in smt_blocks or []:
+        try:
+            entry = int(str(b["entry"]), 0)
+            by_entry.setdefault(entry, []).append(str(b["status"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+    out = set()
+    for entry, statuses in by_entry.items():
+        if "SMT_PROVEN" in statuses and all(s != "SMT_REFUTED" for s in statuses):
+            out.add(entry)
+    return out
+
+
+def build_ready_sketch(program, merged_code: str, provenance: dict,
+                       dread_report: Optional[dict] = None,
+                       smt_blocks: Optional[list] = None, *,
+                       check_host: bool = True) -> dict[str, Any]:
+    """Собирает скетч из merged-тел и выносит метку готовности."""
+    reasons: list[str] = []
+    prologue, functions = _split_functions(merged_code)
+
+    reset_addr = next((a for a, fn in sorted(program.functions.items()) if fn.is_reset), None)
+    if reset_addr is None or reset_addr not in functions:
+        reasons.append("нет тела reset (setup не из чего собрать)")
+        reset_addr = None
+    isr_addrs = {a for a, fn in program.functions.items() if fn.is_isr and a in functions}
+    main_addr = _find_main_addr(program, functions, reset_addr)
+    if main_addr is None:
+        reasons.append("не найдено тело main (точка входа loop)")
+    if "TODO(native)" in merged_code:
+        reasons.append("в телах есть TODO(native)")
+
+    code = ""
+    if not reasons:
+        vector_by_handler = {v.handler: v.name for v in program.vectors if v.handler is not None}
+        transformed = {a for a in (reset_addr, main_addr) if a is not None} | isr_addrs
+
+        # Пролог: без ведущих status-комментариев и прототипов трансформированных тел.
+        pro_lines = []
+        seen_include = False
+        for line in prologue.splitlines():
+            if not seen_include and line.strip().startswith("//"):
+                continue
+            if line.strip().startswith("#include"):
+                seen_include = True
+            proto = _PROTO_RE.match(line)
+            if proto and int(proto.group(1), 16) in transformed:
+                continue
+            pro_lines.append(line)
+        prologue_text = "\n".join(pro_lines).strip("\n")
+
+        parts: list[str] = []
+
+        def add_helper(addr: int) -> None:
+            parts.append(functions[addr]["section"].rstrip())
+
+        helper_addrs = sorted(a for a in functions if a not in transformed)
+        for addr in helper_addrs:
+            add_helper(addr)
+
+        # ISR-обёртки.
+        isr_blocks: list[str] = []
+        used_isr_macro = False
+        for addr in sorted(isr_addrs):
+            raw_body = functions[addr]["body"]
+            # транслитерация ISR сеет локальные регистры из in_rXX-параметров;
+            # у настоящего ISR аргументов нет — seed-присваивания убираем.
+            raw_body = re.sub(r"^\s*(r\d+)\s*=\s*in_\1\s*;\s*$", "", raw_body, flags=re.M)
+            if re.search(r"\bin_r\d+\b", raw_body):
+                reasons.append(f"тело ISR @0x{addr:04X} ссылается на параметры in_r* — "
+                               "нельзя честно завернуть в ISR(...)")
+                continue
+            body = _clean_body(raw_body)
+            vec = vector_by_handler.get(addr)
+            if vec:
+                used_isr_macro = True
+                isr_blocks.append(
+                    f"/* ISR @0x{addr:04X} ({vec}) — тело merged-трека */\n"
+                    f"ISR({vec}_vect)\n{{\n{body}\n}}")
+            else:
+                isr_blocks.append(
+                    f"/* ISR @0x{addr:04X}: вектор неизвестен — оставлена обычной функцией */\n"
+                    + functions[addr]["section"].rstrip())
+
+        # setup(): reset без хвостового вызова main + pre-loop часть main.
+        main_info = functions[main_addr]
+        decls, pre_loop, loop_part = _split_main(main_info["body"])
+        setup_body = _clean_body(functions[reset_addr]["body"], drop_calls={main_addr})
+        setup_chunks = [setup_body]
+        if decls.strip() or pre_loop.strip():
+            pre_clean = _clean_body(pre_loop) if pre_loop.strip() else ""
+            chunk = "\n".join(x for x in (decls, pre_clean) if x.strip())
+            if chunk.strip():
+                setup_chunks.append(
+                    "  /* pre-loop часть main @0x{:04X} (инициализация до бесконечного цикла) */\n{}"
+                    .format(main_addr, chunk))
+        setup_text = "\n".join(setup_chunks)
+
+        if loop_part.strip():
+            loop_body = (decls + "\n" + loop_part) if decls.strip() else loop_part
+        else:
+            loop_body = main_info["body"].strip("\n")
+        loop_body = _clean_body(loop_body)
+
+        macro_block = ""
+        if used_isr_macro:
+            macro_block = (
+                "#ifndef ISR\n"
+                "#define ISR(vec) static void sketch_isr_##vec(void)\n"
+                "#endif\n\n")
+
+        sketch_label = LABEL_READY  # уточнится ниже по верификации/хост-сборке
+        body_text = "\n\n".join(
+            x for x in (prologue_text, macro_block.strip("\n"),
+                        "\n\n".join(parts), "\n\n".join(isr_blocks)) if x.strip())
+        code = (
+            "// Скетч собран из тел merged-трека (план v2 §5); метка готовности — ниже.\n"
+            + body_text
+            + f"\n\n/* setup(): reset @0x{reset_addr:04X} */\nvoid setup(void)\n{{\n{setup_text}\n}}\n"
+            + f"\n/* loop(): main @0x{main_addr:04X} */\nvoid loop(void)\n{{\n{loop_body}\n}}\n"
+        )
+        _ = sketch_label
+
+    # --- верификация по функциям -------------------------------------------------
+    smt_ok = _smt_verified_functions(smt_blocks)
+    dread2_fns = ((dread_report or {}).get("dread2") or {}).get("functions") or {}
+    verified: set[int] = set()
+    unverified: list[int] = []
+    for addr in sorted(functions):
+        prov = provenance.get(addr, provenance.get(f"0x{addr:04X}", ""))
+        d2 = dread2_fns.get(f"0x{addr:04X}") or {}
+        if (prov == "strict_lift" and addr in smt_ok) or d2.get("verdict") == "PASS":
+            verified.add(addr)
+        else:
+            unverified.append(addr)
+    smt_refuted = any(str(b.get("status")) == "SMT_REFUTED"
+                      for b in (smt_blocks or []) if isinstance(b, dict))
+    dread_verdict = (dread_report or {}).get("verdict")
+
+    host_ok: Optional[bool] = None
+    host_out = ""
+    if code and check_host and not reasons:
+        host_ok, host_out = host_syntax_check(code)
+        if host_ok is False:
+            first_err = next((ln.strip() for ln in host_out.splitlines()
+                              if "error:" in ln), host_out.strip().splitlines()[0] if host_out.strip() else "?")
+            reasons.append(f"хост-сборка (g++ -fsyntax-only) не проходит: {first_err[:220]}")
+
+    if reasons:
+        label = LABEL_NOT_READY
+    elif dread_verdict == "PASS" and not unverified and not smt_refuted:
+        label = LABEL_VERIFIED
+    else:
+        label = LABEL_READY
+        if dread_verdict != "PASS":
+            reasons.append(f"DREAD={dread_verdict or 'не запускался'} — VERIFIED недоступен")
+        if unverified:
+            reasons.append("функции без SMT/DREAD-2 закрытия: "
+                           + ", ".join(f"0x{a:04X}" for a in unverified))
+        if smt_refuted:
+            reasons.append("есть SMT_REFUTED блоки")
+
+    notes: list[str] = []
+    if host_ok is None:
+        notes.append("хост-сборка не проверена (нет g++ в среде)")
+    notes.append("бюджет flash/SRAM и сборка arduino-cli в этой среде не проверены (нет avr-тулкита)")
+    if smt_blocks is None:
+        notes.append("SMT по блокам не запускался — функция не может быть VERIFIED по SMT")
+
+    if code:
+        header = [
+            f"// {label}: готовый скетч из тел merged-трека (план v2 §5).",
+            "// setup()=reset, loop()=main-тело, ISR(...)=тела merged-трека.",
+        ]
+        for r in reasons:
+            header.append(f"// НЕПОДТВЕРЖДЕНО/ОГРАНИЧЕНИЕ: {r}")
+        for nt in notes:
+            header.append(f"// СРЕДА: {nt}")
+        first = code.splitlines()[0] if code.splitlines() else ""
+        if first.startswith("// Скетч собран"):
+            code = "\n".join(header) + "\n" + "\n".join(code.splitlines()[1:]) + "\n"
+        else:
+            code = "\n".join(header) + "\n" + code
+
+    return {
+        "label": label,
+        "code": code,
+        "reasons": reasons,
+        "notes": notes,
+        "verified_functions": [f"0x{a:04X}" for a in sorted(verified)],
+        "unverified_functions": [f"0x{a:04X}" for a in unverified],
+        "host_syntax": host_ok,
+        "reset": f"0x{reset_addr:04X}" if reset_addr is not None else None,
+        "main": f"0x{main_addr:04X}" if main_addr is not None else None,
+        "isrs": [f"0x{a:04X}" for a in sorted(isr_addrs)],
+    }

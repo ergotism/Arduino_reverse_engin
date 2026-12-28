@@ -48,10 +48,7 @@ class WorkerResultsMixin:
         w_type = data.get("type")
         res = data.get("result") or {}
 
-        if w_type == "cpp_exact":
-            self._on_cpp_exact(res, data["source"])
-
-        elif w_type in ("disasm_verify", "reasm_verify"):
+        if w_type in ("disasm_verify", "reasm_verify"):
             disasm = res.get("disassembly")
             if isinstance(disasm, dict) and "asm_text" in disasm:
                 self.disasm_meta = disasm
@@ -655,20 +652,6 @@ class WorkerResultsMixin:
             if problems:
                 QMessageBox.warning(self, tr("btn_arduino_generate"),
                                     "\n".join(str(p) for p in problems[:5]))
-
-        elif w_type == "arduino_semantic":
-            code = str(res.get("ino_code") or "")
-            if code:
-                self._set_arduino_texts(code)
-                self._show_arduino_tab()
-            self._refresh_project_files()
-            self.statusBar().showMessage(
-                f"{tr('status_arduino_semantic')} Догадок: {len(res.get('idioms') or [])}")
-            problems = res.get("problems") or []
-            if problems:
-                QMessageBox.warning(
-                    self, tr("btn_arduino_semantic"),
-                    "\n".join(str(p) for p in problems[:5]))
 
         elif w_type == "arduino_compile":
             if res.get("success"):

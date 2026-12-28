@@ -12,7 +12,6 @@ from core.analysis.analysis_db import AnalysisDB
 from core.analysis.asm_reachability import analyze_asm_reachability, parse_flash_byte_map
 from core.analysis.avr_executor import AVRExecutionState
 from core.analysis.avr_semantics import execute_alu
-from core.analysis.c_skeleton import generate_c_skeleton
 from core.analysis.code_tools import find_asm_symbol_line
 from core.analysis.signatures import FunctionSignatureRule, SignatureDatabase
 from core.analysis.static_analyzer import StaticAnalysisPipeline
@@ -61,20 +60,6 @@ def test_one_signature_on_several_functions_keeps_names_unique():
     names = [db.resolve_function_name(address)["name"] for address in db.functions]
     assert {"delay_loop", "delay_loop_2"} <= set(names)
     assert len(names) == len(set(names))
-    skeleton = generate_c_skeleton(db, mcu_type="atmega328p")
-    assert "delay_loop_2(uint8_t n)" in skeleton
-
-
-def test_skeleton_with_duplicate_user_names_compiles():
-    db = AnalysisDB(mcu_type="atmega328p", architecture="avr")
-    StaticAnalysisPipeline().run(_TWIN_DELAYS, db, mcu_type="atmega328p")
-    addresses = sorted(db.functions)
-    db.set_function_name(addresses[1], "blink", layer="user")
-    db.set_function_name(addresses[2], "blink", layer="user")
-    skeleton = generate_c_skeleton(db, mcu_type="atmega328p")
-    assert " blink(" in skeleton and f"blink_{addresses[2][2:].lower()}(" in skeleton
-    built = _compiler_or_skip().check_syntax(skeleton, mcu_type="atmega328p")
-    assert built["success"], built.get("error")
 
 
 # --- CFG, доказательства ветвей и семантика -----------------------------------
@@ -551,4 +536,3 @@ def test_shared_default_vector_is_bad_interrupt_not_an_isr():
     db.sync_from_disassembly({"functions": [{"name": "ISR_INT0", "address": 0x14}]})
     db.sync_from_disassembly(result)
     assert db.functions["0x0014"].original_name == "__bad_interrupt"
-    assert "ISR(" not in generate_c_skeleton(db)

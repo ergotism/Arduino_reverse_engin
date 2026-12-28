@@ -19,11 +19,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.analysis.ir_cpp_emitter import CppEmitResult, emit_cpp
-from core.analysis.ir_behavioral_cpp import emit_behavioral_cpp
-from core.analysis.ir_exact_emitter import emit_exact_cpp
+from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_listing import render_asm_skeleton, render_ir_listing
+from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
+from core.analysis.pseudo_c import build_pseudo_c
+from core.verification.block_smt import check_blocks
+from core.verification.dread import run_dread
+from core.verification.sketch_ready import build_ready_sketch
 from core.i18n import tr
 from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.widgets.code_editor import CodeEditor, FindReplaceBar
@@ -42,11 +45,19 @@ MAIN_TAB_IR_SKELETON = "ir_skeleton"
 MAIN_TAB_STRINGS = "strings"
 MAIN_TAB_HEX = "hex"
 MAIN_TAB_GRAPH = "graph"
+MAIN_TAB_CPP_STRICT = "cpp_strict"
+MAIN_TAB_CPP_HEURISTIC = "cpp_heuristic"
+MAIN_TAB_PSEUDO_C = "pseudo_c"
+MAIN_TAB_MERGED_CPP = "merged_cpp"
 MAIN_TABS_COUNT = len({MAIN_TAB_ASM, MAIN_TAB_CPP, MAIN_TAB_ARDUINO, MAIN_TAB_ASM_SKELETON,
-                       MAIN_TAB_IR_SKELETON, MAIN_TAB_STRINGS, MAIN_TAB_HEX, MAIN_TAB_GRAPH})
+                       MAIN_TAB_IR_SKELETON, MAIN_TAB_STRINGS, MAIN_TAB_HEX, MAIN_TAB_GRAPH,
+                       MAIN_TAB_CPP_STRICT, MAIN_TAB_CPP_HEURISTIC, MAIN_TAB_PSEUDO_C,
+                       MAIN_TAB_MERGED_CPP})
 # Совместимые алиасы прежних имён (ключи страниц).
 ASM_SKELETON_TAB, IR_SKELETON_TAB, CPP_TAB, ARDUINO_TAB = (
     MAIN_TAB_ASM_SKELETON, MAIN_TAB_IR_SKELETON, MAIN_TAB_CPP, MAIN_TAB_ARDUINO)
+CPP_STRICT_TAB, CPP_HEURISTIC_TAB, PSEUDO_C_TAB, MERGED_CPP_TAB = (
+    MAIN_TAB_CPP_STRICT, MAIN_TAB_CPP_HEURISTIC, MAIN_TAB_PSEUDO_C, MAIN_TAB_MERGED_CPP)
 
 
 class IrTabsMixin:
@@ -91,6 +102,34 @@ class IrTabsMixin:
         layout.addLayout(body, 1)
         return page, editor, find_bar, highlighter, status
 
+    def _make_track_page(self, theme_name: str) -> tuple:
+        """Страница трека плана v2: read-only C++-редактор + статусная строка."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        header = QHBoxLayout()
+        header.setContentsMargins(4, 2, 6, 2)
+        header.setSpacing(4)
+        status = QLabel()
+        status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        header.addWidget(status, 1)
+        layout.addLayout(header)
+        editor = CodeEditor(theme_name=theme_name, comment_prefix="//")
+        editor.setReadOnly(True)
+        editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        find_bar = FindReplaceBar(editor, page)
+        layout.addWidget(find_bar)
+        editor.find_requested.connect(lambda _replace, bar=find_bar: bar.open_bar(replace=False))
+        highlighter = CppHighlighter(editor.document(), theme_name=theme_name)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(editor, 1)
+        body.addWidget(CodeOverview(editor, page))
+        layout.addLayout(body, 1)
+        return page, editor, find_bar, highlighter, status
+
     def _build_main_tabs(self, asm_page: QWidget, strings_widget: QWidget,
                          hex_widget: QWidget, graph_widget: QWidget,
                          cpp_page: QWidget, theme_name: str) -> QTabWidget:
@@ -99,12 +138,14 @@ class IrTabsMixin:
         self.btn_build_asm_skeleton.clicked.connect(lambda _=False: self.action_build_skeletons(ASM_SKELETON_TAB))
         self.btn_build_ir_skeleton = QPushButton(tr("btn_build_skeletons"))
         self.btn_build_ir_skeleton.clicked.connect(lambda _=False: self.action_build_skeletons(IR_SKELETON_TAB))
-        self.btn_cpp_from_ir = QPushButton(tr("btn_cpp_from_ir"))
-        self.btn_cpp_from_ir.clicked.connect(lambda _=False: self.action_generate_cpp_from_ir())
-        self.btn_cpp_exact = QPushButton(tr("btn_cpp_exact"))
-        self.btn_cpp_exact.clicked.connect(lambda _=False: self.action_generate_cpp_exact())
-        self.btn_cpp_io = QPushButton(tr("btn_cpp_io"))
-        self.btn_cpp_io.clicked.connect(lambda _=False: self.action_generate_cpp_io())
+        self.btn_cpp_strict_track = QPushButton(tr("btn_cpp_strict_track"))
+        self.btn_cpp_strict_track.clicked.connect(lambda _=False: self.action_show_strict_track())
+        self.btn_cpp_heuristic_track = QPushButton(tr("btn_cpp_heuristic_track"))
+        self.btn_cpp_heuristic_track.clicked.connect(lambda _=False: self.action_show_heuristic_track())
+        self.btn_pseudo_c_track = QPushButton(tr("btn_pseudo_c_track"))
+        self.btn_pseudo_c_track.clicked.connect(lambda _=False: self.action_show_pseudo_c_track())
+        self.btn_merged_track = QPushButton(tr("btn_merged_track"))
+        self.btn_merged_track.clicked.connect(lambda _=False: self.action_show_merged_track())
         self._set_cpp_button_tips()
 
         asm_skel_page, self.asm_skeleton_editor, self.asm_skeleton_find_bar, \
@@ -112,8 +153,18 @@ class IrTabsMixin:
                 theme_name, [self.btn_build_asm_skeleton])
         ir_skel_page, self.ir_skeleton_editor, self.ir_skeleton_find_bar, \
             self.ir_skeleton_highlighter, self.lbl_ir_skeleton = self._make_skeleton_page(
-                theme_name, [self.btn_build_ir_skeleton, self.btn_cpp_from_ir, self.btn_cpp_exact,
-                             self.btn_cpp_io])
+                theme_name, [self.btn_build_ir_skeleton,
+                             self.btn_cpp_strict_track,
+                             self.btn_cpp_heuristic_track, self.btn_pseudo_c_track,
+                             self.btn_merged_track])
+        strict_page, self.cpp_strict_editor, self.cpp_strict_find_bar, \
+            self.cpp_strict_highlighter, self.lbl_cpp_strict = self._make_track_page(theme_name)
+        heur_page, self.cpp_heuristic_editor, self.cpp_heuristic_find_bar, \
+            self.cpp_heuristic_highlighter, self.lbl_cpp_heuristic = self._make_track_page(theme_name)
+        pseudo_page, self.pseudo_c_editor, self.pseudo_c_find_bar, \
+            self.pseudo_c_highlighter, self.lbl_pseudo_c = self._make_track_page(theme_name)
+        merged_page, self.merged_cpp_editor, self.merged_cpp_find_bar, \
+            self.merged_cpp_highlighter, self.lbl_merged_cpp = self._make_track_page(theme_name)
         self._skeleton_source: tuple | None = None
         self._skeleton_status_timer = QTimer(self)
         self._skeleton_status_timer.setSingleShot(True)
@@ -141,6 +192,10 @@ class IrTabsMixin:
             "hex": (hex_widget, tr("tab_hex_entropy"), ""),
             "graph": (graph_widget, tr("tab_graph"), ""),
             "notes": (self._make_notes_page(theme_name), tr("tab_notes"), ""),
+            "cpp_strict": (strict_page, tr("tab_cpp_strict"), ""),
+            "cpp_heuristic": (heur_page, tr("tab_cpp_heuristic"), ""),
+            "pseudo_c": (pseudo_page, tr("tab_pseudo_c"), tr("tip_pseudo_c_track")),
+            "merged_cpp": (merged_page, tr("tab_merged_cpp"), tr("tip_merged_track")),
         }
         # Виджеты пула до первого добавления во вкладки не должны висеть детьми
         # окна в (0, 0) с дефолтной геометрией: StringsWidget/HexEntropyWidget
@@ -167,7 +222,8 @@ class IrTabsMixin:
         self.main_tabs.currentChanged.connect(self._on_main_tab_changed)
         self._doc_editors: list = []
         self._doc_theme_name = theme_name
-        self._pipeline_actions.extend([self.btn_cpp_from_ir, self.btn_cpp_exact, self.btn_cpp_io])
+        self._pipeline_actions.extend([self.btn_cpp_strict_track, self.btn_cpp_heuristic_track,
+                                       self.btn_pseudo_c_track, self.btn_merged_track])
         self._clear_skeletons()
         # Производные артефакты сразу пишутся файлами проекта (v2):
         # строки — strings.txt (граф файлом не является — постоянная вкладка).
@@ -437,9 +493,10 @@ class IrTabsMixin:
                 self.main_tabs.count() - 1, QTabBar.ButtonPosition.RightSide, None)
 
     def _set_cpp_button_tips(self) -> None:
-        self.btn_cpp_from_ir.setToolTip(tr("tip_cpp_from_ir"))
-        self.btn_cpp_exact.setToolTip(tr("tip_cpp_exact"))
-        self.btn_cpp_io.setToolTip(tr("tip_cpp_io"))
+        self.btn_cpp_strict_track.setToolTip(tr("tip_cpp_strict_track"))
+        self.btn_cpp_heuristic_track.setToolTip(tr("tip_cpp_heuristic_track"))
+        self.btn_pseudo_c_track.setToolTip(tr("tip_pseudo_c_track"))
+        self.btn_merged_track.setToolTip(tr("tip_merged_track"))
 
     def _show_cpp_tab(self) -> None:
         self.ensure_main_page("cpp")
@@ -452,14 +509,14 @@ class IrTabsMixin:
             self.main_tabs.setTabText(gidx, tr("tab_graph"))
         self.btn_arduino_evidence.setText(tr("btn_arduino_evidence"))
         self.btn_arduino_generate.setText(tr("btn_arduino_generate"))
-        self.btn_arduino_semantic.setText(tr("btn_arduino_semantic"))
         self.btn_arduino_compile.setText(tr("btn_arduino_compile"))
         self._update_arduino_board_label()
         self.btn_build_asm_skeleton.setText(tr("btn_build_skeletons"))
         self.btn_build_ir_skeleton.setText(tr("btn_build_skeletons"))
-        self.btn_cpp_from_ir.setText(tr("btn_cpp_from_ir"))
-        self.btn_cpp_exact.setText(tr("btn_cpp_exact"))
-        self.btn_cpp_io.setText(tr("btn_cpp_io"))
+        self.btn_cpp_strict_track.setText(tr("btn_cpp_strict_track"))
+        self.btn_cpp_heuristic_track.setText(tr("btn_cpp_heuristic_track"))
+        self.btn_pseudo_c_track.setText(tr("btn_pseudo_c_track"))
+        self.btn_merged_track.setText(tr("btn_merged_track"))
         self._set_cpp_button_tips()
         self._update_skeleton_status()
 
@@ -467,6 +524,10 @@ class IrTabsMixin:
         self._doc_theme_name = theme_name
         for editor in (self.asm_skeleton_editor, self.ir_skeleton_editor,
                        getattr(self, "arduino_editor", None),
+                       getattr(self, "cpp_strict_editor", None),
+                       getattr(self, "cpp_heuristic_editor", None),
+                       getattr(self, "pseudo_c_editor", None),
+                       getattr(self, "merged_cpp_editor", None),
                        *getattr(self, "_doc_editors", ())):
             if editor is not None:
                 editor.apply_theme(theme_name)
@@ -474,6 +535,11 @@ class IrTabsMixin:
             self.arduino_highlighter.set_theme(theme_name)
         self.asm_skeleton_highlighter.set_theme(theme_name)
         self.ir_skeleton_highlighter.set_theme(theme_name)
+        for hl_name in ("cpp_strict_highlighter", "cpp_heuristic_highlighter",
+                        "pseudo_c_highlighter", "merged_cpp_highlighter"):
+            hl = getattr(self, hl_name, None)
+            if hl is not None:
+                hl.set_theme(theme_name)
 
     def _clear_skeletons(self) -> None:
         self._skeleton_source = None
@@ -481,6 +547,17 @@ class IrTabsMixin:
         self.ir_skeleton_editor.clear()
         self.asm_skeleton_editor.setPlaceholderText(tr("ph_skeletons"))
         self.ir_skeleton_editor.setPlaceholderText(tr("ph_skeletons"))
+        for editor_name, label_name in (
+                ("cpp_strict_editor", "lbl_cpp_strict"),
+                ("cpp_heuristic_editor", "lbl_cpp_heuristic"),
+                ("pseudo_c_editor", "lbl_pseudo_c"),
+                ("merged_cpp_editor", "lbl_merged_cpp")):
+            editor = getattr(self, editor_name, None)
+            if editor is not None:
+                editor.clear()
+            label = getattr(self, label_name, None)
+            if label is not None:
+                label.setText("")
         self._update_skeleton_status()
 
     def _skeleton_key(self) -> tuple:
@@ -511,7 +588,7 @@ class IrTabsMixin:
                 hypotheses[key] = str(resolved["name"])
         return names, hypotheses
 
-    def _build_ir(self) -> tuple[IRProgram, CppEmitResult] | None:
+    def _build_ir(self) -> IRProgram | None:
         """Строит IR из текущего ASM и обновляет обе вкладки скелетов."""
         raw_asm = self._get_raw_asm()
         names, hypotheses = self._function_names_for_analysis()
@@ -519,7 +596,6 @@ class IrTabsMixin:
             program = build_ir_program(
                 raw_asm, mcu_type=self.current_mcu, f_cpu=self.current_f_cpu, function_names=names
             )
-            result = emit_cpp(program)
         except ValueError as exc:
             QMessageBox.information(self, tr("tab_ir_skeleton"), str(exc))
             return None
@@ -528,7 +604,7 @@ class IrTabsMixin:
             return None
         self.asm_skeleton_editor.setPlainText(render_asm_skeleton(program, hypotheses))
         self.ir_skeleton_editor.setPlainText(
-            render_ir_listing(program, result.unsupported, result.problems, hypotheses)
+            render_ir_listing(program, {}, list(program.problems), hypotheses)
         )
         self._skeleton_source = (raw_asm, self.current_mcu, self.current_f_cpu)
         self._update_skeleton_status()
@@ -536,7 +612,7 @@ class IrTabsMixin:
         debug_dock = getattr(self, "debug_monitor_widget", None)
         if debug_dock is not None:
             debug_dock.bind_program(program)
-        return program, result
+        return program
 
     def _jump_from_skeleton(self, token: str) -> None:
         match = re.fullmatch(r"L_([0-9A-F]{4,6})", token)
@@ -548,112 +624,104 @@ class IrTabsMixin:
         self.ensure_main_page(str(show_tab) or ASM_SKELETON_TAB)
         self.statusBar().showMessage(tr("status_skeletons_built"))
 
-    def action_generate_cpp_from_ir(self) -> None:
-        built = self._build_ir()
-        if built is None:
-            return
-        program, result = built
-        if not result.ok:
-            reasons = result.problems + [
-                f"0x{address:04X} {program.records[address]['mnemonic']}: {why}"
-                for address, why in result.unsupported.items()
-            ]
-            self.ensure_main_page("ir_skeleton")
-            QMessageBox.warning(
-                self, tr("btn_cpp_from_ir"),
-                f"C++ не сгенерирован: часть прошивки нельзя перевести без изменения поведения.\n\n"
-                f"{_bullet_list(reasons)}\n\nИсходные инструкции без перевода даёт кнопка "
-                f"«{tr('btn_cpp_exact')}».",
-            )
-            return
-        self._insert_ir_cpp(result.code, tr("status_cpp_from_ir"))
 
-    def action_generate_cpp_io(self) -> None:
-        """Show an I/O-oriented, still unverified view of the ordinary IR C++."""
-        built = self._build_ir()
-        if built is None:
-            return
-        program, emitted = built
-        result = emit_behavioral_cpp(program, emitted)
-        if not result.ok:
-            self.ensure_main_page("ir_skeleton")
-            QMessageBox.warning(self, tr("btn_cpp_io"),
-                                f"I/O C++ не сгенерирован.\n\n{_bullet_list(list(result.problems))}\n\n"
-                                "Отсутствие преобразования не является I/O-проверкой.")
-            return
-        self._insert_ir_cpp(result.code, tr("status_cpp_io"))
 
-    def action_generate_cpp_exact(self) -> None:
-        """Точный вариант: генерация здесь, проверка сборкой — в фоне."""
+    def _dual_track_program(self):
+        """IRProgram из текущего ASM (через _build_ir) или None с диалогом."""
         built = self._build_ir()
-        if built is None:
+        return built
+
+    def action_show_strict_track(self) -> None:
+        """Строгий трек плана v2: доказанный лифтинг + SMT по блокам (вкладка)."""
+        program = self._dual_track_program()
+        if program is None:
             return
-        program, _ = built
-        raw_asm = self._get_raw_asm()
+        lift = lift_program(program, semantic=False)
+        self.cpp_strict_editor.setPlainText(lift.code)
+        counts = {"native_ok": 0, "native_partial": 0, "fallback_ir": 0}
+        for st in lift.statuses or []:
+            key = str(st.get("status") or "")
+            if key in counts:
+                counts[key] += 1
+        smt_text = ""
         try:
-            result = emit_exact_cpp(program, raw_asm)
+            report = check_blocks(lift.sidecar, program=program, timeout_ms=2000,
+                                  run_cbmc=False)
+            c = report.counts
+            smt_text = (f" · SMT proven={c.get('SMT_PROVEN', 0)} "
+                        f"refuted={c.get('SMT_REFUTED', 0)} unknown={c.get('UNKNOWN', 0)}"
+                        f" · CBMC {report.cbmc.get('status', 'UNKNOWN')}")
+        except Exception as exc:  # SMT в GUI — бейдж, не причина падать
+            smt_text = f" · SMT недоступен: {exc}"
+        self.lbl_cpp_strict.setText(
+            f"Строгий трек: native_ok={counts['native_ok']} "
+            f"partial={counts['native_partial']} fallback={counts['fallback_ir']}" + smt_text)
+        self.ensure_main_page(CPP_STRICT_TAB)
+        self.statusBar().showMessage(tr("tab_cpp_strict"))
+
+    def action_show_heuristic_track(self) -> None:
+        """Эвристический трек: полная программа с догадками GUESS (вкладка)."""
+        program = self._dual_track_program()
+        if program is None:
+            return
+        heur = build_heuristic_cpp(program, f_cpu=self.current_f_cpu)
+        self.cpp_heuristic_editor.setPlainText(heur.code)
+        self.lbl_cpp_heuristic.setText(
+            f"Эвристический трек (UNVERIFIED): догадок {len(heur.guesses)}, "
+            f"TODO(native) {'есть' if heur.has_todo() else 'отсутствуют'}")
+        self.ensure_main_page(CPP_HEURISTIC_TAB)
+        self.statusBar().showMessage(tr("tab_cpp_heuristic"))
+
+    def action_show_pseudo_c_track(self) -> None:
+        """Псевдо-C: строгий трек для чтения с ASM-аннотациями (вкладка)."""
+        program = self._dual_track_program()
+        if program is None:
+            return
+        lift = lift_program(program, semantic=False)
+        self.pseudo_c_editor.setPlainText(build_pseudo_c(program, lift))
+        counts = {"native_ok": 0, "native_partial": 0, "fallback_ir": 0}
+        for st in lift.statuses or []:
+            key = str(st.get("status") or "")
+            if key in counts:
+                counts[key] += 1
+        self.lbl_pseudo_c.setText(
+            f"Псевдо-C (не собирать): ✓={counts['native_ok']} "
+            f"⚠={counts['native_partial']} ?={counts['fallback_ir']}")
+        self.ensure_main_page(PSEUDO_C_TAB)
+        self.statusBar().showMessage(tr("tab_pseudo_c"))
+
+    def action_show_merged_track(self) -> None:
+        """Merged-трек DREAD-1/2/3 (вкладка): синхронно, кап мутантов ограничен."""
+        program = self._dual_track_program()
+        if program is None:
+            return
+        try:
+            strict_lift = lift_program(program, semantic=False)
+            heur = build_heuristic_cpp(program, f_cpu=self.current_f_cpu)
+            report = run_dread(program, strict_lift, heur, max_mutants=60)
         except Exception as exc:
-            QMessageBox.critical(self, tr("btn_cpp_exact"), str(exc))
+            QMessageBox.critical(self, tr("tab_merged_cpp"), str(exc))
             return
-        if not result.ok:
-            QMessageBox.warning(
-                self, tr("btn_cpp_exact"), f"Точный C++ не сгенерирован.\n\n{_bullet_list(result.problems)}")
-            return
-        self._start_worker(
-            "cpp_exact", tr("status_cpp_exact_progress"), program=program, raw_asm=raw_asm,
-            result=result, compiler=self.compiler, source=self._skeleton_key(),
-        )
-
-    def _on_cpp_exact(self, result, source: tuple) -> None:
-        if source != self._skeleton_key():
-            self.statusBar().showMessage(tr("lbl_skeleton_stale"))
-            QMessageBox.warning(
-                self, tr("btn_cpp_exact"),
-                "Пока шла проверка, ASM или МК изменились. Нажмите кнопку ещё раз.")
-            return
-        code = result.code
-        if result.verified is False:
-            answer = QMessageBox.warning(
-                self, tr("btn_cpp_exact"),
-                "Проверка не пройдена: сборка не даёт байты прошивки, поэтому код может вести "
-                f"себя иначе.\n\n{result.verify_note}\n\nВставить его всё равно?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                self.statusBar().showMessage(result.verify_note)
-                return
-        if not result.verified:
-            code = f"// ВНИМАНИЕ: сборкой не проверено, байты могут отличаться от прошивки.\n{code}"
-        self._insert_ir_cpp(code, f"{tr('status_cpp_exact')} {result.verify_note}".strip())
-
-    def _insert_ir_cpp(self, code: str, status: str) -> None:
-        current = self.cpp_editor.toPlainText()
-        if current.strip() and self._without_inserted_pins(current) != code:
-            answer = QMessageBox.question(
-                self, "Заменить код в редакторе C++?",
-                f"В редакторе C++ уже есть код. Заменить его кодом из IR?\n{self._cpp_backup_hint('ir')}",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if answer != QMessageBox.StandardButton.Yes:
-                return
-        backup = self._backup_cpp_before_replace(code, "ir")
-        if backup is None:
-            QMessageBox.warning(
-                self, tr("btn_cpp_from_ir"),
-                "Не удалось сохранить копию текущего кода, поэтому редактор не изменён.",
-            )
-            return
-        self.cpp_editor.setPlainText(code)
-        self._refresh_cpp_outline()
-        self._show_cpp_tab()
-        note = f"{status} Прежний код: {backup}." if backup else status
-        self.statusBar().showMessage(note)
-        self._request_pin_list(note=note)
+        self.merged_cpp_editor.setPlainText(report["merged_code"])
+        d2 = report.get("dread2") or {}
+        d3 = report.get("dread3") or {}
+        sketch_note = ""
+        try:
+            sketch = build_ready_sketch(program, report["merged_code"],
+                                        report.get("provenance") or {}, report,
+                                        check_host=False)
+            sketch_note = f" · скетч {sketch['label']}"
+        except Exception:
+            sketch_note = " · скетч: не собран"
+        self.lbl_merged_cpp.setText(
+            f"DREAD {report['verdict']}: сравнено {d2.get('compared', 0)}, "
+            f"покрытие {report.get('coverage_ratio')}, "
+            f"мутантов {d3.get('killed', 0)}/{d3.get('evaluated', 0)}{sketch_note}")
+        self.ensure_main_page(MERGED_CPP_TAB)
+        self.statusBar().showMessage(tr("tab_merged_cpp"))
 
 
-    # -- Реформа R2/R3: вкладка Arduino (отдельный артефакт .ino) -------------------
+
     def _make_arduino_page(self, theme_name: str) -> QWidget:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -668,15 +736,11 @@ class IrTabsMixin:
         self.btn_arduino_generate = QPushButton(tr("btn_arduino_generate"))
         self.btn_arduino_generate.setToolTip(tr("tip_arduino_tab"))
         self.btn_arduino_generate.clicked.connect(lambda _=False: self.action_arduino_generate())
-        self.btn_arduino_semantic = QPushButton(tr("btn_arduino_semantic"))
-        self.btn_arduino_semantic.setToolTip(tr("tip_arduino_tab"))
-        self.btn_arduino_semantic.clicked.connect(
-            lambda _=False: self.action_arduino_generate_semantic())
         self.btn_arduino_compile = QPushButton(tr("btn_arduino_compile"))
         self.btn_arduino_compile.setToolTip(tr("tip_arduino_tab"))
         self.btn_arduino_compile.clicked.connect(lambda _=False: self.action_arduino_compile())
         for button in (self.btn_arduino_evidence, self.btn_arduino_generate,
-                       self.btn_arduino_semantic, self.btn_arduino_compile):
+                       self.btn_arduino_compile):
             button.setStyleSheet("padding: 1px 6px; font-size: 11px;")
             header.addWidget(button)
         self.lbl_arduino_board = QLabel()
@@ -718,7 +782,7 @@ class IrTabsMixin:
         layout.addLayout(arduino_body, 1)
         self._pipeline_actions.extend([
             self.btn_arduino_evidence, self.btn_arduino_generate,
-            self.btn_arduino_semantic, self.btn_arduino_compile])
+            self.btn_arduino_compile])
         return page
 
     def _update_arduino_board_label(self) -> None:
@@ -762,13 +826,6 @@ class IrTabsMixin:
             QMessageBox.information(self, tr("tab_arduino"), tr("ph_arduino"))
             return
         self._start_worker("arduino_generate", tr("status_arduino_generated"), **self._arduino_kwargs())
-
-    def action_arduino_generate_semantic(self) -> None:
-        """Семантический скетч: тело loop() — догадки по шаблонам (UNVERIFIED)."""
-        if not self._get_raw_asm().strip():
-            QMessageBox.information(self, tr("tab_arduino"), tr("ph_arduino"))
-            return
-        self._start_worker("arduino_semantic", tr("status_arduino_semantic"), **self._arduino_kwargs())
 
     def action_arduino_compile(self) -> None:
         from core.mcu_profiles import board_fqbn

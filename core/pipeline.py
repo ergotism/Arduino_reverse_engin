@@ -27,18 +27,24 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from core.analysis.arduino_emitter import emit_sketch
-from core.analysis.arduino_semantic import emit_semantic_sketch
 from core.analysis.arduino_evidence import EvidenceBundle, build_evidence
-from core.analysis.ir_cpp_emitter import emit_cpp
+from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_listing import render_ir_listing
+from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pin_usage import PinReport, analyze_pins
+from core.analysis.pseudo_c import build_pseudo_c
 from core.artifacts import (
-    ArtifactRegistry, KIND_ASM, KIND_EVIDENCE, KIND_IR, KIND_SKETCH,
-    KIND_SKETCH_NATIVE, KIND_SKETCH_SEMANTIC, KIND_CPP_IR, KIND_REPORT, KIND_ARDUINO_HEX,
+    ArtifactRegistry, KIND_ASM, KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
+    KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR, KIND_MERGED_CPP,
+    KIND_PSEUDO_C, KIND_SKETCH, KIND_SKETCH_READY, KIND_SMT_REPORT,
+    KIND_SKETCH_NATIVE, KIND_REPORT, KIND_ARDUINO_HEX,
     VERDICT_BUILD_OK, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
     sha256_file, sha256_text,
 )
+from core.verification.block_smt import check_blocks
+from core.verification.dread import run_dread
+from core.verification.sketch_ready import LABEL_NOT_READY, LABEL_VERIFIED, build_ready_sketch
 
 PIPELINE_GENERATOR = "reconstruction_pipeline"
 PIPELINE_GENERATOR_VERSION = "1"
@@ -69,9 +75,24 @@ class PipelineOptions:
     project_name: str = "sketch"
     board_id: str = ""
     fqbn: str = ""
-    generate_ir_cpp: bool = True
+    # Один продуктовый путь (аудит docs/AUDIT_RECONSTRUCTION.md, шаг S1):
+    # единственный C++ — native.cpp рядом со скетчем (arduino_emitter +
+    # ir_native_cpp) плюс двухтрековый parallel-вывод плана v2.
     generate_sketch: bool = True
-    generate_semantic: bool = True
+    # План v2 (S1-rev): режимы двух треков — strict | heuristic | parallel
+    # (предлагаемый умолчанием parallel; владелец решает после пилота S2).
+    # strict — только доказанный лифтинг; heuristic — только полная
+    # эвристическая программа; parallel — оба артефакта рядом.
+    mode: str = "parallel"
+    generate_pseudo_c: bool = True
+    run_smt_blocks: bool = True
+    smt_timeout_ms: int = 5000
+    # S4: DREAD (лестница замен + хост-дифференциал + мутации SMT).
+    run_dread: bool = True
+    dread_coverage_threshold: float = 0.8
+    dread_max_mutants: int = 200
+    # S5: готовый скетч из merged-тел с меткой SKETCH_READY/VERIFIED.
+    make_ready_sketch: bool = True
     wrap_sketch_without_core: bool = False
     build_sketch: bool = False
     original_sha256: str = ""
@@ -88,7 +109,11 @@ class PipelineReport:
     verdict: str = VERDICT_NOT_VERIFIED
     evidence: Optional[dict[str, Any]] = None
     sketch_status: str = ""
-    semantic_status: str = ""
+    mode: str = ""
+    dual_track: dict[str, Any] = field(default_factory=dict)
+    smt: dict[str, Any] = field(default_factory=dict)
+    dread: dict[str, Any] = field(default_factory=dict)
+    sketch: dict[str, Any] = field(default_factory=dict)
     sketch_dir: str = ""
     hex_path: str = ""
     summary: str = ""
@@ -101,7 +126,11 @@ class PipelineReport:
             "stages": [stage.to_dict() for stage in self.stages],
             "evidence": self.evidence,
             "sketch_status": self.sketch_status,
-            "semantic_status": self.semantic_status,
+            "mode": self.mode,
+            "dual_track": self.dual_track,
+            "smt": self.smt,
+            "dread": self.dread,
+            "sketch": self.sketch,
             "sketch_dir": self.sketch_dir,
             "hex_path": self.hex_path,
         }
@@ -252,17 +281,6 @@ class ReconstructionPipeline:
         # 4) Генерация ----------------------------------------------------------------
         started = time.monotonic()
         generated_ids: list[str] = []
-        if opts.generate_ir_cpp:
-            emitted = emit_cpp(self.program)
-            if emitted.ok:
-                artifact = self.registry.register_text(
-                    KIND_CPP_IR, emitted.code, inputs={**inputs, "evidence": sha256_text(evidence_text)},
-                    generator="ir_cpp_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu, board_id=opts.board_id)
-                generated_ids.append(artifact.id)
-            else:
-                self._stage("generate_ir_cpp", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
-                            f"IR C++ не сгенерирован: {'; '.join(emitted.problems[:3])}", started=started)
-                started = time.monotonic()
 
         sketch_hex: str | Path | None = None
         if opts.generate_sketch:
@@ -300,7 +318,8 @@ class ReconstructionPipeline:
                     artifact = self.registry.register_text(
                         KIND_SKETCH, sketch.ino_code,
                         inputs={**inputs, "evidence": sha256_text(evidence_text)},
-                        generator="arduino_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu, board_id=opts.board_id)
+                        generator="arduino_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id)
                     generated_ids.append(artifact.id)
                     sketch_id = artifact.id
                 self._stage("generate_sketch", STAGE_OK, VERDICT_BUILD_OK,
@@ -310,52 +329,241 @@ class ReconstructionPipeline:
             self._stage("generate_sketch", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
                         "генерация скетча отключена опцией", started=started)
 
-        # 4b) Семантический скетч: догадки по шаблонам инструкций (не доказательство) --
+        # 4c) План v2 S1-rev: два C++-трека + псевдо-C -------------------------------
         started = time.monotonic()
-        if not opts.generate_semantic:
-            self._stage("generate_semantic", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
-                        "семантический скетч отключён опцией", started=started)
-        elif self.evidence is None:
-            self._stage("generate_semantic", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
-                        "нет evidence для семантического скетча", started=started)
+        self.report.mode = opts.mode
+        dual_inputs = {**inputs, "evidence": sha256_text(evidence_text), "mode": opts.mode}
+        strict_lift = None
+        dual_detail: list[str] = []
+        dual_ok = True
+        if opts.mode not in ("strict", "heuristic", "parallel"):
+            dual_ok = False
+            dual_detail.append(f"неизвестный режим {opts.mode!r} (strict|heuristic|parallel)")
         else:
-            semantic = None
             try:
-                semantic = emit_semantic_sketch(
-                    self.evidence, project_name=opts.project_name, board_id=opts.board_id,
-                    fqbn=opts.fqbn, program=self.program)
-            except Exception as exc:  # догадочный ярус не должен хоронить конвейер
-                self._stage("generate_semantic", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
-                            f"семантический скетч не сгенерирован: {exc}", started=started)
-            if semantic is not None:
-                self.report.semantic_status = semantic.status
-                semantic_id = ""
-                if semantic.ino_code is not None and self.report.sketch_dir:
-                    # Отдельный каталог: arduino-cli требует имя каталога == имя .ino,
-                    # второй скетч рядом со строгим сломал бы его сборку.
-                    sem_dir = Path(self.report.sketch_dir).parent / f"{opts.project_name}_semantic"
-                    sem_dir.mkdir(parents=True, exist_ok=True)
-                    sem_path = sem_dir / f"{opts.project_name}_semantic.ino"
-                    sem_path.write_text(semantic.ino_code, encoding="utf-8")
-                    artifact = self.registry.register_file(
-                        KIND_SKETCH_SEMANTIC, sem_path,
-                        inputs={**inputs, "evidence": sha256_text(evidence_text)},
-                        generator="arduino_semantic", mcu=self.mcu_type, f_cpu=self.f_cpu,
-                        board_id=opts.board_id, status="partial")
-                    semantic_id = artifact.id
-                    generated_ids.append(semantic_id)
-                elif semantic.ino_code is not None:
-                    artifact = self.registry.register_text(
-                        KIND_SKETCH_SEMANTIC, semantic.ino_code,
-                        inputs={**inputs, "evidence": sha256_text(evidence_text)},
-                        generator="arduino_semantic", mcu=self.mcu_type, f_cpu=self.f_cpu,
-                        board_id=opts.board_id, status="partial")
-                    semantic_id = artifact.id
-                    generated_ids.append(semantic_id)
-                self._stage("generate_semantic", STAGE_OK, VERDICT_NOT_VERIFIED,
-                            f"UNVERIFIED: догадок {len(semantic.idioms)}; "
-                            f"API: {', '.join(semantic.used_api) or '—'}",
-                            semantic_id, started)
+                if opts.mode in ("strict", "parallel"):
+                    strict_lift = lift_program(self.program, semantic=False)
+                    strict_counts: dict[str, int] = {}
+                    for _st in strict_lift.statuses or []:
+                        key = str(_st.get("status") or "?")
+                        strict_counts[key] = strict_counts.get(key, 0) + 1
+                    self.report.dual_track["strict_statuses"] = strict_counts
+                    if self.report.sketch_dir:
+                        strict_path = Path(self.report.sketch_dir) / "strict.cpp"
+                        strict_path.write_text(strict_lift.code, encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_CPP_STRICT, strict_path, inputs=dual_inputs,
+                            generator="ir_native_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id)
+                    else:
+                        self.registry.register_text(
+                            KIND_CPP_STRICT, strict_lift.code, inputs=dual_inputs,
+                            generator="ir_native_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id)
+                    dual_detail.append(
+                        f"strict: native_ok={strict_counts.get('native_ok', 0)} "
+                        f"partial={strict_counts.get('native_partial', 0)} "
+                        f"fallback={strict_counts.get('fallback_ir', 0)}")
+                if opts.mode in ("heuristic", "parallel"):
+                    heuristic = build_heuristic_cpp(self.program, f_cpu=self.f_cpu)
+                    self.report.dual_track["heuristic"] = heuristic.as_dict()
+                    if self.report.sketch_dir:
+                        heur_path = Path(self.report.sketch_dir) / "heuristic.cpp"
+                        heur_path.write_text(heuristic.code, encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_CPP_HEURISTIC, heur_path, inputs=dual_inputs,
+                            generator="heuristic_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    else:
+                        self.registry.register_text(
+                            KIND_CPP_HEURISTIC, heuristic.code, inputs=dual_inputs,
+                            generator="heuristic_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    dual_detail.append(
+                        f"heuristic: догадок {len(heuristic.guesses)}, "
+                        f"TODO(native) {'остались' if heuristic.has_todo() else 'отсутствуют'}")
+                if opts.generate_pseudo_c and strict_lift is not None:
+                    pseudo_code = build_pseudo_c(self.program, strict_lift)
+                    if self.report.sketch_dir:
+                        pseudo_path = Path(self.report.sketch_dir) / "pseudo.c"
+                        pseudo_path.write_text(pseudo_code, encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_PSEUDO_C, pseudo_path, inputs=dual_inputs,
+                            generator="pseudo_c", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    else:
+                        self.registry.register_text(
+                            KIND_PSEUDO_C, pseudo_code, inputs=dual_inputs,
+                            generator="pseudo_c", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    dual_detail.append("pseudo-C: есть")
+            except Exception as exc:  # треки не должны хоронить остальные этапы
+                dual_ok = False
+                dual_detail.append(f"исключение треков: {exc}")
+        self._stage("dual_track_cpp", STAGE_OK if dual_ok else STAGE_NOT_VERIFIED,
+                    VERDICT_BUILD_OK if dual_ok else VERDICT_NOT_VERIFIED,
+                    "; ".join(dual_detail), started=started)
+
+        # 4d) S3: SMT-эквивалентность блоков строгого трека --------------------------
+        started = time.monotonic()
+        if strict_lift is None or not opts.run_smt_blocks:
+            self._stage("smt_blocks", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "SMT не запускался (нет строгого трека или отключён опцией)",
+                        started=started)
+        else:
+            try:
+                smt_report = check_blocks(strict_lift.sidecar,
+                                          timeout_ms=opts.smt_timeout_ms,
+                                          program=self.program)
+                self.report.smt = smt_report.as_dict()
+                smt_text = json.dumps(self.report.smt, ensure_ascii=False, indent=2) + "\n"
+                if self.report.sketch_dir:
+                    smt_path = Path(self.report.sketch_dir) / "smt_report.json"
+                    smt_path.write_text(smt_text, encoding="utf-8")
+                    smt_id = self.registry.register_file(
+                        KIND_SMT_REPORT, smt_path, inputs=dual_inputs,
+                        generator="block_smt", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified").id
+                else:
+                    smt_id = self.registry.register_text(
+                        KIND_SMT_REPORT, smt_text, inputs=dual_inputs,
+                        generator="block_smt", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified").id
+                _c = smt_report.counts
+                _summary = (f"блоков proven={_c.get('SMT_PROVEN', 0)} "
+                            f"refuted={_c.get('SMT_REFUTED', 0)} unknown={_c.get('UNKNOWN', 0)}")
+                if _c.get("SMT_REFUTED"):
+                    self._stage("smt_blocks", STAGE_FAILED, VERDICT_FAIL,
+                                _summary + " — контрпримеры в smt_report", smt_id, started)
+                elif smt_report.z3_available:
+                    self._stage("smt_blocks", STAGE_OK, VERDICT_BUILD_OK, _summary, smt_id, started)
+                else:
+                    self._stage("smt_blocks", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                                _summary + "; z3 недоступен — SMT UNKNOWN", smt_id, started)
+            except Exception as exc:
+                self._stage("smt_blocks", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            f"SMT не выполнился: {exc}", started=started)
+
+        # 4e) S4: DREAD — лестница замен, эмуляция+сравнение, мутации ----------------
+        _merged_code: str | None = None
+        _merged_prov: dict = {}
+        started = time.monotonic()
+        if not opts.run_dread:
+            self._stage("dread", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "DREAD отключён опцией", started=started)
+        else:
+            try:
+                _strict = strict_lift if strict_lift is not None else lift_program(
+                    self.program, semantic=False)
+                _heur = build_heuristic_cpp(self.program, f_cpu=self.f_cpu)
+                _dread = run_dread(
+                    self.program, _strict, _heur,
+                    smt_blocks=(self.report.smt or {}).get("blocks"),
+                    smt_timeout_ms=opts.smt_timeout_ms,
+                    coverage_threshold=opts.dread_coverage_threshold,
+                    max_mutants=opts.dread_max_mutants)
+                _merged_code = _dread["merged_code"]
+                _merged_prov = dict(_dread.get("provenance") or {})
+                self.report.dread = {k: v for k, v in _dread.items() if k != "merged_code"}
+                self.report.dread["merged_code_sha256"] = sha256_text(_dread["merged_code"])
+                dread_id = ""
+                if self.report.sketch_dir:
+                    merged_path = Path(self.report.sketch_dir) / "merged.cpp"
+                    merged_path.write_text(_dread["merged_code"], encoding="utf-8")
+                    self.registry.register_file(
+                        KIND_MERGED_CPP, merged_path, inputs=dual_inputs,
+                        generator="dread_merged", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified")
+                    dread_path = Path(self.report.sketch_dir) / "dread_report.json"
+                    dread_path.write_text(
+                        json.dumps(self.report.dread, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+                    dread_id = self.registry.register_file(
+                        KIND_DREAD_REPORT, dread_path, inputs=dual_inputs,
+                        generator="dread", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified").id
+                else:
+                    self.registry.register_text(
+                        KIND_MERGED_CPP, _dread["merged_code"], inputs=dual_inputs,
+                        generator="dread_merged", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified")
+                    dread_id = self.registry.register_text(
+                        KIND_DREAD_REPORT,
+                        json.dumps(self.report.dread, ensure_ascii=False, indent=2) + "\n",
+                        inputs=dual_inputs, generator="dread", mcu=self.mcu_type,
+                        f_cpu=self.f_cpu, board_id=opts.board_id, status="unverified").id
+                _d2 = _dread.get("dread2") or {}
+                _d3 = _dread.get("dread3") or {}
+                _detail = (
+                    f"DREAD {_dread['verdict']}: функций сравнено "
+                    f"{_d2.get('compared', 0)}, покрытие "
+                    f"{(_dread.get('coverage_ratio') or 0):.2f}, мутантов убито "
+                    f"{_d3.get('killed', 0)}/{_d3.get('evaluated', 0)} "
+                    f"(kill-rate {_d3.get('kill_rate')})")
+                if _dread["problems"]:
+                    _detail += "; " + "; ".join(_dread["problems"][:2])
+                if _dread["verdict"] == "PASS":
+                    self._stage("dread", STAGE_OK, VERDICT_PASS, _detail, dread_id, started)
+                elif _dread["verdict"] == "FAIL":
+                    self._stage("dread", STAGE_FAILED, VERDICT_FAIL, _detail, dread_id, started)
+                else:
+                    self._stage("dread", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                                _detail, dread_id, started)
+            except Exception as exc:
+                self._stage("dread", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            f"DREAD не выполнился: {exc}", started=started)
+
+        # 4f) S5: готовый скетч из merged-тел с меткой готовности -------------------
+        started = time.monotonic()
+        if not opts.make_ready_sketch:
+            self._stage("sketch_ready", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "готовый скетч отключён опцией", started=started)
+        elif opts.mode == "strict":
+            self._stage("sketch_ready", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "режим strict: merged-тел нет, скетч не собирается", started=started)
+        else:
+            try:
+                if _merged_code is None:
+                    _heur2 = build_heuristic_cpp(self.program, f_cpu=self.f_cpu)
+                    _src_code, _src_prov = _heur2.code, dict(_heur2.provenance)
+                else:
+                    _src_code, _src_prov = _merged_code, _merged_prov
+                _sketch = build_ready_sketch(
+                    self.program, _src_code, _src_prov,
+                    dread_report=(self.report.dread or None),
+                    smt_blocks=(self.report.smt or {}).get("blocks"))
+                self.report.sketch = {k: v for k, v in _sketch.items() if k != "code"}
+                self.report.sketch["code_sha256"] = sha256_text(_sketch["code"])
+                sketch_id = ""
+                if _sketch["code"]:
+                    if self.report.sketch_dir:
+                        sketch_path = Path(self.report.sketch_dir) / "ready_sketch.cpp"
+                        sketch_path.write_text(_sketch["code"], encoding="utf-8")
+                        sketch_id = self.registry.register_file(
+                            KIND_SKETCH_READY, sketch_path, inputs=dual_inputs,
+                            generator="sketch_ready", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id,
+                            status=("verified" if _sketch["label"] == LABEL_VERIFIED
+                                    else "unverified")).id
+                    else:
+                        sketch_id = self.registry.register_text(
+                            KIND_SKETCH_READY, _sketch["code"], inputs=dual_inputs,
+                            generator="sketch_ready", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id,
+                            status=("verified" if _sketch["label"] == LABEL_VERIFIED
+                                    else "unverified")).id
+                _sdetail = (f"{_sketch['label']}: setup={_sketch['reset']} "
+                            f"loop={_sketch['main']} ISR={','.join(_sketch['isrs']) or '—'}; "
+                            + "; ".join(_sketch["reasons"][:2]))
+                if _sketch["label"] == LABEL_VERIFIED:
+                    self._stage("sketch_ready", STAGE_OK, VERDICT_PASS, _sdetail, sketch_id, started)
+                elif _sketch["label"] == LABEL_NOT_READY:
+                    self._stage("sketch_ready", STAGE_FAILED, VERDICT_FAIL, _sdetail, sketch_id, started)
+                else:
+                    self._stage("sketch_ready", STAGE_OK, VERDICT_BUILD_OK, _sdetail, sketch_id, started)
+            except Exception as exc:
+                self._stage("sketch_ready", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            f"готовый скетч не собрался: {exc}", started=started)
 
         # 5) Сборка скетча ------------------------------------------------------------
         started = time.monotonic()

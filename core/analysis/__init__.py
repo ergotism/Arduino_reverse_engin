@@ -23,7 +23,6 @@ from core.analysis.binary_inspector import (
     ExtractedString,
     shannon_entropy,
 )
-from core.analysis.c_skeleton import generate_c_skeleton
 from core.analysis.call_graph import (
     GraphData,
     GraphEdge,
@@ -169,7 +168,6 @@ __all__ = [
     "find_asm_symbol_line",
     "find_cpp_definition",
     "fingerprint_asm_functions",
-    "generate_c_skeleton",
     "get_default_signature_db",
     "get_hardware_defs",
     "import_symbols_file",

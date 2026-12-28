@@ -26,7 +26,6 @@ from core.analysis import (
     extract_cpp_outline,
     find_asm_symbol_line,
     find_cpp_definition,
-    generate_c_skeleton,
     get_hardware_defs,
 )
 from core.analysis.analysis_db import SCHEMA_VERSION
@@ -232,11 +231,6 @@ def test_static_analyzer_pipeline_and_c_skeleton():
     assert "isr_nesting" in cats
     assert "isr_race" in cats
 
-    # C-скелет компилируемого вида
-    skel = generate_c_skeleton(db, mcu_type="atmega328p", f_cpu=16_000_000, board_id="arduino_nano")
-    assert "#include <avr/io.h>" in skel
-    assert "custom_blink" in skel
-    assert "ISR(" in skel
 
     # Undo откатывает весь автоанализ одним шагом (user остаётся!)
     assert db.can_undo

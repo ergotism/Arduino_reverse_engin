@@ -200,14 +200,38 @@ def test_fallback_gates():
 
 
 def test_partial_for_unlifted_insns_and_unproven_branch():
+    # lpm теперь лифтится (pgm_read_byte по Z, return-width 1); partial —
+    # только из-за недоказанного условия brlo без образца cp/cpi/tst.
     prog = _stub([(0x0100, [
-        ("lpm", ["r24", "Z"]), ("brlo", ["0x0106"]), ("ret", []),
+        ("ldi", ["r30", "0x00"]), ("ldi", ["r31", "0x00"]),
+        ("lpm", ["r24", "Z"]), ("brlo", ["0x0108"]), ("ret", []),
     ])])
     result = lift_program(prog)
     assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
-    assert "TODO(native): lpm" in result.code
+    assert _statuses(result)["0x0100"]["return_width"] == 1
+    assert "pgm_read_byte" in result.code
+    assert "TODO(native): lpm" not in result.code
     assert "TODO(native): brlo" in result.code
-    assert "static void fn_0x0100(void)" in result.code  # тело есть, compilable-форма
+    assert "static uint8_t fn_0x0100(void)" in result.code  # тело есть, compilable-форма
+
+
+TIMER_FIXTURE = Path(__file__).parent / "fixtures" / "ir_timer_table.asm"
+
+
+def test_real_fixture_internal_labels_resolve_to_loops():
+    # Регрессия: операнды листинга — символические loc_XXXX; без record[target]
+    # CFG лифтера терял внутрифункциональные ветви, и циклы main() вашей
+    # прошивки превращались в линейный fallthrough с TODO «цель вне функции».
+    prog = build_ir_program(TIMER_FIXTURE.read_text(encoding="utf-8"),
+                            mcu_type="atmega328p", f_cpu=16_000_000)
+    result = lift_program(prog)
+    statuses = _statuses(result)
+    assert statuses["0x00B6"]["status"] == STATUS_OK  # pick(): lpm + return
+    assert statuses["0x00C4"]["status"] == STATUS_OK  # main: циклы + PORTB
+    assert "TODO(native)" not in result.code
+    assert "for (;;)" in result.code
+    assert "} while (" in result.code and "< 0x0A" in result.code
+    assert "PORTB = " in result.code
 
 
 def test_branch_pattern_invalidated_by_operand_rewrite():

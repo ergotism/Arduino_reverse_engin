@@ -44,6 +44,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="обернуть в .ino даже без доказанного Arduino Core (с предупреждением)")
     parser.add_argument("--build-sketch", action="store_true",
                         help="собрать скетч локальным arduino-cli после генерации")
+    parser.add_argument("--mode", choices=["strict", "heuristic", "parallel"], default="parallel",
+                        help="треки плана v2: strict / heuristic / parallel (по умолчанию)")
+    parser.add_argument("--no-pseudo-c", action="store_true", help="не генерировать pseudo.c")
+    parser.add_argument("--no-smt", action="store_true", help="не запускать SMT-проверку блоков (S3)")
+    parser.add_argument("--smt-timeout-ms", type=int, default=5000,
+                        help="таймаут SMT на блок, мс")
+    parser.add_argument("--no-dread", action="store_true",
+                        help="не запускать DREAD (лестница замен + хост-дифференциал + мутации)")
+    parser.add_argument("--no-ready-sketch", action="store_true",
+                        help="не собирать готовый скетч (S5) из merged-тел")
     parser.add_argument("--json-out", type=Path, default=None, help="куда записать JSON-отчёт")
     args = parser.parse_args(argv)
 
@@ -73,10 +83,15 @@ def main(argv: list[str] | None = None) -> int:
         project_name=args.project_name,
         board_id=args.board,
         fqbn=board_fqbn(args.board) or "",
-        generate_ir_cpp=True,
         generate_sketch=True,
         wrap_sketch_without_core=args.wrap_sketch,
         build_sketch=args.build_sketch,
+        mode=args.mode,
+        generate_pseudo_c=not args.no_pseudo_c,
+        run_smt_blocks=not args.no_smt,
+        smt_timeout_ms=args.smt_timeout_ms,
+        run_dread=not args.no_dread,
+        make_ready_sketch=not args.no_ready_sketch,
         original_hex=original_hex,
     )
     pipeline = ReconstructionPipeline(
