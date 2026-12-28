@@ -280,6 +280,434 @@ _PORT_SET_RE = re.compile(r"^(\s*)PORT([A-Z]) \|= \(1 << (\d+)\);$")
 _PORT_CLEAR_RE = re.compile(r"^(\s*)PORT([A-Z]) &= ~\(1 << (\d+)\);$")
 
 
+# --- Регистровая транслитерация IR (fallback для fallback_ir-функций) --------
+#
+# Лифтер отказывает большинству функций настоящей скомпилированной прошивки
+# (доступы по указателю X/Y/Z, косвенные переходы, рекурсия). Семантический
+# ярус не вправе после этого писать заглушку: тела строятся прямой
+# транслитерацией инструкций в регистровую C++ модель (r0..r31, флаги,
+# goto-метки по адресам). Всё помечено sem_transliteration и остаётся
+# догадкой, но скетч при этом полный: loop(), функции, вызовы.
+
+_FLAG_VARS = ("_C", "_Z", "_N", "_V", "_S", "_H", "_T", "_I")
+_FLAG_BY_BIT = {0: "_C", 1: "_Z", 2: "_N", 3: "_V", 4: "_S", 5: "_H", 6: "_T", 7: "_I"}
+_BRANCH_COND = {
+    "breq": "_Z", "brzs": "_Z", "brne": "!_Z", "brzc": "!_Z",
+    "brcs": "_C", "brlo": "_C", "brcc": "!_C", "brsh": "!_C",
+    "brmi": "_N", "brpl": "!_N", "brge": "!(_N ^ _V)", "brlt": "(_N ^ _V)",
+    "brhs": "!_H", "brhc": "_H", "brts": "!_T", "brtc": "_T",
+    "brvs": "!_V", "brvc": "_V",
+}
+_POINTER_OPS = frozenset({"ld", "st", "ldd", "std", "xch", "las", "lac", "lat"})
+_INDIRECT_OPS = frozenset({"ijmp", "eijmp", "icall", "eicall"})
+# Мнемоники, у которых первый регистровый операнд только читается.
+_READONLY_FIRST = frozenset({
+    "cp", "cpc", "cpi", "tst", "push", "out", "sts", "st", "std",
+})
+
+
+def _translit_rw(mnemonic: str, ops: list[str]) -> tuple[set[int], set[int]]:
+    """(читаемые, записываемые) регистры инструкции для live-in анализа."""
+    regs = [parse_reg(op) for op in ops]
+    present = [r for r in regs if r is not None]
+    if mnemonic == "movw":
+        pair = [r for r in present[:2]]
+        return set(present), set(pair[:1]) | ({pair[0] + 1} if pair else set())
+    if mnemonic in ("adiw", "sbiw"):
+        lo = present[0] if present else None
+        return ({lo, lo + 1} if lo is not None else set()), ({lo, lo + 1} if lo is not None else set())
+    if mnemonic in ("mul", "muls", "mulsu", "fmul", "fmuls", "fmulsu"):
+        return set(present), {0, 1}
+    if mnemonic in ("in", "pop", "lds"):
+        return set(), ({present[0]} if present else set())
+    if mnemonic in _READONLY_FIRST or mnemonic == "brbs" or mnemonic == "brbc":
+        return set(present), set()
+    if mnemonic in ("cpse", "sbrc", "sbrs", "bst"):
+        return set(present), set()
+    if present:
+        return set(present[1:] + present[:1]) - {present[0]}, {present[0]}
+    return set(), set()
+
+
+def _translit_params(seq) -> list[int]:
+    """ABI-регистры (r24/r25/…), читаемые до первой записи — параметры функции."""
+    written: set[int] = set()
+    live_in: set[int] = set()
+    for _addr, mnemonic, ops, _record in seq:
+        reads, writes = _translit_rw(mnemonic, ops)
+        live_in |= reads - written
+        written |= writes
+    return [r for r in _ABI_ORDER if r in live_in]
+
+
+def _sfr_ref(record: Mapping[str, Any], io_addr: Optional[int], defines: set[str]) -> str:
+    for effect in record.get("memory_effects", []) or []:
+        detail = str(effect.get("detail") or "")
+        if detail and re.fullmatch(r"[A-Za-z_]\w*", detail):
+            return detail
+    if io_addr is None:
+        return "REG_IO_0x00"
+    name = f"REG_IO_0x{io_addr:02X}"
+    defines.add(f"#define {name} (*((volatile uint8_t *)0x{io_addr + 0x20:04X}))")
+    return name
+
+
+def _translit_stmts(ctx: dict, index: int, addr: int, mnemonic: str,
+                    ops: list[str], record: Mapping[str, Any]) -> list[str]:
+    """C++-операторы одной инструкции (без отступа). ctx — словарь ниже."""
+    def reg(i: int) -> Optional[int]:
+        return parse_reg(ops[i]) if len(ops) > i else None
+
+    def imm(i: int) -> Optional[int]:
+        return parse_imm(ops[i]) if len(ops) > i else None
+
+    def rn(r: int) -> str:
+        return f"r{r}"
+
+    def im(v: int) -> str:
+        return f"0x{v & 0xFF:02X}"
+
+    def goto_next(negated: str) -> list[str]:
+        target = ctx["seq"][index + 2][0] if index + 2 < len(ctx["seq"]) else None
+        label = f"L_0x{target:04X}" if target is not None else "L_end"
+        return [f"if ({negated}) goto {label};"]
+
+    flags_zsn = ["_Z = (_t == 0);", "_N = (_t >> 7);", "_S = (_N ^ _V);"]
+
+    def binop(dst: int, src_expr: str, kind: str, assign: bool = True) -> list[str]:
+        d = rn(dst)
+        if kind in ("add", "adc"):
+            carry = " + _C" if kind == "adc" else ""
+            out = [f"_t = (uint8_t)({d} + {src_expr}{carry});",
+                   f"_C = ((unsigned){d} + (unsigned)({src_expr}{carry}) > 0xFF);",
+                   f"_V = ((~({d} ^ {src_expr}) & ({d} ^ _t)) >> 7) & 1;",
+                   f"_H = ((({d} & 0x0F) + (({src_expr}{carry}) & 0x0F)) > 0x0F);"]
+        elif kind in ("sub", "sbc", "subi", "sbci", "cp", "cpc", "cpi"):
+            carry = " + _C" if kind in ("sbc", "cpc", "sbci") else ""
+            out = [f"_t = (uint8_t)({d} - {src_expr}{carry});",
+                   f"_C = ({d} < (uint8_t)({src_expr}{carry}));",
+                   f"_V = ((({d} ^ {src_expr}) & ({d} ^ _t)) >> 7) & 1;",
+                   f"_H = (({d} & 0x0F) < (({src_expr}{carry}) & 0x0F));"]
+        else:  # логические
+            symbol = {"and": "&", "or": "|", "eor": "^"}[kind]
+            out = [f"_t = (uint8_t)({d} {symbol} {src_expr});", "_C = 0;", "_V = 0;"]
+        out += flags_zsn
+        if assign:
+            out.append(f"{d} = _t;")
+        return out
+
+    mn = mnemonic
+    if mn in ("ldi", "ser"):
+        d = reg(0)
+        if d is None:
+            return [";"]
+        value = 0xFF if mn == "ser" else (imm(1) or 0)
+        return [f"{rn(d)} = {im(value)};"]
+    if mn == "mov":
+        d, s = reg(0), reg(1)
+        return [f"{rn(d)} = {rn(s)};"] if None not in (d, s) else [";"]
+    if mn == "movw":
+        d, s = reg(0), reg(1)
+        if None in (d, s):
+            return [";"]
+        return [f"{rn(d)} = {rn(s)};", f"{rn(d + 1)} = {rn(s + 1)};"]
+    if mn == "clr":
+        d = reg(0)
+        if d is None:
+            return [";"]
+        return [f"{rn(d)} = 0;", "_C = 0;", "_Z = 1;", "_N = 0;", "_V = 0;", "_S = 0;"]
+    if mn in ("add", "adc"):
+        d, s = reg(0), reg(1)
+        return binop(d, rn(s), mn) if None not in (d, s) else [";"]
+    if mn in ("sub", "sbc"):
+        d, s = reg(0), reg(1)
+        return binop(d, rn(s), mn) if None not in (d, s) else [";"]
+    if mn in ("subi", "sbci"):
+        d, v = reg(0), imm(1)
+        return binop(d, im(v or 0), mn) if d is not None else [";"]
+    if mn in ("cpi",):
+        d, v = reg(0), imm(1)
+        return binop(d, im(v or 0), "cpi", assign=False) if d is not None else [";"]
+    if mn in ("cp", "cpc"):
+        d, s = reg(0), reg(1)
+        return binop(d, rn(s), mn, assign=False) if None not in (d, s) else [";"]
+    if mn == "tst":
+        d = reg(0)
+        if d is None:
+            return [";"]
+        return [f"_t = {rn(d)};", "_C = 0;", "_V = 0;", *flags_zsn]
+    if mn in ("and", "or", "eor"):
+        d, s = reg(0), reg(1)
+        return binop(d, rn(s), mn) if None not in (d, s) else [";"]
+    if mn in ("andi", "ori", "eori", "cbr"):
+        d, v = reg(0), imm(1)
+        if d is None or v is None:
+            return [";"]
+        kind = {"andi": "and", "ori": "or", "eori": "eor", "cbr": "and"}[mn]
+        expr = im(v) if mn != "cbr" else im((~v) & 0xFF)
+        return binop(d, expr, kind)
+    if mn in ("inc", "dec"):
+        d = reg(0)
+        if d is None:
+            return [";"]
+        delta = "+ 1" if mn == "inc" else "- 1"
+        vflag = "0x80" if mn == "inc" else "0x7F"
+        return [f"_t = (uint8_t)({rn(d)} {delta});", f"_V = (_t == {vflag});",
+                *flags_zsn, f"{rn(d)} = _t;"]
+    if mn == "com":
+        d = reg(0)
+        if d is None:
+            return [";"]
+        return [f"_t = (uint8_t)(~{rn(d)});", "_C = 0;", "_V = 0;", *flags_zsn, f"{rn(d)} = _t;"]
+    if mn == "neg":
+        d = reg(0)
+        if d is None:
+            return [";"]
+        return [f"_t = (uint8_t)(0 - {rn(d)});", "_C = (_t != 0);",
+                "_V = (_t == 0x80);", *flags_zsn, f"{rn(d)} = _t;"]
+    if mn == "swap":
+        d = reg(0)
+        return [f"{rn(d)} = (uint8_t)(({rn(d)} << 4) | ({rn(d)} >> 4));"] if d is not None else [";"]
+    if mn in ("lsl", "lsr", "asr", "ror", "rol"):
+        d = reg(0)
+        if d is None:
+            return [";"]
+        dd = rn(d)
+        if mn == "lsl":
+            return [f"_C = ({dd} >> 7);", f"_t = (uint8_t)({dd} << 1);", *flags_zsn, f"{dd} = _t;"]
+        if mn == "lsr":
+            return [f"_C = ({dd} & 1);", f"_t = (uint8_t)({dd} >> 1);", *flags_zsn, f"{dd} = _t;"]
+        if mn == "asr":
+            return [f"_C = ({dd} & 1);", f"_t = (uint8_t)((int8_t){dd} >> 1);", *flags_zsn, f"{dd} = _t;"]
+        if mn == "ror":
+            return [f"_t = (uint8_t)(({dd} >> 1) | (_C << 7));", f"_C = ({dd} & 1);",
+                    *flags_zsn, f"{dd} = _t;"]
+        return [f"_t = (uint8_t)(({dd} << 1) | _C);", f"_C = ({dd} >> 7);",
+                *flags_zsn, f"{dd} = _t;"]
+    if mn in ("mul", "muls", "mulsu"):
+        d, s = reg(0), reg(1)
+        if None in (d, s):
+            return [";"]
+        cast = "(int8_t)" if mn in ("muls", "mulsu") else ""
+        return [f"r0 = (uint8_t)({cast}{rn(d)} * {cast}{rn(s)});",
+                f"r1 = (uint8_t)(({cast}{rn(d)} * {cast}{rn(s)}) >> 8);",
+                "_C = (r1 != 0);", "_Z = (r1 == 0);"]
+    if mn in ("fmul", "fmuls", "fmulsu"):
+        return ["; /* UNVERIFIED sem_transliteration: дробное умножение не перенесено */"]
+    if mn in ("adiw", "sbiw"):
+        d, v = reg(0), imm(1)
+        if d is None:
+            return [";"]
+        op = "+" if mn == "adiw" else "-"
+        return [f"_w = (uint16_t)({rn(d)} | ((uint16_t){rn(d + 1)} << 8));",
+                f"_w = (uint16_t)(_w {op} {v or 0});",
+                "_N = (_w >> 15);", "_V = 0;", "_S = _N;", "_Z = (_w == 0);",
+                f"{rn(d)} = (uint8_t)_w;", f"{rn(d + 1)} = (uint8_t)(_w >> 8);"]
+    if mn == "in":
+        d = reg(0)
+        sfr = _sfr_ref(record, imm(1), ctx["defines"])
+        return [f"{rn(d)} = {sfr};"] if d is not None else [";"]
+    if mn == "out":
+        sfr = _sfr_ref(record, imm(0), ctx["defines"])
+        s = reg(1)
+        return [f"{sfr} = {rn(s)};"] if s is not None else [";"]
+    if mn in ("sbi", "cbi"):
+        sfr = _sfr_ref(record, imm(0), ctx["defines"])
+        bit = imm(1) or 0
+        if mn == "sbi":
+            return [f"{sfr} |= (1 << {bit});"]
+        return [f"{sfr} &= ~(1 << {bit});"]
+    if mn in ("sbis", "sbic"):
+        sfr = _sfr_ref(record, imm(0), ctx["defines"])
+        bit = imm(1) or 0
+        cond = f"({sfr} & (1 << {bit}))" if mn == "sbis" else f"!({sfr} & (1 << {bit}))"
+        return goto_next(cond)
+    if mn in ("sbrs", "sbrc"):
+        d = reg(0)
+        bit = imm(1) or 0
+        if d is None:
+            return [";"]
+        cond = f"(({rn(d)} >> {bit}) & 1)" if mn == "sbrs" else f"!(({rn(d)} >> {bit}) & 1)"
+        return goto_next(cond)
+    if mn == "bst":
+        d = reg(0)
+        return [f"_T = (({rn(d)} >> {(imm(1) or 0)}) & 1);"] if d is not None else [";"]
+    if mn == "bld":
+        d = reg(0)
+        bit = imm(1) or 0
+        if d is None:
+            return [";"]
+        return [f"{rn(d)} = (uint8_t)(({rn(d)} & (uint8_t)~(1u << {bit})) | (uint8_t)(_T << {bit}));"]
+    if mn == "push":
+        d = reg(0)
+        ctx["uses_stack"] = True
+        return [f"__sem_stack[__sem_sp++] = {rn(d)};"] if d is not None else [";"]
+    if mn == "pop":
+        d = reg(0)
+        ctx["uses_stack"] = True
+        return [f"{rn(d)} = __sem_stack[--__sem_sp];"] if d is not None else [";"]
+    if mn == "lds":
+        d, a = reg(0), imm(1)
+        if d is None or a is None:
+            return [";"]
+        return [f"{rn(d)} = (*((volatile uint8_t *)0x{a:04X}));"]
+    if mn == "sts":
+        a, s = imm(0), reg(1)
+        if a is None or s is None:
+            return [";"]
+        return [f"(*((volatile uint8_t *)0x{a:04X})) = {rn(s)};"]
+    if mn == "lpm":
+        d = reg(0)
+        target = rn(d) if d is not None else "r0"
+        return [f"{target} = 0; /* UNVERIFIED sem_transliteration: lpm — чтение flash не перенесено */"]
+    if mn in _POINTER_OPS:
+        d = reg(0)
+        ops_text = " ".join(ops)
+        note = f"; /* UNVERIFIED sem_transliteration: {mn} {ops_text} — доступ по указателю не перенесён */"
+        if mn in ("ld", "ldd", "xch") and d is not None:
+            return [f"{rn(d)} = 0; /* UNVERIFIED sem_transliteration: {mn} {ops_text} — доступ по указателю не перенесён */"]
+        return [note]
+    if mn in _INDIRECT_OPS:
+        return [f"; /* UNVERIFIED sem_transliteration: {mn} — косвенный переход по Z не перенесён (fallthrough) */"]
+    if mn in ("sei", "cli"):
+        word = "sei" if mn == "sei" else "cli"
+        return [f"{word}();", f"_I = {1 if mn == 'sei' else 0};"]
+    if mn in ("bset", "bclr"):
+        bit = imm(0)
+        var = _FLAG_BY_BIT.get(bit)
+        if var is None:
+            return [";"]
+        value = 1 if mn == "bset" else 0
+        out = [f"{var} = {value};"]
+        if var in ("_N", "_V"):
+            out.append("_S = (_N ^ _V);")
+        return out
+    if mn in ("ret", "reti"):
+        return ["return;"] if ctx["void_sig"] else ["return r24;"]
+    if mn in ("call", "rcall", "jmp", "rjmp"):
+        target = _target_int(record)
+        if target is not None and target in ctx["addrs"]:
+            return [f"goto L_0x{target:04X};"]
+        if target is not None and target in ctx["fn_names"]:
+            params = ctx["param_regs"].get(target, [])
+            args = ", ".join(rn(r) for r in params)
+            call = f"{ctx['fn_names'][target]}({args})"
+            if mn in ("call", "rcall"):
+                if ctx["widths"].get(target) == 0:
+                    return [f"(void){call};"]
+                return [f"r24 = (uint8_t){call};"]
+            out = [f"(void){call};"]
+            out.append("return;" if ctx["void_sig"] else "return r24;")
+            return out
+        shown = f"0x{target:04X}" if target is not None else "?"
+        return [f"; /* UNVERIFIED sem_transliteration: цель {shown} не разрешена */"]
+    if mn in _BRANCH_COND or mn in ("brbs", "brbc"):
+        if mn in ("brbs", "brbc"):
+            bit = imm(0)
+            var = _FLAG_BY_BIT.get(bit)
+            if var is None:
+                return [";"]
+            cond = var if mn == "brbs" else f"!{var}"
+        else:
+            cond = _BRANCH_COND[mn]
+        target = _target_int(record)
+        if target is None:
+            return [";"]
+        if target in ctx["addrs"]:
+            return [f"if ({cond}) goto L_0x{target:04X};"]
+        if target in ctx["fn_names"]:
+            params = ctx["param_regs"].get(target, [])
+            args = ", ".join(rn(r) for r in params)
+            out = [f"if ({cond}) {{ (void){ctx['fn_names'][target]}({args}); "
+                   + ("return; }" if ctx["void_sig"] else "return r24; }")]
+            return out
+        return [f"; /* UNVERIFIED sem_transliteration: ветвление 0x{target:04X} вне функции */"]
+    if mn == "nop":
+        return [";"]
+    if mn in ("sleep", "wdr", "spm", "des"):
+        return [f"; /* UNVERIFIED sem_transliteration: {mn} пропущена */"]
+    ops_text = " ".join(ops)
+    return [f"; /* UNVERIFIED sem_transliteration: инструкция {mn} {ops_text} не перенесена */"]
+
+
+def _transliterate_function(
+    program: Any, entry: int, new_name: str, ctx: dict,
+    *, void_sig: bool = False, reason: str = "",
+) -> Optional[list[str]]:
+    """Тело fallback_ir-функции регистровой транслитерацией; None при пустой функции."""
+    seq = _sequence(program, entry)
+    if not seq:
+        return None
+    local_ctx = dict(ctx)
+    local_ctx["seq"] = seq
+    local_ctx["addrs"] = {addr for addr, _m, _o, _r in seq}
+    local_ctx["void_sig"] = void_sig
+
+    params = [] if void_sig else _translit_params(seq)
+    local_ctx["param_regs"] = {**ctx.get("param_regs", {}), entry: params}
+    ctx["param_regs"][entry] = params
+    ctx["widths"][entry] = 0 if void_sig else 1
+
+    used: set[int] = {24}
+    for _addr, mnemonic, ops, _record in seq:
+        for op in ops:
+            r = parse_reg(op)
+            if r is not None:
+                used.add(r)
+        if mnemonic in ("mul", "muls", "mulsu", "fmul", "fmuls", "fmulsu", "lpm"):
+            used.update({0, 1})
+
+    orig_name = str(getattr(program.functions[entry], "name", "") or new_name)
+    param_text = ", ".join(f"uint8_t in_r{r}" for r in params) or "void"
+    ret_type = "void" if void_sig else "uint8_t"
+    lines: list[str] = [
+        f"// {new_name} ({orig_name}) @ 0x{entry:04X} — UNVERIFIED sem_transliteration"
+        + (f": {reason}" if reason else ": лифтер отказал"),
+        f"static {ret_type} {new_name}({param_text})",
+        "{",
+    ]
+    for r in sorted(used):
+        lines.append(f"  uint8_t r{r} = 0;")
+    lines.append("  uint8_t _t = 0;")
+    lines.append("  uint8_t _c = 0;")
+    lines.append("  uint16_t _w = 0;")
+    lines.append("  uint8_t " + ", ".join(f"{v} = 0" for v in _FLAG_VARS) + ";")
+    for r in params:
+        lines.append(f"  r{r} = in_r{r};")
+
+    delays = _find_delay_loops(seq, int(ctx.get("f_cpu") or 0))
+    heads: dict[int, int] = {}
+    for start, (_end, us) in delays.items():
+        head_idx = start + 2 if start + 4 < len(seq) and seq[start + 1][1] == "ldi" else start + 1
+        if head_idx < len(seq):
+            heads[seq[head_idx][0]] = us
+
+    for index, (addr, mnemonic, ops, record) in enumerate(seq):
+        if addr in heads:
+            lines.append(
+                f"  // UNVERIFIED sem_delay_loop: {_delay_text(heads[addr])} "
+                f"(подсчитанный цикл) @0x{addr:04X}")
+            ctx["idioms"].append({"pattern_id": "sem_delay_loop",
+                                  "line": f"// {_delay_text(heads[addr])} @0x{addr:04X}",
+                                  "function": orig_name, "address": f"0x{entry:04X}",
+                                  "site": f"0x{addr:04X}"})
+        lines.append(f"  L_0x{addr:04X}:")
+        for stmt in _translit_stmts(local_ctx, index, addr, mnemonic, ops, record):
+            lines.append(f"    {stmt}")
+    lines.append("  L_end:")
+    lines.append("  return;" if void_sig else "  return r24;")
+    lines.append("}")
+    ctx["idioms"].append({"pattern_id": "sem_transliteration",
+                          "line": new_name, "function": orig_name,
+                          "address": f"0x{entry:04X}", "site": f"0x{entry:04X}"})
+    return lines
+
+
+_ABI_ORDER = (24, 25, 22, 23, 18, 19, 20, 21)  # порядок байт-аргументов AVR ABI
+
+
+
+
 def emit_semantic_sketch(
     evidence: EvidenceBundle | Mapping[str, Any],
     *,
@@ -393,7 +821,22 @@ def emit_semantic_sketch(
             import copy as _copy
             lifted_program = _copy.copy(program)
             lifted_program.functions = copied_fns
-        sem_code = lift_program(lifted_program, semantic=True).code
+        sem_lift = lift_program(lifted_program, semantic=True)
+        sem_code = sem_lift.code
+        lift_reasons: dict[int, str] = {}
+        for _st in getattr(sem_lift, "statuses", []) or []:
+            try:
+                lift_reasons[int(str(_st.get("entry")), 0)] = str(_st.get("reason") or "")
+            except (TypeError, ValueError, AttributeError):
+                pass
+        lifted_widths: dict[int, int] = {}
+        lifted_params: dict[int, list[int]] = {}
+        for _proto in re.finditer(r"static (\w+) fn_0x([0-9A-Fa-f]+)\(([^)]*)\)\s*;", sem_code):
+            _typ, _addr_text, _params_text = _proto.groups()
+            _entry = int(_addr_text, 16)
+            lifted_widths[_entry] = {"void": 0, "uint8_t": 1, "uint16_t": 2,
+                                     "uint32_t": 4}.get(_typ, 1)
+            lifted_params[_entry] = [int(m) for m in re.findall(r"in_r(\d+)", _params_text)]
         isr_entries = {
             entry for entry, fn in program.functions.items()
             if getattr(fn, "is_isr", False)
@@ -414,11 +857,6 @@ def emit_semantic_sketch(
             fn = program.functions[entry]
             if getattr(fn, "is_reset", False):
                 continue
-            kind_entry = (def_blocks.get(entry) if entry in isr_entries else sem_blocks.get(entry))
-            if kind_entry is None or kind_entry[0] != "def":
-                if entry not in isr_entries:
-                    fallback_note.append(entry)
-                continue
             names[entry] = _sketch_fn_name(str(getattr(fn, "name", "")), entry, taken)
             if str(getattr(fn, "name", "")).lower() == "setup":
                 setup_fn_name = names[entry]
@@ -437,6 +875,21 @@ def emit_semantic_sketch(
         if ("__native_push" in joined_probe or "__native_pop" in joined_probe) \
                 and "__native_push" not in "\n".join(prologue):
             prologue = list(_STACK_HELPER) + [""] + prologue
+
+        translit_ctx: dict[str, Any] = {
+            "fn_names": names, "param_regs": dict(lifted_params),
+            "widths": dict(lifted_widths), "defines": set(),
+            "uses_stack": False, "idioms": idioms, "f_cpu": f_cpu,
+        }
+        for _entry in names:
+            if _entry in isr_entries:
+                continue
+            _kind_entry = sem_blocks.get(_entry)
+            if _kind_entry is None or _kind_entry[0] != "def":
+                translit_ctx["param_regs"].setdefault(
+                    _entry, _translit_params(_sequence(program, _entry)))
+                translit_ctx["widths"].setdefault(_entry, 1)
+        translit_prototypes: list[str] = []
 
         vector_by_handler = {
             int(v.handler): str(v.name) for v in getattr(program, "vectors", []) or []
@@ -458,6 +911,27 @@ def emit_semantic_sketch(
             if entry in isr_entries:
                 kind_lines = def_blocks.get(entry)
                 if kind_lines is None:
+                    block = _transliterate_function(
+                        program, entry, names[entry], translit_ctx, void_sig=True,
+                        reason=lift_reasons.get(entry, ""))
+                    if block is None:
+                        fallback_note.append(entry)
+                        continue
+                    block = _substitute_port_writes(block, pin_map, orig_name, entry, idioms)
+                    translit_prototypes.append(block[1] + ";")
+                    if entry in attach_by_handler:
+                        body_sections.append("\n".join(block))
+                    elif entry in vector_by_handler:
+                        vect = f"{vector_by_handler[entry]}_vect"
+                        body = block[3:-1] if len(block) > 3 else []
+                        header = [f"// {orig_name} @ 0x{entry:04X} — ISR прошивки",
+                                  f"ISR({vect})  // UNVERIFIED sem_isr"]
+                        body_sections.append("\n".join(header + ["{"] + body + ["}"]))
+                        idioms.append({"pattern_id": "sem_isr", "line": f"ISR({vect})",
+                                       "function": orig_name, "address": f"0x{entry:04X}",
+                                       "site": f"0x{entry:04X}"})
+                    else:
+                        body_sections.append("\n".join(block))
                     continue
                 _kind, block = kind_lines
                 block = renamed(block)
@@ -476,7 +950,17 @@ def emit_semantic_sketch(
                     body_sections.append("\n".join(block))
                 continue
             kind_entry = sem_blocks.get(entry)
-            if kind_entry is None:
+            if kind_entry is None or kind_entry[0] != "def":
+                block = _transliterate_function(
+                    program, entry, names[entry], translit_ctx,
+                    reason=lift_reasons.get(entry, ""))
+                if block is None:
+                    fallback_note.append(entry)
+                    continue
+                block = _substitute_port_writes(block, pin_map, orig_name, entry, idioms)
+                translit_prototypes.append(block[1] + ";")
+                body_sections.append("\n".join(block))
+                user_lifted.append(entry)
                 continue
             _kind, block = kind_entry
             block = renamed(block)
@@ -484,6 +968,14 @@ def emit_semantic_sketch(
             block = _annotate_delays(block, program, entry, f_cpu, orig_name, idioms)
             body_sections.append("\n".join(block))
             user_lifted.append(entry)
+
+        if translit_ctx["defines"]:
+            prologue += sorted(translit_ctx["defines"])
+        if translit_ctx["uses_stack"]:
+            prologue += ["static uint8_t __sem_stack[256];",
+                         "static uint8_t __sem_sp = 0;", ""]
+        if translit_prototypes:
+            prologue += translit_prototypes + [""]
 
         # attachInterrupt: вызовы в setup() по отпечаткам evidence.
         for handler, call in sorted(attach_by_handler.items()):
@@ -530,8 +1022,9 @@ def emit_semantic_sketch(
         "// §8-лифтер (semantic: вызовы с ABI-аргументами), ISR и библиотеки по отпечаткам.",
         SEMANTIC_MARKER,
         "// UNVERIFIED: это догадочная реконструкция, НЕ доказательство эквивалентности.",
-        "// Места native_partial помечены TODO(native) внутри тел; fallback_ir-функции",
-        "// не перенесены (список — перед loop()). Доказанный вариант — PARTIAL_SKETCH-скетч,",
+        "// Места native_partial помечены TODO(native) внутри тел; функции, которым",
+        "// отказал лифтер, перенесены регистровой транслитерацией IR (sem_transliteration).",
+        "// Доказанный вариант — PARTIAL_SKETCH-скетч,",
         "// native.cpp и точный C++ рядом. Оценки sem_delay_loop — по циклам; вложенные",
         "// циклы занижены. Последовательности АЦП/TWI оставлены регистровыми (валидный",
         "// Arduino C++), замены sem_digital_write превращают PORT |=/&= в digitalWrite.",
@@ -564,7 +1057,7 @@ def emit_semantic_sketch(
         lines.append(section)
     if fallback_note:
         lines.append("")
-        lines.append("// UNVERIFIED: тела не перенесены (fallback_ir): "
+        lines.append("// UNVERIFIED: тела пустых функций не перенесены: "
                      + ", ".join(f"0x{a:04X}" for a in fallback_note)
                      + " — см. native.cpp и IR-скелет")
     lines.append("")
