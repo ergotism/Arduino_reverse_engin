@@ -551,6 +551,103 @@ def test_structured_if_else_join_copies():
     assert _statuses(result)["0x0100"]["return_width"] == 1
 
 
+# --- переносные инструкции: флаг C версионируемой переменной ---
+
+def test_carry_chain_add_adc_sbc():
+    # 16-битное сложение: add ставит C, adc потребляет; sbc — borrow-цепочка
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0xFF"]), ("ldi", ["r22", "0x01"]), ("add", ["r24", "r22"]),
+        ("ldi", ["r25", "0x00"]), ("adc", ["r25", "r1"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "v_0x0104_C = (uint8_t)(((uint16_t)v_0x0100_r24 + v_0x0102_r22) > 0xFF);" in code
+    assert "v_0x0108_r25 = (uint8_t)(v_0x0106_r25 + in_r1 + v_0x0104_C);" in code
+    assert _statuses(result)["0x0100"]["return_width"] == 2
+
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0x00"]), ("ldi", ["r22", "0x01"]), ("sub", ["r24", "r22"]),
+        ("ldi", ["r25", "0x00"]), ("sbc", ["r25", "r1"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    code = result.code
+    assert "v_0x0104_C = (uint8_t)(v_0x0100_r24 < v_0x0102_r22);" in code
+    assert "v_0x0108_r25 = (uint8_t)(v_0x0106_r25 - in_r1 - v_0x0104_C);" in code
+
+
+def test_carry_sbci_chain_from_subi():
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0x00"]), ("ldi", ["r25", "0x01"]), ("subi", ["r24", "0x01"]),
+        ("sbci", ["r25", "0x00"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "v_0x0104_C = (uint8_t)(v_0x0100_r24 < 0x01);" in code
+    assert "v_0x0106_r25 = (uint8_t)(v_0x0102_r25 - 0x00 - v_0x0104_C);" in code
+
+
+def test_carry_undefined_at_entry_is_todo():
+    # C на входе не определён (флаги вызывающим не задаются) — adc не лифтится
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0x01"]), ("adc", ["r24", "r1"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+    assert "TODO(native): adc r24, r1" in result.code
+
+
+def test_carry_clobbered_by_call_is_todo():
+    prog = _stub([
+        (0x0100, [
+            ("ldi", ["r24", "0x01"]), ("add", ["r24", "r24"]),
+            ("rcall", ["0x0200"]), ("adc", ["r24", "r1"]), ("ret", []),
+        ]),
+        (0x0200, [("ret", [])]),
+    ])
+    result = lift_program(prog)
+    assert "TODO(native): adc r24, r1" in result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+
+
+def test_carry_dead_definition_not_emitted():
+    # add без потребителя C: строка C не эмитится (гейт read_vids)
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0x01"]), ("add", ["r24", "r24"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    assert "_C = " not in result.code
+    assert "v_0x0102_r24 = (uint8_t)(v_0x0100_r24 + v_0x0100_r24);" in result.code
+
+
+def test_carry_rol_through_loop_join():
+    # sec задаёт C; в цикле C идёт через join заголовка (две копии)
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0x81"]), ("sec", []), ("rol", ["r24"]),
+        ("cpi", ["r24", "0x0A"]), ("brlo", ["0x0104"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "v_0x0102_C = 1;" in code
+    assert "j_0x0104_C = v_0x0102_C;" in code          # вход в цикл
+    assert "v_0x0104_r24 = (uint8_t)((j_0x0104_r24 << 1) | j_0x0104_C);" in code
+    assert "j_0x0104_C = v_0x0106_C;" in code          # обратное ребро (C от cpi)
+    assert "v_0x0106_C = (uint8_t)(v_0x0104_r24 < 0x0A);" in code
+
+
+def test_carry_mul_kills_c():
+    # mul не моделирует C — следующий adc недоказан
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0x02"]), ("mul", ["r24", "r24"]), ("adc", ["r24", "r1"]),
+        ("ret", []),
+    ])])
+    result = lift_program(prog)
+    assert "TODO(native): adc r24, r1" in result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+
+
 @pytest.mark.skipif(shutil.which("g++") is None, reason="нет host g++")
 def test_renamed_goto_code_compiles_on_host(tmp_path):
     prog = _stub([
@@ -559,6 +656,10 @@ def test_renamed_goto_code_compiles_on_host(tmp_path):
             ("ldi", ["r24", "0x00"]), ("inc", ["r24"]), ("cpi", ["r24", "0x0A"]),
             ("breq", ["0x020E"]), ("brlo", ["0x0202"]), ("ldi", ["r24", "0x07"]),
             ("rjmp", ["0x020E"]), ("mov", ["r22", "r24"]), ("ret", []),
+        ]),
+        (0x0300, [  # carry-цепочка
+            ("ldi", ["r24", "0xFF"]), ("ldi", ["r22", "0x01"]), ("add", ["r24", "r22"]),
+            ("ldi", ["r25", "0x00"]), ("adc", ["r25", "r1"]), ("ret", []),
         ]),
     ])
     code = lift_program(prog).code + "\nint main(void) { return 0; }\n"

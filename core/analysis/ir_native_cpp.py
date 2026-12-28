@@ -10,9 +10,12 @@
   `j_0xADDR_rN` с копиями на концах предшественников (только для регистров,
   живых на входе блока; в конструкциях копии ставятся на путях,
   реализующих поглощённые рёбра, — конец тела цикла, рукава if, после
-  конструкции на пути выхода). Чтения доказываются must-defined анализом
-  (ABI-входные r18..r25 на входе заданы, caller-saved после вызова — нет,
-  r1 — нулевой регистр ABI), недоказанное чтение — TODO `native_partial`;
+  конструкции на пути выхода). Флаг переноса C — та же версионируемая
+  псевдо-переменная с суфиксом `_C`: adc/sbc/sbci/cpc/rol/ror лифтятся, C
+  на входе не определён, вызов и mul-семейство его убивают. Чтения
+  доказываются must-defined анализом (ABI-входные r18..r25 на входе заданы,
+  caller-saved после вызова — нет, r1 — нулевой регистр ABI), недоказанное
+  чтение — TODO `native_partial`;
 - возвращаемые значения по AVR ABI (r24 / r24:r25 / r24,r25,r22,r23) — при
   доказанной записи на всех `ret` (must-defined без входного множества);
 - поток управления: структурирование одно-входных регионов с одним обратным
@@ -57,18 +60,27 @@ _BRANCH_MNEMS = frozenset({
 })
 # Инструкции, не лифтящиеся в v1, но не валящие функцию целиком: TODO-строка.
 _TODO_MNEMS = frozenset({
-    "adc", "sbc", "sbci", "cpc", "rol", "ror", "fmul", "fmuls", "fmulsu",
+    "fmul", "fmuls", "fmulsu",
     "sleep", "wdr", "break", "des", "lpm", "elpm", "spm", "reti",
     "sbic", "sbis", "sbrc", "sbrs",
-    "sec", "sez", "sen", "sev", "seh", "set", "clc", "clz", "cln", "clv",
-    "clh", "clt", "bset", "bclr", "bst", "bld",
+    "sez", "sen", "sev", "seh", "set", "clz", "cln", "clv",
+    "clh", "clt", "bst", "bld",
+})
+# Флаг переноса C моделируется версионируемой псевдо-переменной (регистр 32
+# в def/use и переименовании). Инструкции, чьё влияние на C не моделируется
+# (mul-семейство, des, прямые записи SREG-битов), версию C убивают: чтение
+# C после них — TODO по must-defined, как недоказанное чтение регистра.
+_CARRY_REG = 32
+_C_KILL_MNEMS = frozenset({
+    "mul", "muls", "mulsu", "fmul", "fmuls", "fmulsu", "des",
 })
 # Все мнемоники, которые лифтер хотя бы распознаёт (непознанная → fallback).
 _KNOWN_MNEMS = _TODO_MNEMS | _POINTER_MNEMS | _INDIRECT_MNEMS | _BRANCH_MNEMS | frozenset({
-    "add", "adiw", "and", "andi", "asr", "call", "cbi", "cbr", "cli", "clr",
-    "com", "cp", "cpi", "dec", "eor", "eori", "in", "inc", "jmp", "ldi",
+    "add", "adc", "adiw", "and", "andi", "asr", "bclr", "bset", "call", "cbi", "cbr", "cli", "clc", "clr",
+    "com", "cp", "cpc", "cpi", "dec", "eor", "eori", "in", "inc", "jmp", "ldi",
     "lds", "lsl", "lsr", "mov", "movw", "mul", "muls", "mulsu", "neg", "nop",
-    "or", "ori", "out", "pop", "push", "rcall", "ret", "rjmp", "sbi", "sbiw",
+    "or", "ori", "out", "pop", "push", "rcall", "ret", "rjmp", "rol", "ror",
+    "sbc", "sbci", "sbi", "sbiw", "sec",
     "sbr", "sei", "ser", "sts", "sub", "subi", "swap", "tst",
 })
 # Пишущие флаги SREG (сброс образца cp/cpi/tst; сами cp/cpi/tst ставят образец).
@@ -77,6 +89,8 @@ _FLAG_WRITERS = frozenset({
     "dec", "neg", "clr", "and", "andi", "or", "ori", "eor", "eori", "tst",
     "lsl", "lsr", "asr", "rol", "ror", "mul", "muls", "mulsu", "fmul",
     "fmuls", "fmulsu", "adiw", "sbiw", "com",
+    "sec", "sez", "sen", "sev", "seh", "set", "clc", "clz", "cln", "clv",
+    "clh", "clt", "bset", "bclr",
 })
 _REG_RE = re.compile(r"r([0-9]|[12][0-9]|3[01])")
 
@@ -358,26 +372,46 @@ def _def_use(mnemonic: str, ops: list[str]) -> tuple[set[int], set[int]]:
         return _regs(ops[:1]), _regs(ops[1:2])
     if mnemonic == "movw" and len(ops) == 2:
         return _pair(ops[0]), _pair(ops[1])
-    if mnemonic in ("clr", "ser"):
-        return _regs(ops[:1]), set()
-    if mnemonic in ("inc", "dec", "neg", "com", "swap", "lsl", "lsr", "asr",
-                    "rol", "ror", "tst"):
+    if mnemonic == "clr":
+        return _regs(ops[:1]) | {_CARRY_REG}, set()
+    if mnemonic == "ser":
+        return _regs(ops[:1]), set()  # ser флаги не трогает
+    if mnemonic in ("inc", "dec", "com", "swap"):
         regs = _regs(ops[:1])
-        return (regs, regs) if mnemonic != "tst" else (set(), regs)
-    if mnemonic in ("add", "sub", "and", "or", "eor", "adc", "sbc", "cpc"):
-        return _regs(ops[:1]), _regs(ops[:2])
-    if mnemonic in ("subi", "andi", "ori", "eori", "sbci", "sbr", "cbr"):
-        return _regs(ops[:1]), _regs(ops[:1])
+        return regs, regs  # C не трогают
+    if mnemonic in ("neg", "lsl", "lsr", "asr"):
+        regs = _regs(ops[:1])
+        return regs | {_CARRY_REG}, regs
+    if mnemonic in ("rol", "ror"):
+        regs = _regs(ops[:1])
+        return regs | {_CARRY_REG}, regs | {_CARRY_REG}
+    if mnemonic == "tst":
+        return set(), _regs(ops[:1])  # C не трогает
+    if mnemonic in ("add", "sub", "and", "or", "eor"):
+        return _regs(ops[:1]) | {_CARRY_REG}, _regs(ops[:2])
+    if mnemonic in ("adc", "sbc"):
+        return _regs(ops[:1]) | {_CARRY_REG}, _regs(ops[:2]) | {_CARRY_REG}
+    if mnemonic == "cpc":
+        return {_CARRY_REG}, _regs(ops[:2]) | {_CARRY_REG}
+    if mnemonic in ("subi", "andi", "ori", "eori", "sbr", "cbr"):
+        return _regs(ops[:1]) | {_CARRY_REG}, _regs(ops[:1])
+    if mnemonic == "sbci":
+        return _regs(ops[:1]) | {_CARRY_REG}, _regs(ops[:1]) | {_CARRY_REG}
     if mnemonic == "cpi":
-        return set(), _regs(ops[:1])
+        return {_CARRY_REG}, _regs(ops[:1])
     if mnemonic == "cp":
-        return set(), _regs(ops[:2])
+        return {_CARRY_REG}, _regs(ops[:2])
     if mnemonic in ("out", "sts", "push"):
         return set(), _regs(ops[1:2])
     if mnemonic in ("mul", "muls", "mulsu", "fmul", "fmuls", "fmulsu"):
         return {0, 1}, _regs(ops[:2])
     if mnemonic in ("adiw", "sbiw") and ops:
         return _pair(ops[0]), _pair(ops[0])
+    if mnemonic in ("sec", "clc"):
+        return {_CARRY_REG}, set()
+    if mnemonic in ("bset", "bclr"):
+        # только бит 0 (C) моделируется; прочие биты C не трогают
+        return ({_CARRY_REG} if ops and _num(ops[0]) == 0 else set()), set()
     if mnemonic in ("lpm", "elpm"):
         return _regs(ops[:1]), set()
     return set(), set()
@@ -475,7 +509,7 @@ def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
         return []
     blocks, block_of, succs, preds, reachable = _cfg_blocks(insns, edges, call_like)
 
-    all_regs = set(range(32))
+    all_regs = set(range(33))  # 0..31 регистры + 32 (флаг C)
     in_sets = [set(all_regs) for _ in blocks]
     out_sets = [set(all_regs) for _ in blocks]
 
@@ -485,12 +519,15 @@ def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
         for i in range(s, e):
             if i in call_like:
                 defined -= _CALLER_SAVED_REGS
+                defined.discard(_CARRY_REG)  # флаги вызывающим не сохраняются
                 continue
             defs, _uses = _def_use(insns[i][1], insns[i][2])
             if insns[i][1] in _TODO_MNEMS:
                 defined -= defs  # значение не лифтится — локальная не получает его
             else:
                 defined |= defs
+            if insns[i][1] in _C_KILL_MNEMS:
+                defined.discard(_CARRY_REG)
         return defined
 
     changed = True
@@ -522,12 +559,15 @@ def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
             defined_before[i] = set(defined)
             if i in call_like:
                 defined -= _CALLER_SAVED_REGS
+                defined.discard(_CARRY_REG)
                 continue
             defs, _uses = _def_use(insns[i][1], insns[i][2])
             if insns[i][1] in _TODO_MNEMS:
                 defined -= defs
             else:
                 defined |= defs
+            if insns[i][1] in _C_KILL_MNEMS:
+                defined.discard(_CARRY_REG)
     return defined_before
 
 
@@ -560,26 +600,30 @@ class _Renamer:
     Версия регистра: ('in', reg) — ABI-вход (r18..r25, r1); ('def', idx, reg) —
     определение инструкцией idx; ('join', block_start, reg) — join-переменная
     блока, куда сходятся разные версии предшественников (копии ставятся на
-    концах предшественников). before[i][reg] — версия, действующая перед
-    инструкцией i; None — значение не определено (чтение будет TODO по
-    must-defined анализу и имя не используется)."""
+    концах предшественников). Регистр 32 — флаг переноса C (имя с суфиксом
+    _C). before[i][reg] — версия, действующая перед инструкцией i; None —
+    значение не определено (чтение будет TODO по must-defined анализу и имя
+    не используется). read_vids — версии, реально читаемые инструкциями или
+    копиями (гейт эмиссии присваиваний C: мёртвые C-версии не эмитятся)."""
 
     before: list = field(default_factory=list)
     names: dict = field(default_factory=dict)
     taken_copies: dict = field(default_factory=dict)   # (src_idx, tgt_idx) -> [строки]
     fall_copies: dict = field(default_factory=dict)    # src_idx -> [строки]
     entry_copies: list = field(default_factory=list)
+    read_vids: set = field(default_factory=set)
 
     def name_of(self, vid: tuple, insns: list) -> str:
         name = self.names.get(vid)
         if name is None:
             kind = vid[0]
+            suffix = "_C" if vid[-1] == _CARRY_REG else f"_r{vid[-1]}"
             if kind == "in":
-                name = f"in_r{vid[1]}"
+                name = f"in{suffix}"
             elif kind == "def":
-                name = f"v_{_hex(insns[vid[1]][0])}_r{vid[2]}"
+                name = f"v_{_hex(insns[vid[1]][0])}{suffix}"
             else:  # join
-                name = f"j_{_hex(insns[vid[1]][0])}_r{vid[2]}"
+                name = f"j_{_hex(insns[vid[1]][0])}{suffix}"
             self.names[vid] = name
         return name
 
@@ -597,7 +641,7 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
     must-defined: тела ветвей читают fallthrough-версии, диспетчер остаётся
     TODO (см. docs/native_lifter.md)."""
     blocks, block_of, succs, preds, reachable = cfg
-    renamer = _Renamer(before=[{r: None for r in range(32)} for _ in insns])
+    renamer = _Renamer(before=[{r: None for r in range(33)} for _ in insns])
     if not blocks:
         return renamer
     n = len(insns)
@@ -647,7 +691,7 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
                 if r not in defined:
                     up.add(r)
             if i in call_like:
-                defined |= capture_at[i] | _CALLER_SAVED_REGS
+                defined |= capture_at[i] | _CALLER_SAVED_REGS | {_CARRY_REG}
             else:
                 defined |= defs_at[i] | kills_at[i]
         up_use.append(up)
@@ -674,6 +718,7 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
             if i in call_like:
                 for r in _CALLER_SAVED_REGS:
                     cur[r] = None
+                cur[_CARRY_REG] = None
                 for r in capture_at[i]:
                     cur[r] = ("def", i, r)
             else:
@@ -681,13 +726,15 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
                     cur[r] = None
                 for r in defs_at[i]:
                     cur[r] = ("def", i, r)
+                if insns[i][1] in _C_KILL_MNEMS:
+                    cur[_CARRY_REG] = None
         return cur
 
-    none_dict = {r: None for r in range(32)}
+    none_dict = {r: None for r in range(33)}
     in_ver: list[dict] = []
     for bi in range(len(blocks)):
         if bi == 0:
-            in_ver.append({r: entry_vid(r) for r in range(32)})
+            in_ver.append({r: entry_vid(r) for r in range(33)})
         else:
             in_ver.append(dict(none_dict))
     out_ver: list[Optional[dict]] = [None] * len(blocks)
@@ -695,7 +742,7 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
 
     def combine(bi: int) -> dict:
         result = {}
-        for r in range(32):
+        for r in range(33):
             cands: list[Optional[tuple]] = []
             if bi == 0:
                 cands.append(entry_vid(r))
@@ -739,7 +786,7 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
     while pruned:
         pruned = False
         for bi in sorted(reachable):
-            for r in range(32):
+            for r in range(33):
                 if in_ver[bi][r] != ("join", blocks[bi][0], r):
                     continue
                 cands: list[Optional[tuple]] = []
@@ -756,8 +803,18 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
             for bi in sorted(reachable):
                 out_ver[bi] = walk(bi, in_ver[bi])
 
-    for bi in sorted(reachable):
+    # before[] заполняем и для недостижимых блоков: внутри блока версии идут
+    # от определений (как must-defined intra-block walk), иначе чтения после
+    # локальных определений получили бы None вместо версии.
+    for bi in range(len(blocks)):
         walk(bi, in_ver[bi], record=renamer.before)
+
+    # Версии, реально читаемые инструкциями (гейтит эмиссию присваиваний C).
+    for i in range(n):
+        for r in uses_at[i]:
+            vid = renamer.before[i].get(r)
+            if vid is not None:
+                renamer.read_vids.add(vid)
 
     for bi in range(len(blocks)):
         _s, e = blocks[bi]
@@ -765,7 +822,7 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
         for sb in succs[bi]:
             lines: list[str] = []
             if sb in reachable:
-                for r in range(32):
+                for r in range(33):
                     iv = in_ver[sb][r]
                     # Копия нужна только в join-переменную, принадлежащую sb
                     # (чужая join-версия, протекая сквозь sb, копий не рождает).
@@ -773,6 +830,7 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
                         continue
                     pv = (out_ver[bi] or none_dict)[r] if bi in reachable else None
                     if pv is not None and pv != iv:
+                        renamer.read_vids.add(pv)  # копия — тоже чтение версии
                         lines.append(f"{renamer.name_of(iv, insns)} = {renamer.name_of(pv, insns)};")
             if not lines:
                 continue
@@ -782,7 +840,7 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
                 renamer.fall_copies[end] = lines
 
     if 0 in reachable:
-        for r in range(32):
+        for r in range(33):
             iv = in_ver[0][r]
             ev = entry_vid(r)
             if iv == ("join", blocks[0][0], r) and ev is not None:
@@ -871,7 +929,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
 
     def rn(i: int, reg: int) -> str:
         if renamer is None:
-            return f"r{reg}"
+            return "carry" if reg == _CARRY_REG else f"r{reg}"
         vid = renamer.before[i].get(reg)
         if vid is None:
             emit.partial = True  # не должно случаться вне bad_reads — страхуемся
@@ -880,7 +938,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
 
     def dn(i: int, reg: int) -> str:
         if renamer is None:
-            return f"r{reg}"
+            return "carry" if reg == _CARRY_REG else f"r{reg}"
         return renamer.name_of(("def", i, reg), insns)
 
     def external_entries(lo: int, hi: int, allow_srcs: frozenset = frozenset()) -> bool:
@@ -919,6 +977,12 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             suffix = f" — {why}" if why else ""
             out.append(f"/* TODO(native): {mnemonic} {', '.join(ops)} @ {site}{suffix} */")
 
+        def carry_line(expr: str) -> None:
+            # Присваивание флага C — только если версия C этой инструкции
+            # читается дальше (иначе мёртвая строка); rN-режим — всегда.
+            if renamer is None or ("def", i, _CARRY_REG) in renamer.read_vids:
+                out.append(f"{dn(i, _CARRY_REG)} = {expr};")
+
         if i in bad_reads:
             todo("чтение недоказанно определённого регистра (must-defined)")
             return out
@@ -946,14 +1010,32 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             reg = _reg(ops[0])
             if reg is not None:
                 out.append(f"{dn(i, reg)} = {_imm8(0xFF if mnemonic == 'ser' else 0)};")
+                if mnemonic == "clr":
+                    carry_line("0")  # clr сбрасывает C
             else:
                 todo()
         elif mnemonic == "nop":
             pass
-        elif mnemonic in ("cpi", "cp", "tst"):
+        elif mnemonic in ("cpi", "cp", "cpc", "tst"):
             out.append(f"/* {mnemonic} {' '.join(ops)} — только флаги */")
-            if _pattern_of(mnemonic, ops) is None:
+            if _pattern_of(mnemonic, ops) is None and mnemonic != "cpc":
                 todo("формат не распознан")
+            elif mnemonic == "cp" and len(ops) == 2:
+                dst, src = _reg(ops[0]), _reg(ops[1])
+                if dst is not None and src is not None:
+                    carry_line(f"(uint8_t)({rn(i, dst)} < {rn(i, src)})")
+            elif mnemonic == "cpi" and len(ops) == 2:
+                dst, imm = _reg(ops[0]), _num(ops[1])
+                if dst is not None and imm is not None:
+                    carry_line(f"(uint8_t)({rn(i, dst)} < {_imm8(imm)})")
+            elif mnemonic == "cpc":
+                dst, src = (_reg(ops[0]), _reg(ops[1])) if len(ops) == 2 else (None, None)
+                if dst is not None and src is not None:
+                    carry_line(
+                        f"(uint8_t)(((uint16_t){rn(i, src)} + {rn(i, _CARRY_REG)})"
+                        f" > {rn(i, dst)})")
+                else:
+                    todo("формат не распознан")
         elif mnemonic in _BRANCH_MNEMS:
             mode, expr = cond_at(i)
             target = resolved_target(i)
@@ -1054,6 +1136,29 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             if dst is not None and src is not None:
                 op = {"add": "+", "sub": "-", "and": "&", "or": "|", "eor": "^"}[mnemonic]
                 out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} {op} {rn(i, src)});")
+                if mnemonic == "add":
+                    carry_line(f"(uint8_t)(((uint16_t){rn(i, dst)} + {rn(i, src)}) > 0xFF)")
+                elif mnemonic == "sub":
+                    carry_line(f"(uint8_t)({rn(i, dst)} < {rn(i, src)})")
+                else:
+                    carry_line("0")  # логические сбрасывают C
+            else:
+                todo()
+        elif mnemonic in ("adc", "sbc") and len(ops) == 2:
+            dst, src = _reg(ops[0]), _reg(ops[1])
+            if dst is not None and src is not None:
+                op = "+" if mnemonic == "adc" else "-"
+                out.append(
+                    f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} {op} {rn(i, src)}"
+                    f" {'+' if mnemonic == 'adc' else '-'} {rn(i, _CARRY_REG)});")
+                if mnemonic == "adc":
+                    carry_line(
+                        f"(uint8_t)(((uint16_t){rn(i, dst)} + {rn(i, src)}"
+                        f" + {rn(i, _CARRY_REG)}) > 0xFF)")
+                else:
+                    carry_line(
+                        f"(uint8_t)(((uint16_t){rn(i, src)} + {rn(i, _CARRY_REG)})"
+                        f" > {rn(i, dst)})")
             else:
                 todo()
         elif mnemonic in ("subi", "andi", "ori", "eori") and len(ops) == 2:
@@ -1061,18 +1166,35 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             if dst is not None and imm is not None:
                 op = {"subi": "-", "andi": "&", "ori": "|", "eori": "^"}[mnemonic]
                 out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} {op} {_imm8(imm)});")
+                if mnemonic == "subi":
+                    carry_line(f"(uint8_t)({rn(i, dst)} < {_imm8(imm)})")
+                else:
+                    carry_line("0")
+            else:
+                todo()
+        elif mnemonic == "sbci" and len(ops) == 2:
+            dst, imm = _reg(ops[0]), _num(ops[1])
+            if dst is not None and imm is not None:
+                out.append(
+                    f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} - {_imm8(imm)}"
+                    f" - {rn(i, _CARRY_REG)});")
+                carry_line(
+                    f"(uint8_t)(((uint16_t){_imm8(imm)} + {rn(i, _CARRY_REG)})"
+                    f" > {rn(i, dst)})")
             else:
                 todo()
         elif mnemonic == "sbr" and len(ops) == 2:
             dst, imm = _reg(ops[0]), _num(ops[1])
             if dst is not None and imm is not None:
                 out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} | {_imm8(imm)});")
+                carry_line("0")
             else:
                 todo()
         elif mnemonic == "cbr" and len(ops) == 2:
             dst, imm = _reg(ops[0]), _num(ops[1])
             if dst is not None and imm is not None:
                 out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} & ~{_imm8(imm)});")
+                carry_line("0")
             else:
                 todo()
         elif mnemonic in ("inc", "dec", "neg", "com", "swap") and ops:
@@ -1085,6 +1207,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 out.append(f"{dn(i, reg)} = (uint8_t)({rn(i, reg)} - 1);")
             elif mnemonic == "neg":
                 out.append(f"{dn(i, reg)} = (uint8_t)(0 - {rn(i, reg)});")
+                carry_line(f"(uint8_t)({rn(i, reg)} != 0)")
             elif mnemonic == "com":
                 out.append(f"{dn(i, reg)} = (uint8_t)~{rn(i, reg)};")
             else:
@@ -1097,10 +1220,26 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 todo()
             elif mnemonic == "lsl":
                 out.append(f"{dn(i, reg)} = (uint8_t)({rn(i, reg)} << 1);")
+                carry_line(f"(uint8_t)({rn(i, reg)} >> 7)")
             elif mnemonic == "lsr":
                 out.append(f"{dn(i, reg)} = (uint8_t)({rn(i, reg)} >> 1);")
+                carry_line(f"(uint8_t)({rn(i, reg)} & 0x01)")
             else:
                 out.append(f"{dn(i, reg)} = (uint8_t)((int8_t){rn(i, reg)} >> 1);")
+                carry_line(f"(uint8_t)({rn(i, reg)} & 0x01)")
+        elif mnemonic in ("rol", "ror") and ops:
+            reg = _reg(ops[0])
+            if reg is None:
+                todo()
+            elif mnemonic == "rol":
+                out.append(
+                    f"{dn(i, reg)} = (uint8_t)(({rn(i, reg)} << 1) | {rn(i, _CARRY_REG)});")
+                carry_line(f"(uint8_t)({rn(i, reg)} >> 7)")
+            else:
+                out.append(
+                    f"{dn(i, reg)} = (uint8_t)(({rn(i, reg)} >> 1)"
+                    f" | ({rn(i, _CARRY_REG)} << 7));")
+                carry_line(f"(uint8_t)({rn(i, reg)} & 0x01)")
         elif mnemonic in ("adiw", "sbiw") and len(ops) == 2:
             reg, imm = _reg(ops[0]), _num(ops[1])
             if reg is not None and imm is not None and reg in (24, 26, 28, 30):
@@ -1125,6 +1264,14 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                     f" {dn(i, 0)} = (uint8_t)_p; }}")
             else:
                 todo()
+        elif mnemonic == "sec":
+            carry_line("1")
+        elif mnemonic == "clc":
+            carry_line("0")
+        elif mnemonic in ("bset", "bclr"):
+            out.append(f"/* {mnemonic} {' '.join(ops)} — только флаги */")
+            if ops and _num(ops[0]) == 0:
+                carry_line("1" if mnemonic == "bset" else "0")
         elif mnemonic == "sei":
             out.append("sei();")
         elif mnemonic == "cli":
@@ -1301,6 +1448,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         emit.decls = decls
     else:
         emit.decls = [f"  uint8_t r{reg} = 0;" for reg in range(32)]
+        emit.decls.append("  uint8_t carry = 0;")
     return emit, lines
 
 
