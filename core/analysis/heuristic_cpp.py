@@ -32,7 +32,8 @@ import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Optional
 
-from core.analysis.arduino_semantic import _sequence, _split_liftoff, _transliterate_function
+from core.analysis.arduino_semantic import (
+    _sequence, _split_liftoff, _transliterate_function, cleanup_translit_lines)
 from core.analysis.ir_native_cpp import STATUS_FALLBACK, STATUS_OK, lift_program
 
 HEURISTIC_GENERATOR = "heuristic_cpp"
@@ -155,6 +156,12 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
         def _translit(reason_text: str) -> Optional[list[str]]:
             block = _transliterate_function(
                 program, entry, names[entry], translit_ctx, reason=reason_text)
+            if block is not None:
+                # Снять флаговую бухгалтерию транслитерации в источнике:
+                # heuristic.cpp читается человеком и идёт в merged/скетч.
+                # У ISR push/pop не трогаем — их сворачивает _fold_isr_frame.
+                block = cleanup_translit_lines(
+                    block, drop_temp_decls=False, drop_sem_stack=not is_isr)
             return block
 
         if kind_lines is not None and kind_lines[0] == "def" and status == STATUS_OK:

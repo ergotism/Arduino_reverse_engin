@@ -80,6 +80,9 @@ def test_ready_sketch_not_ready_on_todo():
                             check_host=False)
     assert sk["label"] == LABEL_NOT_READY
     assert any("TODO(native)" in r for r in sk["reasons"])
+    # NOT_READY не опустошает скетч: код собран best-effort, метка честная
+    assert "void setup(void)" in sk["code"]
+    assert "void loop(void)" in sk["code"]
 
 
 @needs_z3_gpp
@@ -114,6 +117,13 @@ def test_pipeline_sketch_ready_stage_and_artifact(tmp_path):
     assert sketch_file.is_file()
     assert sketch_file.read_text(encoding="utf-8").splitlines()[0].startswith(
         f"// {LABEL_READY}:")
+    # главный .ino каталога — готовый скетч, а не evidence-заглушка
+    ino_file = tmp_path / "reconstructed_src" / "sketch" / "demo" / "demo.ino"
+    assert ino_file.is_file()
+    ino_text = ino_file.read_text(encoding="utf-8")
+    assert ino_text.splitlines()[0].startswith(f"// {LABEL_READY}:")
+    assert "void loop(void)" in ino_text
+    assert "PARTIAL_SKETCH" not in ino_text
 
 
 @needs_z3_gpp

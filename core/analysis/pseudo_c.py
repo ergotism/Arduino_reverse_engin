@@ -16,6 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
+from core.analysis.arduino_semantic import cleanup_translit_lines
 from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_native_cpp import STATUS_FALLBACK, STATUS_OK
 
@@ -81,78 +82,8 @@ def _regs_in(expr: str) -> set[str]:
 
 
 def _clean_translit(lines: list[str]) -> list[str]:
-    """Убрать флаговую бухгалтерию: подставить темпы/флаги в использования."""
-    env: dict[str, str] = {}
-    staged: list[str] = []
-    for raw in lines:
-        line = raw
-        stripped = line.strip()
-        m = _DECL_RE.match(line)
-        if m and m.group(2) in _TEMP_VARS + _FLAG_VARS:
-            continue  # декларации темпов выкинем; нужные флаги вернутся ниже
-        am = re.match(r"^\s*([A-Za-z_]\w*)\s*=\s*(.+);\s*$", line)
-        if am and am.group(1) in _TEMP_VARS:
-            var, expr = am.group(1), am.group(2).strip()
-            for tname, texpr in env.items():
-                expr = _subst_word(expr, tname, texpr)
-            env[var] = expr
-            continue
-        if am and am.group(1) in _FLAG_VARS:
-            var, expr = am.group(1), am.group(2).strip()
-            for tname in _TEMP_VARS + _FLAG_VARS:
-                if tname in env and tname != var:
-                    expr = _subst_word(expr, tname, f"({env[tname]})")
-            env[var] = expr
-            prefix = line[:line.index("=") + 1]
-            staged.append(f"{prefix} {expr};")  # временно: может понадобиться при инвалидации
-            continue
-        # обычная строка: подставить валидные env-выражения
-        new_line = line
-        for var in _TEMP_VARS + _FLAG_VARS:
-            if var in env:
-                new_line = _subst_word(new_line, var, f"({env[var]})")
-        # упрощение ((x) == 0) -> (x) == 0 и (uint8_t)(0) -> 0 для x^x
-        new_line = re.sub(r"\(\(([^()]*(?:\([^()]*\))[^()]*)\) == 0\)", r"(\1) == 0", new_line)
-        new_line = re.sub(r"\(\s*([A-Za-z_]\w*)\s*\^\s*\1\s*\)", "0", new_line)
-        staged.append(new_line)
-        if am:
-            lhs = am.group(1)
-            for var in list(env):
-                if lhs in _regs_in(env[var]):
-                    del env[var]
-    # нужны только флаги, реально используемые не-флаговыми строками
-    # (с транзитивным замыканием по правым частям нужных присваиваний)
-    def flag_of(ln: str) -> Optional[str]:
-        am = re.match(r"^\s*([A-Za-z_]\w*)\s*=", ln)
-        return am.group(1) if am and am.group(1) in _FLAG_VARS else None
-
-    needed: set[str] = set()
-    for ln in staged:
-        if flag_of(ln) is None:
-            for var in _FLAG_VARS:
-                if re.search(rf"\b{var}\b", ln):
-                    needed.add(var)
-    changed = True
-    while changed:
-        changed = False
-        for ln in staged:
-            fv = flag_of(ln)
-            if fv is not None and fv in needed:
-                for var in _FLAG_VARS:
-                    if var != fv and var not in needed and re.search(rf"\b{var}\b", ln):
-                        needed.add(var)
-                        changed = True
-    out = []
-    for ln in staged:
-        fv = flag_of(ln)
-        if fv is not None and fv not in needed:
-            continue
-        # байтовая идиома: (uint8_t)(x - 0xFF) == x + 1; ноль без каста
-        if "(uint8_t)" in ln:
-            ln = re.sub(r"-\s*0xFF\b", "+ 1", ln)
-        ln = ln.replace("((uint8_t)0)", "0")
-        out.append(ln)
-    return out
+    """Общая чистка транслитерации (arduino_semantic) + сброс decl темпов."""
+    return cleanup_translit_lines(lines, drop_temp_decls=True)
 
 
 def _inline_single_use(lines: list[str]) -> list[str]:

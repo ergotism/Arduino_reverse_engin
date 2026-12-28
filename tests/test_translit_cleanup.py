@@ -1,0 +1,106 @@
+# tests/test_translit_cleanup.py
+"""cleanup_translit_lines: снятие флаговой бухгалтерии транслитерации.
+
+Ключевые случаи: (а) коммит темпа в регистр ретаргетит _Z в условие
+ветвления (без литерального _Z); (б) borrow-цепочка sub/sbc сохраняет
+нужный snapshot-_C, но не _Z/_N/_S; (в) push/pop __sem_stack и фейковые
+`rN = 0` указательных операций не попадают в вывод.
+"""
+from core.analysis.arduino_semantic import cleanup_translit_lines
+
+
+def _joined(lines):
+    return "\n".join(lines)
+
+
+def test_branch_flag_retargeted_to_register():
+    lines = [
+        "    _t = (uint8_t)(r24 - 0x01);",
+        "    _C = (r24 < (uint8_t)(0x01));",
+        "    _V = (((r24 ^ 0x01) & (r24 ^ _t)) >> 7) & 1;",
+        "    _H = ((r24 & 0x0F) < ((0x01) & 0x0F));",
+        "    _Z = (_t == 0);",
+        "    _N = (_t >> 7);",
+        "    _S = (_N ^ _V);",
+        "    r24 = _t;",
+        "  L_0x0100:",
+        "    if (!_Z) goto L_0x0200;",
+    ]
+    out = cleanup_translit_lines(lines)
+    text = _joined(out)
+    assert "_Z =" not in text and "_N =" not in text and "_S =" not in text
+    assert "_V =" not in text and "_H =" not in text and "_C =" not in text
+    assert "r24 = ((uint8_t)(r24 - 0x01));" in text
+    branch = [ln for ln in out if "goto L_0x0200" in ln]
+    assert branch and "(r24) == 0" in branch[0]
+    assert "_Z" not in branch[0]
+
+
+def test_borrow_chain_keeps_needed_carry_only():
+    lines = [
+        "    _t = (uint8_t)(r24 - 0x6A);",
+        "    _C = (r24 < (uint8_t)(0x6A));",
+        "    _V = 0;",
+        "    _H = ((r24 & 0x0F) < ((0x6A) & 0x0F));",
+        "    _Z = (_t == 0);",
+        "    _N = (_t >> 7);",
+        "    _S = (_N ^ _V);",
+        "    r24 = _t;",
+        "    _t = (uint8_t)(r25 - (0xFD + _C));",
+        "    _C = (r25 < (uint8_t)(0xFD + _C));",
+        "    _V = 0;",
+        "    _H = ((r25 & 0x0F) < (((0xFD + _C)) & 0x0F));",
+        "    _Z = (_t == 0);",
+        "    _N = (_t >> 7);",
+        "    _S = (_N ^ _V);",
+        "    r25 = _t;",
+        "  L_0x0300:",
+        "    if (!_Z) goto L_0x0400;",
+    ]
+    out = cleanup_translit_lines(lines)
+    text = _joined(out)
+    # snapshot-carry первого вычитания нужен второму байту как литерал:
+    # текстовой подстановкой после записи в r24 его не развернуть —
+    # присваивания _C/_t второго байта честно остаются (семантика не ломается)
+    assert text.count("_C = (r24 < (uint8_t)(0x6A));") == 1
+    assert "_t = (uint8_t)(r25 - (0xFD + _C));" in text
+    assert "r25 = _t;" in text
+    # а вот флаги, не участвующие в borrow-состоянии, убраны
+    assert "_N =" not in text and "_S =" not in text and "_V =" not in text
+    assert "_H =" not in text
+    branch = [ln for ln in out if "goto L_0x0400" in ln]
+    assert branch and "_Z" in branch[0]
+
+
+def test_sem_stack_and_pointer_placeholders_removed():
+    lines = [
+        "    __sem_stack[__sem_sp++] = r25;",
+        "    r26 = 0; /* UNVERIFIED sem_transliteration: ld r26 X — доступ по указателю не перенесён */",
+        "    r25 = __sem_stack[--__sem_sp];",
+        "    r27 = 0; /* UNVERIFIED sem_transliteration: lpm — чтение flash не перенесено */",
+    ]
+    out = cleanup_translit_lines(lines)
+    text = _joined(out)
+    assert "__sem_stack" not in text
+    assert "r26 = 0;" not in text and "r27 = 0;" not in text
+    # честные пометки о непокрытых доступах сохраняются
+    assert "UNVERIFIED sem_transliteration: ld r26 X" in text
+    assert "UNVERIFIED sem_transliteration: lpm" in text
+
+
+def test_join_label_blocks_substitution():
+    # метка-цель перехода: env через неё не течёт — литеральный _Z остаётся,
+    # и его присваивание не выбрасывается
+    lines = [
+        "    _t = (uint8_t)(r24 - 0x01);",
+        "    _Z = (_t == 0);",
+        "    r24 = _t;",
+        "  L_0x0500:",
+        "    if (!_Z) goto L_0x0600;",
+        "    goto L_0x0500;",
+    ]
+    out = cleanup_translit_lines(lines)
+    text = _joined(out)
+    branch = [ln for ln in out if "goto L_0x0600" in ln]
+    assert branch and "_Z" in branch[0]
+    assert "_Z =" in text

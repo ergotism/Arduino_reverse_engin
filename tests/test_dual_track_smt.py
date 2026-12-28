@@ -121,6 +121,10 @@ def test_pseudo_c_marks_statuses():
     assert "ticks" in pseudo
     assert "pgm_read_byte(&table[arg & 0x03])" in pseudo
     assert "push r1" not in pseudo
+    # флаговой бухгалтерии транслитерации в читаемом виде не остаётся
+    assert "_C =" not in pseudo
+    assert "_Z =" not in pseudo
+    assert "__sem_stack" not in pseudo
 
 
 # --- S3 SMT ----------------------------------------------------------------------
