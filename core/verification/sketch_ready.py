@@ -162,6 +162,19 @@ def _split_main(body: str) -> tuple[str, str, str]:
         if depths[j] == 0 and _INF_LOOP_RE.match(lines[j]):
             loop_idx = j
             break
+        # `L: goto L;` — бесконечная петля транслитерации (типичный хвост
+        # Arduino-main после init: `L_0x25C8: goto L_0x25C8;`)
+        lm = re.match(r"^\s*(L_[\w]+):\s*$", lines[j])
+        if lm and depths[j] == 0:
+            k = j + 1
+            while k < len(lines) and (not lines[k].strip()
+                                      or lines[k].strip().startswith("//")
+                                      or lines[k].strip().startswith("/*")):
+                k += 1
+            if k < len(lines) and depths[k] == 0 \
+                    and re.fullmatch(rf"goto\s+{re.escape(lm.group(1))}\s*;", lines[k].strip()):
+                loop_idx = j
+                break
     if loop_idx is None:
         pre = "\n".join(lines[rest_start:])
         return "\n".join(decls), pre, ""
@@ -170,14 +183,31 @@ def _split_main(body: str) -> tuple[str, str, str]:
     return "\n".join(decls), pre, loop_part
 
 
+def _has_inf_loop(body: str) -> bool:
+    lines = body.splitlines()
+    depths = _depths(lines)
+    return any(d == 0 and _INF_LOOP_RE.match(ln) for ln, d in zip(lines, depths))
+
+
 def _find_main_addr(program, functions: dict, reset_addr: Optional[int]) -> Optional[int]:
-    """main = функция, вызываемая из reset хвостом, либо по имени."""
+    """main = функция, вызываемая из reset хвостом, либо по имени.
+
+    Среди вызываемых из reset предпочитаем тело с бесконечным циклом
+    (Arduino main: init(); for(;;) loop();) — первый вызов в reset чаще
+    всего служебный хелпер (memcpy и т.п.), а не main.
+    """
     if reset_addr is not None and reset_addr in functions:
         body = functions[reset_addr]["body"]
+        called: list[int] = []
         for m in re.finditer(r"\bfn_0x([0-9A-Fa-f]+)\s*\(", body):
             addr = int(m.group(1), 16)
-            if addr in functions and addr != reset_addr:
-                return addr
+            if addr in functions and addr != reset_addr and addr not in called:
+                called.append(addr)
+        if called:
+            with_loop = [a for a in called if _has_inf_loop(functions[a]["body"])]
+            if with_loop:
+                return with_loop[0]
+            return called[0]
     for addr, fn in sorted(program.functions.items()):
         if "main" in str(fn.name).lower() and addr in functions:
             return addr
@@ -214,13 +244,14 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         reset_addr = None
     isr_addrs = {a for a, fn in program.functions.items() if fn.is_isr and a in functions}
     main_addr = _find_main_addr(program, functions, reset_addr)
-    if main_addr is None:
-        reasons.append("не найдено тело main (точка входа loop)")
     if "TODO(native)" in merged_code:
         reasons.append("в телах есть TODO(native)")
 
+    # Код собираем всегда, когда есть тело reset: причины выше и ниже
+    # только понижают метку (NOT_READY), но не опустошают скетч —
+    # полуфабрикат с честной меткой полезнее пустого файла.
     code = ""
-    if not reasons:
+    if reset_addr is not None:
         vector_by_handler = {v.handler: v.name for v in program.vectors if v.handler is not None}
         transformed = {a for a in (reset_addr, main_addr) if a is not None} | isr_addrs
 
@@ -271,25 +302,41 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
                     f"/* ISR @0x{addr:04X}: вектор неизвестен — оставлена обычной функцией */\n"
                     + functions[addr]["section"].rstrip())
 
-        # setup(): reset без хвостового вызова main + pre-loop часть main.
-        main_info = functions[main_addr]
-        decls, pre_loop, loop_part = _split_main(main_info["body"])
-        setup_body = _clean_body(functions[reset_addr]["body"], drop_calls={main_addr})
-        setup_chunks = [setup_body]
-        if decls.strip() or pre_loop.strip():
-            pre_clean = _clean_body(pre_loop) if pre_loop.strip() else ""
-            chunk = "\n".join(x for x in (decls, pre_clean) if x.strip())
-            if chunk.strip():
-                setup_chunks.append(
-                    "  /* pre-loop часть main @0x{:04X} (инициализация до бесконечного цикла) */\n{}"
-                    .format(main_addr, chunk))
-        setup_text = "\n".join(setup_chunks)
-
-        if loop_part.strip():
-            loop_body = (decls + "\n" + loop_part) if decls.strip() else loop_part
+        if main_addr is not None and main_addr != reset_addr:
+            # setup(): reset без хвостового вызова main + pre-loop часть main.
+            main_info = functions[main_addr]
+            decls, pre_loop, loop_part = _split_main(main_info["body"])
+            setup_body = _clean_body(functions[reset_addr]["body"], drop_calls={main_addr})
+            setup_chunks = [setup_body]
+            if decls.strip() or pre_loop.strip():
+                pre_clean = _clean_body(pre_loop) if pre_loop.strip() else ""
+                chunk = "\n".join(x for x in (decls, pre_clean) if x.strip())
+                if chunk.strip():
+                    setup_chunks.append(
+                        "  /* pre-loop часть main @0x{:04X} (инициализация до бесконечного цикла) */\n{}"
+                        .format(main_addr, chunk))
+            setup_text = "\n".join(setup_chunks)
+            if loop_part.strip():
+                loop_body = (decls + "\n" + loop_part) if decls.strip() else loop_part
+            else:
+                loop_body = main_info["body"].strip("\n")
+            loop_body = _clean_body(loop_body)
+            loop_label = f"main @0x{main_addr:04X}"
         else:
-            loop_body = main_info["body"].strip("\n")
-        loop_body = _clean_body(loop_body)
+            # Отдельного тела main нет: хвост reset после инициализации —
+            # это и есть loop() (Arduino-core инлайнит main в reset).
+            decls, pre_loop, loop_part = _split_main(functions[reset_addr]["body"])
+            setup_text = _clean_body(pre_loop)
+            if loop_part.strip():
+                loop_body = (decls + "\n" + loop_part) if decls.strip() else loop_part
+            else:
+                loop_body = ""
+                reasons.append(
+                    "не найдено ни тела main, ни бесконечного цикла в хвосте "
+                    "reset — loop() пуст")
+            loop_body = _clean_body(loop_body)
+            loop_label = (f"хвост reset @0x{reset_addr:04X} "
+                          "(отдельное тело main не найдено)")
 
         macro_block = ""
         if used_isr_macro:
@@ -306,7 +353,7 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
             "// Скетч собран из тел merged-трека (план v2 §5); метка готовности — ниже.\n"
             + body_text
             + f"\n\n/* setup(): reset @0x{reset_addr:04X} */\nvoid setup(void)\n{{\n{setup_text}\n}}\n"
-            + f"\n/* loop(): main @0x{main_addr:04X} */\nvoid loop(void)\n{{\n{loop_body}\n}}\n"
+            + f"\n/* loop(): {loop_label} */\nvoid loop(void)\n{{\n{loop_body}\n}}\n"
         )
         _ = sketch_label
 

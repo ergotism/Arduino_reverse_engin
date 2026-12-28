@@ -545,6 +545,20 @@ class ReconstructionPipeline:
                             board_id=opts.board_id,
                             status=("verified" if _sketch["label"] == LABEL_VERIFIED
                                     else "unverified")).id
+                        # Главный .ino каталога скетча — готовый скетч из тел
+                        # треков, а не evidence-заглушка стадии generate_sketch:
+                        # именно его открывает пользователь и собирает
+                        # arduino-cli. Заглушка остаётся только когда готовый
+                        # скетч не собран (нет кода).
+                        ino_path = Path(self.report.sketch_dir) / f"{opts.project_name}.ino"
+                        ino_path.write_text(_sketch["code"], encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_SKETCH_READY, ino_path, inputs=dual_inputs,
+                            generator="sketch_ready", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id,
+                            status=("verified" if _sketch["label"] == LABEL_VERIFIED
+                                    else "unverified"),
+                            meta={"also_sketch_ino": True})
                     else:
                         sketch_id = self.registry.register_text(
                             KIND_SKETCH_READY, _sketch["code"], inputs=dual_inputs,

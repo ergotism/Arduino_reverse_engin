@@ -540,16 +540,35 @@ class PipelineWorker(QThread):
             sketch = emit_sketch(evidence, project_name=project_name, board_id=board_id,
                                  fqbn=self.kwargs.get("fqbn") or "",
                                  wrap_without_core=True)  # явное действие пользователя
+            ino_code = sketch.ino_code or ""
+            status = sketch.status
+            problems = list(sketch.problems)
+            # Главный .ino — готовый скетч из тел эвристического трека
+            # (setup/loop/ISR, план v2 §5), а не evidence-заглушка с TODO:
+            # заглушка остаётся только если собрать готовый не из чего.
+            # native.cpp по-прежнему из emit_sketch (вкладка native.cpp).
+            try:
+                from core.analysis.heuristic_cpp import build_heuristic_cpp
+                from core.verification.sketch_ready import build_ready_sketch
+                heur = build_heuristic_cpp(program, f_cpu=f_cpu)
+                ready = build_ready_sketch(program, heur.code, dict(heur.provenance),
+                                           check_host=False)
+                if ready.get("code"):
+                    ino_code = ready["code"]
+                    status = ready["label"]
+                    problems += [str(r) for r in ready.get("reasons", [])]
+            except Exception:
+                pass  # без готового скетча останется evidence-вариант выше
             result.update({
-                "ino_code": sketch.ino_code or "",
+                "ino_code": ino_code,
                 "native_code": sketch.native_code,
-                "status": sketch.status,
-                "problems": sketch.problems,
+                "status": status,
+                "problems": problems,
                 "used_api": sketch.used_api,
             })
-            if pm is not None and getattr(pm, "current_project_dir", None) and sketch.ino_code is not None:
+            if pm is not None and getattr(pm, "current_project_dir", None) and ino_code:
                 try:
-                    pm.save_sketch(project_name, sketch.ino_code, sketch.native_code, evidence)
+                    pm.save_sketch(project_name, ino_code, sketch.native_code, evidence)
                 except Exception:
                     pass
         self.result_ready.emit({"type": self.action_name, "result": result})

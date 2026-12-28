@@ -586,6 +586,155 @@ def _transliterate_function(
     return lines
 
 
+_CLEAN_DECL_RE = re.compile(
+    r"^\s*(?:static\s+)?(u?int8_t|u?int16_t|u?int32_t|int|unsigned|bool|char|long)"
+    r"\s+([A-Za-z_]\w*)\s*(?:=\s*([^;]+))?;\s*$")
+_CLEAN_ASSIGN_RE = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(.+);\s*$")
+_CLEAN_LABEL_RE = re.compile(r"^\s*L_(?:0x[0-9A-Fa-f]+|end):\s*(?:/\*.*\*/)?\s*$")
+_SEM_STACK_PUSH_RE = re.compile(r"^\s*__sem_stack\[__sem_sp\+\+\]\s*=.*;\s*$")
+_SEM_STACK_POP_RE = re.compile(r"^\s*[A-Za-z_]\w*\s*=\s*__sem_stack\[--__sem_sp\];\s*$")
+_POINTER_PLACEHOLDER_RE = re.compile(
+    r"^(\s*)[A-Za-z_]\w* = 0;\s*(/\* UNVERIFIED sem_transliteration:.*)$")
+_TEMP_VARS_CLEAN = ("_t", "_c", "_w")
+
+
+def _subst_word_clean(line: str, var: str, expr: str) -> str:
+    return re.sub(rf"\b{re.escape(var)}\b", lambda _m: expr, line)
+
+
+def _mentions(expr: str, var: str) -> bool:
+    return re.search(rf"\b{re.escape(var)}\b", expr) is not None
+
+
+def cleanup_translit_lines(lines: list[str], *, drop_temp_decls: bool = True,
+                           drop_sem_stack: bool = True) -> list[str]:
+    """Снять регистрово-флаговую бухгалтерию транслитерации без изменения семантики.
+
+    Транслитератор (`_translit_stmts`) эмитит на инструкцию каскад
+    ``_t = ...; _C = ...; _Z = ...; d = _t;``. Здесь темпы и флаги
+    подставляются в использующие строки, пока их выражения полностью
+    разрешены (env сбрасывается на метках-целях перехода и
+    инвалидируется при записи в операнды). При коммите байтового
+    темпа (``d = _t``) выражения флагов переписываются через новое
+    значение регистра (``_Z = (E == 0)`` становится ``(d == 0)``).
+
+    borrow-цепочки (sub/sbc по байтам) честно требуют snapshot-флага:
+    его выражение после записи в младший байт текстовой подстановкой
+    не развернуть, поэтому такие присваивания остаются — анализ
+    нужности (транзитивный, по переменным) выбрасывает только те
+    присваивания темпов/флагов, на которые больше никто не ссылается.
+
+    Push/pop через ``__sem_stack`` — моделирование стека AVR: для
+    чтения не нужно (у ISR их сворачивает ``_fold_isr_frame`` в
+    heuristic_cpp — туда они попадают как есть, drop_sem_stack=False).
+    Фейковые ``rN = 0; /* UNVERIFIED ld/lpm … */`` превращаются в
+    комментарий: значение регистра не выдумывается.
+    """
+    env: dict[str, str] = {}
+    staged: list[str] = []
+    # Метки-цели переходов — join-точки: env через них не течёт (значения
+    # с разных предшественников разные). Обычные fallthrough-метки
+    # транслитератора (перед каждой инструкцией) env не сбрасывают.
+    goto_targets = set(re.findall(r"\bgoto\s+(L_\w+)\s*;", "\n".join(lines)))
+    tracked = _TEMP_VARS_CLEAN + _FLAG_VARS
+
+    def _invalidate(var: str, keep: set[str]) -> None:
+        for name in list(env):
+            if name not in keep and _mentions(env[name], var):
+                del env[name]
+
+    def _is_clean(expr: str) -> bool:
+        # полностью разрешено: не содержит литеральных темпов/флагов
+        return not any(_mentions(expr, v) for v in tracked)
+
+    def _subst_clean(text: str, *, skip: str | None = None) -> str:
+        for name, expr in list(env.items()):
+            if name != skip and _is_clean(expr):
+                text = _subst_word_clean(text, name, f"({expr})")
+        return text
+
+    for raw in lines:
+        line = raw
+        if drop_sem_stack and (_SEM_STACK_PUSH_RE.match(line) or _SEM_STACK_POP_RE.match(line)):
+            continue
+        pm = _POINTER_PLACEHOLDER_RE.match(line)
+        if pm:
+            staged.append(f"{pm.group(1)}; {pm.group(2)}")
+            continue
+        if _CLEAN_LABEL_RE.match(line):
+            label = line.strip().split(":")[0].strip()
+            if label in goto_targets:
+                env.clear()
+            staged.append(line)
+            continue
+        dm = _CLEAN_DECL_RE.match(line)
+        if dm and dm.group(2) in tracked:
+            if drop_temp_decls:
+                continue
+            staged.append(line)
+            continue
+        am = _CLEAN_ASSIGN_RE.match(line)
+        if am and am.group(1) in tracked:
+            var, expr = am.group(1), am.group(2).strip()
+            # подставляем только разрешённые env-выражения; грязный
+            # snapshot (литеральный _C в borrow-цепочке) остаётся как есть
+            for tname, texpr in list(env.items()):
+                if tname != var and _is_clean(texpr):
+                    expr = _subst_word_clean(expr, tname, f"({texpr})" if var in _FLAG_VARS else texpr)
+            env[var] = expr
+            prefix = line[:line.index("=") + 1]
+            staged.append(f"{prefix} {expr};")
+            _invalidate(var, keep={var})
+            continue
+        # обычная строка: подставить только разрешённые env-выражения
+        new_line = _subst_clean(line)
+        new_line = re.sub(r"\(\(([^()]*(?:\([^()]*\))[^()]* )\) == 0\)", r"(\1) == 0", new_line)
+        new_line = re.sub(r"\(\s*([A-Za-z_]\w*)\s*\^\s*\1\s*\)", "0", new_line)
+        staged.append(new_line)
+        if am:
+            lhs = am.group(1).strip()
+            rhs = am.group(2).strip()
+            retargeted: set[str] = set()
+            if rhs in ("_t", "_c") and rhs in env:
+                # коммит байтового темпа в регистр: выражения, содержащие
+                # текст темпа, теперь относятся к новому lhs
+                texpr = env[rhs]
+                for name in list(env):
+                    if name != rhs and texpr and texpr in env[name]:
+                        env[name] = env[name].replace(texpr, lhs)
+                        retargeted.add(name)
+            _invalidate(lhs, keep=retargeted)
+
+    # нужны только присваивания темпов/флагов, на которые ссылаются
+    # живые строки (транзитивно по правым частям)
+    def var_of(ln: str) -> Optional[str]:
+        m = re.match(r"^\s*([A-Za-z_]\w*)\s*=", ln)
+        return m.group(1) if m and m.group(1) in tracked else None
+
+    def is_temp_decl(ln: str) -> bool:
+        dm = _CLEAN_DECL_RE.match(ln)
+        return bool(dm and dm.group(2) in tracked)
+
+    needed: set[str] = set()
+    for ln in staged:
+        if var_of(ln) is None and not is_temp_decl(ln):
+            for var in tracked:
+                if _mentions(ln, var):
+                    needed.add(var)
+    changed = True
+    while changed:
+        changed = False
+        for ln in staged:
+            fv = var_of(ln)
+            if fv is not None and fv in needed:
+                for var in tracked:
+                    if var != fv and var not in needed and _mentions(ln, var):
+                        needed.add(var)
+                        changed = True
+    return [ln for ln in staged
+            if not (var_of(ln) is not None and var_of(ln) not in needed)]
+
+
 _ABI_ORDER = (24, 25, 22, 23, 18, 19, 20, 21)  # порядок байт-аргументов AVR ABI
 
 
