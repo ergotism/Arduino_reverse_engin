@@ -39,6 +39,13 @@ _STIMULI = (0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 63, 127, 128, 255)
 _UPPER_RE = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
 
 
+def _try_int_entry(value: Any) -> Optional[int]:
+    try:
+        return int(str(value), 0)
+    except (TypeError, ValueError):
+        return None
+
+
 # --- хост-стабы AVR-заголовков ---------------------------------------------------
 
 def _stub_headers(root: Path, code: str, *, for_run: bool) -> list[str]:
@@ -65,6 +72,52 @@ def _stub_headers(root: Path, code: str, *, for_run: bool) -> list[str]:
         pgm = ("#pragma once\n#include <stdint.h>\n#define PROGMEM\n"
                "#define pgm_read_byte(a) (*(const uint8_t *)(a))\n")
     (avr / "pgmspace.h").write_text(pgm, encoding="utf-8")
+    # Стаб Arduino.h: пользовательский код после фильтра ядра вызывает
+    # настоящее Arduino API (pinMode, Serial.write, millis...) — хост-сборке
+    # и DREAD-2-раннеру нужны их объявления/определения-заглушки.
+    ard: list[str] = ["#pragma once", "#include <stdint.h>", "#include <stddef.h>"]
+    if re.search(r"\bpinMode\s*\(", code):
+        ard.append("static inline void pinMode(int, int) {}")
+    if re.search(r"\bdigitalWrite\s*\(", code):
+        ard.append("static inline void digitalWrite(int, int) {}")
+    if re.search(r"\bdigitalRead\s*\(", code):
+        ard.append("static inline int digitalRead(int) { return 0; }")
+    if re.search(r"\banalogRead\s*\(", code):
+        ard.append("static inline int analogRead(int) { return 0; }")
+    if re.search(r"\banalogWrite\s*\(", code):
+        ard.append("static inline void analogWrite(int, int) {}")
+    if re.search(r"\banalogReference\s*\(", code):
+        ard.append("static inline void analogReference(int) {}")
+    if re.search(r"\bdelay\s*\(", code):
+        ard.append("static inline void delay(unsigned long) {}")
+    if re.search(r"\bdelayMicroseconds\s*\(", code):
+        ard.append("static inline void delayMicroseconds(unsigned int) {}")
+    if re.search(r"\bmillis\s*\(", code):
+        ard.append("static inline unsigned long millis(void) { return 0; }")
+    if re.search(r"\bmicros\s*\(", code):
+        ard.append("static inline unsigned long micros(void) { return 0; }")
+    if re.search(r"\bshiftOut\s*\(", code):
+        ard.append("static inline void shiftOut(int, int, int) {}")
+    if re.search(r"\bshiftIn\s*\(", code):
+        ard.append("static inline int shiftIn(int, int, int) { return 0; }")
+    if re.search(r"\bSerial\d*\b", code):
+        ard.append(
+            "struct _ArdSerialStub {"
+            " void begin(unsigned long) {} void begin(unsigned long, int) {}"
+            " size_t write(uint8_t) { return 1; }"
+            " size_t write(const uint8_t *b, size_t n) { (void)b; return n; }"
+            " size_t write(const char *s) { (void)s; return 0; }"
+            " template <typename T> size_t print(const T &) { return 0; }"
+            " template <typename T, typename U> size_t print(const T &, const U &) { return 0; }"
+            " template <typename T> size_t println(const T &) { return 0; }"
+            " template <typename T, typename U> size_t println(const T &, const U &) { return 0; }"
+            " size_t println(void) { return 0; }"
+            " int read(void) { return -1; } int available(void) { return 0; }"
+            " void flush(void) {} };")
+        for sname in ("Serial", "Serial1", "Serial2", "Serial3"):
+            if re.search(rf"\b{sname}\b", code):
+                ard.append(f"static _ArdSerialStub {sname};")
+    (root / "Arduino.h").write_text("\n".join(ard) + "\n", encoding="utf-8")
     return names
 
 
@@ -218,7 +271,8 @@ def _executor_run(program, entry: int, fn, values: dict[int, int],
 
 
 def dread2_function_differential(program, candidate_code: str, lift_statuses,
-                                 *, width_by_entry: Optional[dict[int, int]] = None) -> dict[str, Any]:
+                                 *, width_by_entry: Optional[dict[int, int]] = None,
+                                 entries: Optional[set[int]] = None) -> dict[str, Any]:
     statuses: dict[int, dict[str, Any]] = {}
     for st in lift_statuses or []:
         try:
@@ -226,10 +280,13 @@ def dread2_function_differential(program, candidate_code: str, lift_statuses,
         except (TypeError, ValueError, AttributeError):
             continue
     functions = getattr(program, "functions", None) or {}
-    # Отбор сравнимых функций.
+    # Отбор сравнимых функций. Если задан entries (пользовательский код),
+    # ядро/библиотеки в сравнение не берём — их тел в кандидате нет.
     comparable: dict[int, dict[str, Any]] = {}
     skipped: dict[str, str] = {}
     for entry in sorted(functions):
+        if entries is not None and entry not in entries:
+            continue
         st = statuses.get(entry, {})
         width = int((width_by_entry or {}).get(entry, st.get("return_width") or 0))
         sig = _candidate_signature(candidate_code, entry)
@@ -445,10 +502,22 @@ def run_dread(program, strict_lift, heuristic: HeuristicResult, *,
               smt_blocks=None, smt_timeout_ms: int = 5000,
               mutation_threshold: float = 1.0, coverage_threshold: float = 0.8,
               max_mutants: int = 200) -> dict[str, Any]:
+    # Фильтр пользовательского кода: DREAD-2/3 и судья merged работают только
+    # по функциям, чьи тела вошли в эвристический трек (секции heuristic).
+    _sections = set(getattr(heuristic, "sections", None) or {})
+    _entries = _sections or None
+    if _entries is not None and smt_blocks:
+        smt_blocks = [b for b in smt_blocks
+                      if isinstance(b, dict)
+                      and _try_int_entry(b.get("entry")) in _entries]
+    _sidecar = strict_lift.sidecar
+    if _entries is not None and isinstance(_sidecar, dict):
+        _sidecar = {e: v for e, v in _sidecar.items() if e in _entries}
     merged = build_merged(program, heuristic, strict_lift,
                           smt_blocks=smt_blocks, smt_timeout_ms=smt_timeout_ms)
-    dread2 = dread2_function_differential(program, merged["code"], strict_lift.statuses)
-    dread3 = dread3_mutation_check(strict_lift.sidecar, program,
+    dread2 = dread2_function_differential(program, merged["code"], strict_lift.statuses,
+                                          entries=_entries)
+    dread3 = dread3_mutation_check(_sidecar, program,
                                    timeout_ms=smt_timeout_ms, max_mutants=max_mutants)
     coverage_entries = dread2.get("coverage") or {}
     visited = sum(v["visited"] for v in coverage_entries.values())

@@ -721,8 +721,22 @@ class IrTabsMixin:
         if program is None:
             return False
         lift = lift_program(program, semantic=False)
-        self.cpp_strict_editor.setPlainText(lift.code)
-        self._write_stage_file("cpp_strict", lift.code)
+        strict_text = lift.code
+        user_note = ""
+        try:
+            from core.analysis.user_code import classify_program, filter_lifted_code
+            _cls = classify_program(program)
+            if _cls.user:
+                strict_text = filter_lifted_code(lift.code, _cls.excluded_addrs)
+                strict_text = ("// Только пользовательский код: тела ядра/библиотек/"
+                               "загрузчика исключены (code_map.json в папке проекта).\n"
+                               + strict_text)
+                user_note = (f" · пользовательский код: {len(_cls.user)} функций, "
+                             f"исключено тел {len(_cls.excluded_addrs)}")
+        except Exception:
+            pass  # классификация недоступна — показываем полный лифтинг
+        self.cpp_strict_editor.setPlainText(strict_text)
+        self._write_stage_file("cpp_strict", strict_text)
         counts = {"native_ok": 0, "native_partial": 0, "fallback_ir": 0}
         for st in lift.statuses or []:
             key = str(st.get("status") or "")
@@ -740,7 +754,8 @@ class IrTabsMixin:
             smt_text = f" · SMT недоступен: {exc}"
         self.lbl_cpp_strict.setText(
             f"Строгий трек: native_ok={counts['native_ok']} "
-            f"partial={counts['native_partial']} fallback={counts['fallback_ir']}" + smt_text)
+            f"partial={counts['native_partial']} fallback={counts['fallback_ir']}"
+            + user_note + smt_text)
         self.ensure_main_page(CPP_STRICT_TAB)
         self.statusBar().showMessage(tr("tab_cpp_strict"))
         return True
@@ -753,9 +768,16 @@ class IrTabsMixin:
         heur = build_heuristic_cpp(program, f_cpu=self.current_f_cpu)
         self.cpp_heuristic_editor.setPlainText(heur.code)
         self._write_stage_file("cpp_heuristic", heur.code)
+        _hcls = getattr(heur, "classification", None)
+        _hnote = ""
+        if _hcls is not None:
+            _hnote = (f" · пользовательский код: {len(_hcls.user)} функций, "
+                      f"исключено тел {len(_hcls.excluded_addrs)} "
+                      f"(ядро {len(_hcls.core)}, библиотеки {len(_hcls.library)}, "
+                      f"недостижимых {len(_hcls.unreachable)})")
         self.lbl_cpp_heuristic.setText(
             f"Эвристический трек (UNVERIFIED): догадок {len(heur.guesses)}, "
-            f"TODO(native) {'есть' if heur.has_todo() else 'отсутствуют'}")
+            f"TODO(native) {'есть' if heur.has_todo() else 'отсутствуют'}" + _hnote)
         self.ensure_main_page(CPP_HEURISTIC_TAB)
         self.statusBar().showMessage(tr("tab_cpp_heuristic"))
         return True
@@ -801,7 +823,8 @@ class IrTabsMixin:
         try:
             sketch = build_ready_sketch(program, report["merged_code"],
                                         report.get("provenance") or {}, report,
-                                        check_host=False)
+                                        check_host=False,
+                                        classification=getattr(heur, "classification", None))
             sketch_note = f" · скетч {sketch['label']}"
         except Exception:
             sketch_note = " · скетч: не собран"

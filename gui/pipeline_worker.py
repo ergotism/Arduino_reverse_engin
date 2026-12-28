@@ -556,6 +556,11 @@ class PipelineWorker(QThread):
                 from core.verification.sketch_ready import build_ready_sketch
                 heur = build_heuristic_cpp(program, f_cpu=f_cpu)
                 src_code, src_prov = heur.code, dict(heur.provenance)
+                _cls = getattr(heur, "classification", None)
+                if _cls is not None:
+                    self.progress.emit(
+                        f"Пользовательский код: {_cls.summary()['user_functions']} функций; "
+                        f"тел ядра/библиотек исключено {len(_cls.excluded_addrs)}")
                 dread_report = None
                 smt_blocks = None
                 try:
@@ -565,6 +570,14 @@ class PipelineWorker(QThread):
                     smt = check_blocks(strict_lift.sidecar, program=program,
                                        timeout_ms=5000, run_cbmc=False)
                     smt_blocks = smt.as_dict().get("blocks")
+                    if _cls is not None and smt_blocks:
+                        def _ent(b):
+                            try:
+                                return int(str(b.get("entry")), 0)
+                            except Exception:
+                                return None
+                        smt_blocks = [b for b in smt_blocks
+                                      if _ent(b) in _cls.user]
                     dread_report = run_dread(program, strict_lift, heur,
                                              smt_blocks=smt_blocks,
                                              smt_timeout_ms=5000, max_mutants=60)
@@ -575,7 +588,8 @@ class PipelineWorker(QThread):
                 ready = build_ready_sketch(program, src_code, src_prov,
                                            dread_report=dread_report,
                                            smt_blocks=smt_blocks,
-                                           check_host=False)
+                                           check_host=False,
+                                           classification=_cls)
                 if ready.get("code"):
                     ino_code = ready["code"]
                     status = ready["label"]

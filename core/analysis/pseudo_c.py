@@ -304,8 +304,16 @@ def build_pseudo_c(program: Any, lift_result: Any = None, heuristic: Any = None)
         if disp != f"fn_0x{entry:04X}":
             rename_fn[entry] = disp
 
+    _cls = getattr(heuristic, "classification", None)
+    _excluded = set(_cls.excluded_addrs) if _cls is not None else set()
+    if _excluded:
+        lines.append(f"/* Исключено как ядро/библиотеки/загрузчик: {len(_excluded)} функций "
+                     f"(тела не показываются; детали — code_map) */")
+        lines.append("")
     title_at: dict[int, str] = {}
     for entry in sorted(functions):
+        if entry in _excluded:
+            continue
         fn = functions[entry]
         status = statuses.get(entry, STATUS_FALLBACK)
         mark = _MARK.get(status, "?")

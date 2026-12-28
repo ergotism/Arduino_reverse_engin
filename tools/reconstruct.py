@@ -54,6 +54,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="не запускать DREAD (лестница замен + хост-дифференциал + мутации)")
     parser.add_argument("--no-ready-sketch", action="store_true",
                         help="не собирать готовый скетч (S5) из merged-тел")
+    parser.add_argument("--full-code", action="store_true",
+                        help="не отфильтровывать код: тела ядра Arduino, библиотек "
+                             "и загрузчика остаются в C++-треках и скетче")
     parser.add_argument("--json-out", type=Path, default=None, help="куда записать JSON-отчёт")
     args = parser.parse_args(argv)
 
@@ -92,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
         smt_timeout_ms=args.smt_timeout_ms,
         run_dread=not args.no_dread,
         make_ready_sketch=not args.no_ready_sketch,
+        user_only=not args.full_code,
         original_hex=original_hex,
     )
     pipeline = ReconstructionPipeline(
