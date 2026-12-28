@@ -383,3 +383,132 @@ def test_empty_program_lifts_to_header_only():
     result = lift_program(_stub([]))
     assert result.statuses == []
     assert "функций нет" in result.code
+
+
+# --- именованные живые интервалы (goto-режим) ---
+
+# Цикл с break: регион незамкнут -> goto-режим и версии вместо rN.
+GOTO_LOOP_SEQ = [
+    ("ldi", ["r24", "0x00"]),    # 0x100
+    ("inc", ["r24"]),            # 0x102 — заголовок цикла (join)
+    ("cpi", ["r24", "0x0A"]),    # 0x104
+    ("breq", ["0x10C"]),         # 0x106 — break наружу (регион не замкнут)
+    ("brlo", ["0x0102"]),        # 0x108 — обратное ребро
+    ("ret", []),                 # 0x10A
+    ("clr", ["r24"]),            # 0x10C
+    ("ret", []),                 # 0x10E
+]
+
+
+def test_goto_mode_named_live_ranges_and_join():
+    prog = _stub([(0x0100, GOTO_LOOP_SEQ)])
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert _statuses(result)["0x0100"]["return_width"] == 1
+    # rN-модели нет: версии от инструкций-определений и join на заголовке
+    assert "uint8_t r24 = 0;" not in code
+    assert "uint8_t v_0x0100_r24 = 0;" in code
+    assert "uint8_t v_0x0102_r24 = 0;" in code
+    assert "uint8_t j_0x0102_r24 = 0;" in code
+    assert "v_0x0100_r24 = 0x00;" in code
+    assert "v_0x0102_r24 = (uint8_t)(j_0x0102_r24 + 1);" in code
+    # fallthrough-копия с преамбулы и копия на обратном ребре
+    assert "j_0x0102_r24 = v_0x0100_r24;" in code
+    assert "j_0x0102_r24 = v_0x0102_r24;" in code
+    assert "if (v_0x0102_r24 < 0x0A) {" in code
+    # возврат читает действующую версию на каждом ret
+    assert "return v_0x0102_r24;" in code
+    assert "return v_0x010C_r24;" in code
+    # переименование детерминировано
+    assert lift_program(prog).code == result.code
+
+
+def test_goto_mode_entry_arg_join_and_copy():
+    # петля на вход: join в блоке 0, ABI-аргумент приходит через in_r24
+    prog = _stub([(0x0100, [
+        ("inc", ["r24"]), ("cpi", ["r24", "0x0A"]), ("breq", ["0x010A"]),
+        ("brlo", ["0x0100"]), ("ret", []), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    code = result.code
+    assert "uint8_t in_r24 = 0;" in code
+    assert "j_0x0100_r24 = in_r24;" in code  # копия входа — первой в теле
+    assert "v_0x0100_r24 = (uint8_t)(j_0x0100_r24 + 1);" in code
+    assert "j_0x0100_r24 = v_0x0100_r24;" in code  # обратное ребро
+    assert _statuses(result)["0x0100"]["return_width"] == 1
+
+
+def test_goto_mode_diamond_join_copies():
+    # Два выхода в общий блок с разными версиями r24 -> join на стыке,
+    # копии на обоих взятых рёбрах (условном и безусловном).
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0x00"]),    # 0x100
+        ("inc", ["r24"]),            # 0x102
+        ("cpi", ["r24", "0x0A"]),    # 0x104
+        ("breq", ["0x010E"]),        # 0x106 -> join-блок (версия inc)
+        ("brlo", ["0x0102"]),        # 0x108
+        ("ldi", ["r24", "0x07"]),    # 0x10A (версия ldi)
+        ("rjmp", ["0x010E"]),        # 0x10C -> join-блок
+        ("mov", ["r22", "r24"]),     # 0x10E join-блок
+        ("ret", []),                 # 0x110
+    ])])
+    result = lift_program(prog)
+    code = result.code
+    assert "uint8_t j_0x010E_r24 = 0;" in code
+    assert "j_0x010E_r24 = v_0x0102_r24;" in code   # ребро breq
+    assert "j_0x010E_r24 = v_0x010A_r24;" in code   # ребро rjmp
+    assert "v_0x010E_r22 = j_0x010E_r24;" in code   # чтение join-переменной
+    assert "return j_0x010E_r24;" in code
+    assert _statuses(result)["0x0100"]["return_width"] == 1
+
+
+def test_goto_mode_call_capture_defines_version():
+    prog = _stub([
+        (0x0100, [
+            ("ldi", ["r24", "0x00"]),    # 0x100
+            ("rcall", ["0x0200"]),       # 0x102 — capture пишет версию r24
+            ("ldi", ["r24", "0x00"]),    # 0x104
+            ("cpi", ["r24", "0x0A"]),    # 0x106
+            ("breq", ["0x010E"]),        # 0x108 — break (goto-режим)
+            ("brlo", ["0x0102"]),        # 0x10A
+            ("ret", []),                 # 0x10C
+            ("ret", []),                 # 0x10E
+        ]),
+        (0x0200, [("ldi", ["r24", "0x01"]), ("ret", [])]),
+    ])
+    result = lift_program(prog)
+    assert "v_0x0102_r24 = fn_0x0200();" in result.code
+    # r24 перезаписывается до чтений — join на заголовке не нужна (liveness)
+    assert "uint8_t j_0x0102_r24" not in result.code
+    assert "if (v_0x0104_r24 == 0x0A) goto L_0x010E;" in result.code
+    assert _statuses(result)["0x0100"]["return_width"] == 1
+
+
+def test_structured_function_keeps_register_model():
+    # Полностью структурируемая функция остаётся на rN-модели (переименование
+    # — только goto-режим; структурированные тела — следующий шаг).
+    prog = _stub([(0x0100, SIMPLE_SEQ)])
+    result = lift_program(prog)
+    assert "uint8_t r24 = 0;" in result.code
+    assert "v_0x" not in result.code
+    assert "j_0x" not in result.code
+    assert "in_r24" not in result.code
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="нет host g++")
+def test_renamed_goto_code_compiles_on_host(tmp_path):
+    prog = _stub([
+        (0x0100, GOTO_LOOP_SEQ),
+        (0x0200, [
+            ("ldi", ["r24", "0x00"]), ("inc", ["r24"]), ("cpi", ["r24", "0x0A"]),
+            ("breq", ["0x020E"]), ("brlo", ["0x0202"]), ("ldi", ["r24", "0x07"]),
+            ("rjmp", ["0x020E"]), ("mov", ["r22", "r24"]), ("ret", []),
+        ]),
+    ])
+    code = lift_program(prog).code + "\nint main(void) { return 0; }\n"
+    src = tmp_path / "renamed.cpp"
+    src.write_text(code, encoding="utf-8")
+    proc = subprocess.run(["g++", "-std=c++17", "-fsyntax-only", str(src)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr

@@ -4,9 +4,15 @@
 покрытие наращивается по фикстурам, а не обещается для произвольной прошивки.
 
 Модель (fail-closed):
-- регистры r0..r31 → локальные `uint8_t rN`; чтения доказываются must-defined
-  анализом (ABI-входные r18..r25 на входе заданы, caller-saved после вызова —
-  нет, r1 — нулевой регистр ABI), недоказанное чтение — TODO `native_partial`;
+- регистры r0..r31 → локальные `uint8_t rN` у структурированных функций;
+  чтения доказываются must-defined анализом (ABI-входные r18..r25 на входе
+  заданы, caller-saved после вызова — нет, r1 — нулевой регистр ABI),
+  недоказанное чтение — TODO `native_partial`. Если структурированная
+  эмиссия содержит `goto L_…`, тело переэмитируется в goto-режиме с
+  именованными живыми интервалами: версии `v_0xADDR_rN` от определений,
+  `in_rN` на ABI-входе, join-переменные `j_0xADDR_rN` на стыках блоков с
+  копиями на концах предшественников (только для живых на входе блока
+  регистров);
 - возвращаемые значения по AVR ABI (r24 / r24:r25 / r24,r25,r22,r23) — при
   доказанной записи на всех `ret` (must-defined без входного множества);
 - поток управления: структурирование одно-входных регионов с одним обратным
@@ -225,8 +231,10 @@ def _classify(program: Any, entry: int, insns: list, data_map: dict[int, str],
     return None
 
 
-# Образец флагов: (kind, lhs, rhs, regs) — kind "cmp" (cp/cpi) или "tst".
-_Pattern = tuple[str, str, Optional[str], frozenset]
+# Образец флагов: (kind, dst, rhs, regs) — kind "cmp" (cp/cpi) или "tst";
+# rhs = ("reg", n) | ("imm", value); имена операндов резолвятся при печати
+# (rN-модель или версия переименования — см. _branch_condition).
+_Pattern = tuple[str, int, tuple[str, int], frozenset]
 
 
 def _pattern_of(mnemonic: str, ops: list[str]) -> Optional[_Pattern]:
@@ -234,15 +242,15 @@ def _pattern_of(mnemonic: str, ops: list[str]) -> Optional[_Pattern]:
     if mnemonic == "cpi" and len(ops) == 2:
         reg, imm = _reg(ops[0]), _num(ops[1])
         if reg is not None and imm is not None:
-            return ("cmp", f"r{reg}", _imm8(imm), frozenset({reg}))
+            return ("cmp", reg, ("imm", imm), frozenset({reg}))
     if mnemonic == "cp" and len(ops) == 2:
         dst, src = _reg(ops[0]), _reg(ops[1])
         if dst is not None and src is not None:
-            return ("cmp", f"r{dst}", f"r{src}", frozenset({dst, src}))
+            return ("cmp", dst, ("reg", src), frozenset({dst, src}))
     if mnemonic == "tst" and ops:
         reg = _reg(ops[0])
         if reg is not None:
-            return ("tst", f"r{reg}", "0x00", frozenset({reg}))
+            return ("tst", reg, ("imm", 0), frozenset({reg}))
     return None
 
 
@@ -270,12 +278,18 @@ def _cond_expr(kind: str, lhs: str, rhs: Optional[str]) -> str:
     raise AssertionError(kind)
 
 
-def _branch_condition(mnemonic: str, ops: list[str],
-                      pattern: Optional[_Pattern]) -> tuple[str, Optional[str]]:
-    """(режим, c-выражение): режим goto | always | never | todo."""
+def _branch_condition(mnemonic: str, ops: list[str], pattern: Optional[_Pattern],
+                      resolve: Any = None) -> tuple[str, Optional[str]]:
+    """(режим, c-выражение): режим goto | always | never | todo.
+
+    resolve(reg) -> имя переменной (по умолчанию rN-модель)."""
     if pattern is None:
         return "todo", None
-    kind, lhs, rhs, _regs = pattern
+    if resolve is None:
+        resolve = lambda r: f"r{r}"  # noqa: E731
+    kind, dst, (rhs_kind, rhs_val), _regs = pattern
+    lhs = resolve(dst)
+    rhs = _imm8(rhs_val) if rhs_kind == "imm" else resolve(rhs_val)
     if mnemonic in ("brbs", "brbc"):
         bit = _num(ops[0]) if ops else None
         base = {
@@ -326,6 +340,7 @@ class _FnEmit:
     partial: bool = False
     uses_stack: bool = False
     sram_addrs: set[int] = field(default_factory=set)
+    decls: list[str] = field(default_factory=list)  # строки объявлений переменных тела
 
 
 def _def_use(mnemonic: str, ops: list[str]) -> tuple[set[int], set[int]]:
@@ -395,13 +410,15 @@ def _function_edges(insns: list, name_to_entry: dict[str, int],
     return edges, call_like
 
 
-def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
-                  entry_defined: frozenset) -> list[set[int]]:
-    """Must-defined анализ по базовым блокам: для каждой инструкции множество
-    регистров, определённых на ВСЕХ путях к ней. Вызовы сносят caller-saved."""
+def _cfg_blocks(insns: list, edges: dict[int, int], call_like: set[int]):
+    """Базовые блоки CFG функции: (blocks, block_of, succs, preds, reachable).
+
+    blocks — список (start, end) индексов инструкций; succs/preds — по номерам
+    блоков; reachable — достижимые с входа (блок 0). Общий для must-defined
+    анализа и переименования живых интервалов: преемники блока определяются
+    последней инструкцией (ребро ветвления + fallthrough для условных,
+    call_like/rjmp/jmp/ret наружу функцию не продолжают)."""
     n = len(insns)
-    if n == 0:
-        return []
     leaders = {0}
     for src, tgt in edges.items():
         leaders.add(tgt)
@@ -432,10 +449,31 @@ def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
             out.append(block_of[e])
         return out
 
+    succs = [successors(bi) for bi in range(len(blocks))]
     preds: list[list[int]] = [[] for _ in blocks]
     for bi in range(len(blocks)):
-        for succ in successors(bi):
+        for succ in succs[bi]:
             preds[succ].append(bi)
+
+    reachable = {0} if blocks else set()
+    stack = [0] if blocks else []
+    while stack:
+        node = stack.pop()
+        for succ in succs[node]:
+            if succ not in reachable:
+                reachable.add(succ)
+                stack.append(succ)
+    return blocks, block_of, succs, preds, reachable
+
+
+def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
+                  entry_defined: frozenset) -> list[set[int]]:
+    """Must-defined анализ по базовым блокам: для каждой инструкции множество
+    регистров, определённых на ВСЕХ путях к ней. Вызовы сносят caller-saved."""
+    n = len(insns)
+    if n == 0:
+        return []
+    blocks, block_of, succs, preds, reachable = _cfg_blocks(insns, edges, call_like)
 
     all_regs = set(range(32))
     in_sets = [set(all_regs) for _ in blocks]
@@ -454,15 +492,6 @@ def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
             else:
                 defined |= defs
         return defined
-
-    reachable = {0}
-    stack = [0]
-    while stack:
-        node = stack.pop()
-        for succ in successors(node):
-            if succ not in reachable:
-                reachable.add(succ)
-                stack.append(succ)
 
     changed = True
     while changed:
@@ -524,11 +553,226 @@ def _return_width(insns: list, edges: dict[int, int], call_like: set[int]) -> in
     return 0
 
 
+@dataclass
+class _Renamer:
+    """SSA-подобное переименование регистров в именованные живые интервалы.
+
+    Версия регистра: ('in', reg) — ABI-вход (r18..r25, r1); ('def', idx, reg) —
+    определение инструкцией idx; ('join', block_start, reg) — join-переменная
+    блока, куда сходятся разные версии предшественников (копии ставятся на
+    концах предшественников). before[i][reg] — версия, действующая перед
+    инструкцией i; None — значение не определено (чтение будет TODO по
+    must-defined анализу и имя не используется)."""
+
+    before: list = field(default_factory=list)
+    names: dict = field(default_factory=dict)
+    taken_copies: dict = field(default_factory=dict)   # (src_idx, tgt_idx) -> [строки]
+    fall_copies: dict = field(default_factory=dict)    # src_idx -> [строки]
+    entry_copies: list = field(default_factory=list)
+
+    def name_of(self, vid: tuple, insns: list) -> str:
+        name = self.names.get(vid)
+        if name is None:
+            kind = vid[0]
+            if kind == "in":
+                name = f"in_r{vid[1]}"
+            elif kind == "def":
+                name = f"v_{_hex(insns[vid[1]][0])}_r{vid[2]}"
+            else:  # join
+                name = f"j_{_hex(insns[vid[1]][0])}_r{vid[2]}"
+            self.names[vid] = name
+        return name
+
+
+def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
+                   cfg: tuple, statuses: dict[int, str], widths: dict[int, int],
+                   resolve_target: Any, function_addrs: Any,
+                   own_width: int = 0) -> _Renamer:
+    """Живые интервалы по CFG: версии определений + join на стыках блоков.
+
+    Семантика def/use та же, что в must-defined: TODO-инструкции свои
+    определения не создают (убивают версию), вызовы сносят caller-saved,
+    захват результата (capture) пишет r24/r25/r22/r23 по ширине callee.
+    Switch-рёбра (ijmp/eijmp) в анализ не входят — как и в
+    must-defined: тела ветвей читают fallthrough-версии, диспетчер остаётся
+    TODO (см. docs/native_lifter.md)."""
+    blocks, block_of, succs, preds, reachable = cfg
+    renamer = _Renamer(before=[{r: None for r in range(32)} for _ in insns])
+    if not blocks:
+        return renamer
+    n = len(insns)
+
+    defs_at: list[set[int]] = []
+    kills_at: list[set[int]] = []
+    for _addr, mnemonic, ops in insns:
+        defs, _uses = _def_use(mnemonic, ops)
+        if mnemonic in _TODO_MNEMS:
+            defs_at.append(set())
+            kills_at.append(defs)
+        else:
+            defs_at.append(defs)
+            kills_at.append(set())
+
+    capture_at: list[set[int]] = [set() for _ in range(n)]
+    for i in call_like:
+        mnemonic = insns[i][1]
+        if mnemonic in ("jmp", "rjmp"):
+            continue
+        target = resolve_target(i)
+        if (target is None or target not in function_addrs
+                or statuses.get(target) == STATUS_FALLBACK):
+            continue
+        capture_at[i] = {1: {24}, 2: {24, 25}, 4: {22, 23, 24, 25}}.get(widths.get(target, 0), set())
+
+    def entry_vid(reg: int) -> Optional[tuple]:
+        return ("in", reg) if reg == 1 or 18 <= reg <= 25 else None
+
+    # Живость регистров (назад по CFG): join-переменная нужна только там,
+    # где регистр реально читается до перезаписи; иначе in-версия произвольна
+    # и копий/объявлений не рождается.
+    ret_uses = {0: set(), 1: {24}, 2: {24, 25}, 4: {22, 23, 24, 25}}[own_width]
+    uses_at: list[set[int]] = []
+    for _addr, mnemonic, ops in insns:
+        _defs, uses = _def_use(mnemonic, ops)
+        if mnemonic == "ret":
+            uses = uses | ret_uses
+        uses_at.append(uses)
+    up_use: list[set[int]] = []
+    block_defs: list[set[int]] = []
+    for s, e in blocks:
+        defined: set[int] = set()
+        up: set[int] = set()
+        for i in range(s, e):
+            for r in uses_at[i]:
+                if r not in defined:
+                    up.add(r)
+            if i in call_like:
+                defined |= capture_at[i] | _CALLER_SAVED_REGS
+            else:
+                defined |= defs_at[i] | kills_at[i]
+        up_use.append(up)
+        block_defs.append(defined)
+    live_in: list[set[int]] = [set() for _ in blocks]
+    changed_live = True
+    while changed_live:
+        changed_live = False
+        for bi in range(len(blocks) - 1, -1, -1):
+            live_out: set[int] = set()
+            for sb in succs[bi]:
+                live_out |= live_in[sb]
+            new_in = up_use[bi] | (live_out - block_defs[bi])
+            if new_in != live_in[bi]:
+                live_in[bi] = new_in
+                changed_live = True
+
+    def walk(bi: int, inv: dict, record: Optional[list] = None) -> dict:
+        cur = dict(inv)
+        s, e = blocks[bi]
+        for i in range(s, e):
+            if record is not None:
+                record[i] = dict(cur)
+            if i in call_like:
+                for r in _CALLER_SAVED_REGS:
+                    cur[r] = None
+                for r in capture_at[i]:
+                    cur[r] = ("def", i, r)
+            else:
+                for r in kills_at[i]:
+                    cur[r] = None
+                for r in defs_at[i]:
+                    cur[r] = ("def", i, r)
+        return cur
+
+    none_dict = {r: None for r in range(32)}
+    in_ver: list[dict] = []
+    for bi in range(len(blocks)):
+        if bi == 0:
+            in_ver.append({r: entry_vid(r) for r in range(32)})
+        else:
+            in_ver.append(dict(none_dict))
+    out_ver: list[Optional[dict]] = [None] * len(blocks)
+    sticky_joins: set[tuple[int, int]] = set()
+
+    def combine(bi: int) -> dict:
+        result = {}
+        for r in range(32):
+            cands: list[Optional[tuple]] = []
+            if bi == 0:
+                cands.append(entry_vid(r))
+            for p in preds[bi]:
+                if p in reachable:
+                    cands.append((out_ver[p] or none_dict)[r])
+            if r not in live_in[bi]:
+                result[r] = next((c for c in cands if c is not None), None)
+                continue
+            distinct = set(cands)
+            if (bi, r) in sticky_joins:
+                result[r] = ("join", blocks[bi][0], r)
+            elif len(distinct) == 1:
+                result[r] = cands[0] if cands else None
+            elif distinct == {None} or not cands:
+                result[r] = None
+            else:
+                sticky_joins.add((bi, r))
+                result[r] = ("join", blocks[bi][0], r)
+        return result
+
+    for _ in range(8 * len(blocks) + 16):
+        changed = False
+        for bi in sorted(reachable):
+            new_out = walk(bi, in_ver[bi])
+            if new_out != out_ver[bi]:
+                out_ver[bi] = new_out
+                changed = True
+        for bi in sorted(reachable):
+            new_in = combine(bi)
+            if new_in != in_ver[bi]:
+                in_ver[bi] = new_in
+                changed = True
+        if not changed:
+            break
+
+    for bi in sorted(reachable):
+        walk(bi, in_ver[bi], record=renamer.before)
+
+    for bi in range(len(blocks)):
+        _s, e = blocks[bi]
+        end = e - 1
+        for sb in succs[bi]:
+            lines: list[str] = []
+            if sb in reachable:
+                for r in range(32):
+                    iv = in_ver[sb][r]
+                    # Копия нужна только в join-переменную, принадлежащую sb
+                    # (чужая join-версия, протекая сквозь sb, копий не рождает).
+                    if iv != ("join", blocks[sb][0], r):
+                        continue
+                    pv = (out_ver[bi] or none_dict)[r] if bi in reachable else None
+                    if pv is not None and pv != iv:
+                        lines.append(f"{renamer.name_of(iv, insns)} = {renamer.name_of(pv, insns)};")
+            if not lines:
+                continue
+            if end in edges and block_of[edges[end]] == sb:
+                renamer.taken_copies[(end, edges[end])] = lines
+            else:
+                renamer.fall_copies[end] = lines
+
+    if 0 in reachable:
+        for r in range(32):
+            iv = in_ver[0][r]
+            ev = entry_vid(r)
+            if iv == ("join", blocks[0][0], r) and ev is not None:
+                renamer.entry_copies.append(
+                    f"{renamer.name_of(iv, insns)} = {renamer.name_of(ev, insns)};")
+    return renamer
+
+
 def _lift_function_body(program: Any, entry: int, insns: list,
                         statuses: dict[int, str], name_to_entry: dict[str, int],
                         data_map: dict[int, str], io_map: dict[int, str],
                         widths: dict[int, int],
-                        switch_cases: dict[int, list[int]]) -> tuple[_FnEmit, list[str]]:
+                        switch_cases: dict[int, list[int]],
+                        renamed: bool = False) -> tuple[_FnEmit, list[str]]:
     emit = _FnEmit()
     addr_to_idx = {addr: i for i, (addr, _m, _o) in enumerate(insns)}
 
@@ -593,6 +837,28 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 bad_reads.add(i)
     own_width = widths.get(entry, 0)
 
+    # Именованные живые интервалы (goto-режим): версии вместо rN; rn — имя
+    # версии, действующей перед инструкцией i, dn — создаваемой инструкцией i.
+    renamer: Optional[_Renamer] = None
+    if renamed and insns:
+        renamer = _build_renamer(
+            insns, edges, call_like, _cfg_blocks(insns, edges, call_like),
+            statuses, widths, resolved_target, set(program.functions), own_width)
+
+    def rn(i: int, reg: int) -> str:
+        if renamer is None:
+            return f"r{reg}"
+        vid = renamer.before[i].get(reg)
+        if vid is None:
+            emit.partial = True  # не должно случаться вне bad_reads — страхуемся
+            return "0x00"
+        return renamer.name_of(vid, insns)
+
+    def dn(i: int, reg: int) -> str:
+        if renamer is None:
+            return f"r{reg}"
+        return renamer.name_of(("def", i, reg), insns)
+
     def external_entries(lo: int, hi: int, allow_srcs: frozenset = frozenset()) -> bool:
         """Есть ли переходы снаружи [lo,hi) внутрь [lo,hi) (кроме разрешённых)."""
         for src, tgt in (*edges.items(), *extra_edges):
@@ -613,7 +879,10 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         return not external_entries(lo, hi, allow_srcs) and not external_exits(lo, hi)
 
     def cond_at(i: int) -> tuple[str, Optional[str]]:
-        return _branch_condition(insns[i][1], insns[i][2], pattern_at[i][0])
+        # Образец не пересекает перезапись операндов и метки входа, поэтому
+        # версия операндов образца перед ветвлением i равна версии у setter'а.
+        return _branch_condition(insns[i][1], insns[i][2], pattern_at[i][0],
+                                 lambda r: rn(i, r))
 
     # --- одиночная инструкция: сырые строки без отступа ---
     def emit_one(i: int) -> list[str]:
@@ -632,27 +901,27 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         if mnemonic == "ldi" and len(ops) == 2:
             reg, imm = _reg(ops[0]), _num(ops[1])
             if reg is not None and imm is not None:
-                out.append(f"r{reg} = {_imm8(imm)};")
+                out.append(f"{dn(i, reg)} = {_imm8(imm)};")
             else:
                 todo()
         elif mnemonic == "mov" and len(ops) == 2:
             dst, src = _reg(ops[0]), _reg(ops[1])
             if dst is not None and src is not None:
-                out.append(f"r{dst} = r{src};")
+                out.append(f"{dn(i, dst)} = {rn(i, src)};")
             else:
                 todo()
         elif mnemonic == "movw" and len(ops) == 2:
             dst, src = _reg(ops[0]), _reg(ops[1])
             if dst is not None and src is not None:
                 out.append(
-                    f"{{ uint16_t _w = (uint16_t)((r{src + 1} << 8) | r{src});"
-                    f" r{dst + 1} = (uint8_t)(_w >> 8); r{dst} = (uint8_t)_w; }}")
+                    f"{{ uint16_t _w = (uint16_t)(({rn(i, src + 1)} << 8) | {rn(i, src)});"
+                    f" {dn(i, dst + 1)} = (uint8_t)(_w >> 8); {dn(i, dst)} = (uint8_t)_w; }}")
             else:
                 todo()
         elif mnemonic in ("clr", "ser") and ops:
             reg = _reg(ops[0])
             if reg is not None:
-                out.append(f"r{reg} = {_imm8(0xFF if mnemonic == 'ser' else 0)};")
+                out.append(f"{dn(i, reg)} = {_imm8(0xFF if mnemonic == 'ser' else 0)};")
             else:
                 todo()
         elif mnemonic == "nop":
@@ -664,20 +933,31 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         elif mnemonic in _BRANCH_MNEMS:
             mode, expr = cond_at(i)
             target = resolved_target(i)
-            if target is None or target in program.functions:
+            taken = (renamer.taken_copies.get((i, target_idx(i)))
+                     if renamer is not None and mode in ("always", "goto") else None)
+            if target is None or (target in program.functions and target != entry):
                 todo("цель вне функции")
             elif mode == "always":
+                if taken:
+                    out += taken
                 out.append(f"goto L_{_hex(target)};  /* {mnemonic} — всегда (tst) */")
             elif mode == "never":
                 out.append(f"/* {mnemonic} не берётся после tst @ {site} */")
             elif mode == "goto":
-                out.append(f"if ({expr}) goto L_{_hex(target)};")
+                if taken:
+                    out.append(f"if ({expr}) {{")
+                    out += taken
+                    out.append(f"goto L_{_hex(target)};")
+                    out.append("}")
+                else:
+                    out.append(f"if ({expr}) goto L_{_hex(target)};")
             else:
                 todo("условие не доказано образцом cp/cpi/tst")
         elif mnemonic in ("call", "rcall", "jmp", "rjmp"):
             target = resolved_target(i)
             tail = mnemonic in ("jmp", "rjmp")
-            if target is not None and target in program.functions:
+            if target is not None and target in program.functions and not (
+                    tail and target == entry and target_idx(i) is not None):
                 callee_width = widths.get(target, 0)
                 if statuses.get(target) == STATUS_FALLBACK:
                     todo(f"callee {_fn_name(target)} в fallback_ir (IR-скелет)")
@@ -701,71 +981,74 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 elif callee_width == 0:
                     out.append(f"{_fn_name(target)}();")
                 elif callee_width == 1:
-                    out.append(f"r24 = {_fn_name(target)}();")
+                    out.append(f"{dn(i, 24)} = {_fn_name(target)}();")
                 elif callee_width == 2:
                     out.append(
                         f"{{ uint16_t _t = {_fn_name(target)}();"
-                        f" r25 = (uint8_t)(_t >> 8); r24 = (uint8_t)_t; }}")
+                        f" {dn(i, 25)} = (uint8_t)(_t >> 8); {dn(i, 24)} = (uint8_t)_t; }}")
                 else:
                     out.append(
-                        f"{{ uint32_t _t = {_fn_name(target)}(); r24 = (uint8_t)_t;"
-                        f" r25 = (uint8_t)(_t >> 8); r22 = (uint8_t)(_t >> 16);"
-                        f" r23 = (uint8_t)(_t >> 24); }}")
+                        f"{{ uint32_t _t = {_fn_name(target)}(); {dn(i, 24)} = (uint8_t)_t;"
+                        f" {dn(i, 25)} = (uint8_t)(_t >> 8); {dn(i, 22)} = (uint8_t)(_t >> 16);"
+                        f" {dn(i, 23)} = (uint8_t)(_t >> 24); }}")
             elif target is not None and tail:
+                if renamer is not None:
+                    out += renamer.taken_copies.get((i, target_idx(i)), [])
                 out.append(f"goto L_{_hex(target)};")
             else:
                 todo("цель вызова не разрешена")
         elif mnemonic == "ret":
             if own_width == 1:
-                out.append("return r24;")
+                out.append(f"return {rn(i, 24)};")
             elif own_width == 2:
-                out.append("return (uint16_t)((r25 << 8) | r24);")
+                out.append(f"return (uint16_t)(({rn(i, 25)} << 8) | {rn(i, 24)});")
             elif own_width == 4:
                 out.append(
-                    "return (uint32_t)r24 | ((uint32_t)r25 << 8)"
-                    " | ((uint32_t)r22 << 16) | ((uint32_t)r23 << 24);")
+                    f"return (uint32_t){rn(i, 24)} | ((uint32_t){rn(i, 25)} << 8)"
+                    f" | ((uint32_t){rn(i, 22)} << 16) | ((uint32_t){rn(i, 23)} << 24);")
             else:
                 out.append("return;")
         elif mnemonic == "push" and ops:
             reg = _reg(ops[0])
             if reg is not None:
                 emit.uses_stack = True
-                out.append(f"__native_push(r{reg});")
+                out.append(f"__native_push({rn(i, reg)});")
             else:
                 todo()
         elif mnemonic == "pop" and ops:
             reg = _reg(ops[0])
             if reg is not None:
                 emit.uses_stack = True
-                out.append(f"r{reg} = __native_pop();")
+                out.append(f"{dn(i, reg)} = __native_pop();")
             else:
                 todo()
         elif mnemonic in ("in", "out", "lds", "sts", "sbi", "cbi"):
-            _lift_memory_op(emit, site, mnemonic, ops, data_map, io_map, out, todo)
+            _lift_memory_op(emit, site, mnemonic, ops, data_map, io_map, out, todo,
+                            lambda r: rn(i, r), lambda r: dn(i, r))
         elif mnemonic in ("add", "sub", "and", "or", "eor") and len(ops) == 2:
             dst, src = _reg(ops[0]), _reg(ops[1])
             if dst is not None and src is not None:
                 op = {"add": "+", "sub": "-", "and": "&", "or": "|", "eor": "^"}[mnemonic]
-                out.append(f"r{dst} = (uint8_t)(r{dst} {op} r{src});")
+                out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} {op} {rn(i, src)});")
             else:
                 todo()
         elif mnemonic in ("subi", "andi", "ori", "eori") and len(ops) == 2:
             dst, imm = _reg(ops[0]), _num(ops[1])
             if dst is not None and imm is not None:
                 op = {"subi": "-", "andi": "&", "ori": "|", "eori": "^"}[mnemonic]
-                out.append(f"r{dst} = (uint8_t)(r{dst} {op} {_imm8(imm)});")
+                out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} {op} {_imm8(imm)});")
             else:
                 todo()
         elif mnemonic == "sbr" and len(ops) == 2:
             dst, imm = _reg(ops[0]), _num(ops[1])
             if dst is not None and imm is not None:
-                out.append(f"r{dst} = (uint8_t)(r{dst} | {_imm8(imm)});")
+                out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} | {_imm8(imm)});")
             else:
                 todo()
         elif mnemonic == "cbr" and len(ops) == 2:
             dst, imm = _reg(ops[0]), _num(ops[1])
             if dst is not None and imm is not None:
-                out.append(f"r{dst} = (uint8_t)(r{dst} & ~{_imm8(imm)});")
+                out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} & ~{_imm8(imm)});")
             else:
                 todo()
         elif mnemonic in ("inc", "dec", "neg", "com", "swap") and ops:
@@ -773,47 +1056,49 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             if reg is None:
                 todo()
             elif mnemonic == "inc":
-                out.append(f"r{reg} = (uint8_t)(r{reg} + 1);")
+                out.append(f"{dn(i, reg)} = (uint8_t)({rn(i, reg)} + 1);")
             elif mnemonic == "dec":
-                out.append(f"r{reg} = (uint8_t)(r{reg} - 1);")
+                out.append(f"{dn(i, reg)} = (uint8_t)({rn(i, reg)} - 1);")
             elif mnemonic == "neg":
-                out.append(f"r{reg} = (uint8_t)(0 - r{reg});")
+                out.append(f"{dn(i, reg)} = (uint8_t)(0 - {rn(i, reg)});")
             elif mnemonic == "com":
-                out.append(f"r{reg} = (uint8_t)~r{reg};")
+                out.append(f"{dn(i, reg)} = (uint8_t)~{rn(i, reg)};")
             else:
                 out.append(
-                    f"r{reg} = (uint8_t)(((r{reg} & 0x0F) << 4) | ((r{reg} & 0xF0) >> 4));")
+                    f"{dn(i, reg)} = (uint8_t)((({rn(i, reg)} & 0x0F) << 4)"
+                    f" | (({rn(i, reg)} & 0xF0) >> 4));")
         elif mnemonic in ("lsl", "lsr", "asr") and ops:
             reg = _reg(ops[0])
             if reg is None:
                 todo()
             elif mnemonic == "lsl":
-                out.append(f"r{reg} = (uint8_t)(r{reg} << 1);")
+                out.append(f"{dn(i, reg)} = (uint8_t)({rn(i, reg)} << 1);")
             elif mnemonic == "lsr":
-                out.append(f"r{reg} = (uint8_t)(r{reg} >> 1);")
+                out.append(f"{dn(i, reg)} = (uint8_t)({rn(i, reg)} >> 1);")
             else:
-                out.append(f"r{reg} = (uint8_t)((int8_t)r{reg} >> 1);")
+                out.append(f"{dn(i, reg)} = (uint8_t)((int8_t){rn(i, reg)} >> 1);")
         elif mnemonic in ("adiw", "sbiw") and len(ops) == 2:
             reg, imm = _reg(ops[0]), _num(ops[1])
             if reg is not None and imm is not None and reg in (24, 26, 28, 30):
                 op = "+" if mnemonic == "adiw" else "-"
                 out.append(
-                    f"{{ uint16_t _w = (uint16_t)((r{reg + 1} << 8) | r{reg});"
+                    f"{{ uint16_t _w = (uint16_t)(({rn(i, reg + 1)} << 8) | {rn(i, reg)});"
                     f" _w = (uint16_t)(_w {op} {imm});"
-                    f" r{reg + 1} = (uint8_t)(_w >> 8); r{reg} = (uint8_t)_w; }}")
+                    f" {dn(i, reg + 1)} = (uint8_t)(_w >> 8); {dn(i, reg)} = (uint8_t)_w; }}")
             else:
                 todo()
         elif mnemonic in ("mul", "muls", "mulsu") and len(ops) == 2:
             dst, src = _reg(ops[0]), _reg(ops[1])
             if dst is not None and src is not None:
                 if mnemonic == "mul":
-                    expr = f"(uint16_t)r{dst} * (uint16_t)r{src}"
+                    expr = f"(uint16_t){rn(i, dst)} * (uint16_t){rn(i, src)}"
                 elif mnemonic == "muls":
-                    expr = f"(uint16_t)(int16_t)((int8_t)r{dst} * (int8_t)r{src})"
+                    expr = f"(uint16_t)(int16_t)((int8_t){rn(i, dst)} * (int8_t){rn(i, src)})"
                 else:
-                    expr = f"(uint16_t)(int16_t)((int8_t)r{dst} * (int16_t)r{src})"
+                    expr = f"(uint16_t)(int16_t)((int8_t){rn(i, dst)} * (int16_t){rn(i, src)})"
                 out.append(
-                    f"{{ uint16_t _p = {expr}; r1 = (uint8_t)(_p >> 8); r0 = (uint8_t)_p; }}")
+                    f"{{ uint16_t _p = {expr}; {dn(i, 1)} = (uint8_t)(_p >> 8);"
+                    f" {dn(i, 0)} = (uint8_t)_p; }}")
             else:
                 todo()
         elif mnemonic == "sei":
@@ -921,8 +1206,10 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         i = lo
         while i < hi:
             labeled = lo_labeled and i == lo
-            matched = match_loop(i, hi, indent)
-            if matched is None:
+            # Именованные интервалы — только goto-режим: структурирование там
+            # не пытаемся (копии join-переменных требуют линейной эмиссии).
+            matched = None if renamer is not None else match_loop(i, hi, indent)
+            if matched is None and renamer is None:
                 matched = match_if(i, hi, indent)
             if matched is not None:
                 lines, nxt = matched
@@ -934,26 +1221,53 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             if not labeled:
                 out += label_line(i, indent)
             out += [pad(indent) + stmt for stmt in emit_one(i)]
+            if renamer is not None:
+                # Копии на fallthrough-ребре в join-блок: выполняются только
+                # когда поток действительно проваливается сюда.
+                out += [pad(indent) + stmt
+                        for stmt in renamer.fall_copies.get(i, [])]
             i += 1
         return out
 
     lines = emit_range(0, len(insns), 4)
+    if renamer is not None:
+        if renamer.entry_copies:
+            lines = [pad(4) + stmt for stmt in renamer.entry_copies] + lines
+        # Объявляются только те версии, что реально встретились в теле
+        # (детерминированно: входные, затем по адресу определения, затем join).
+        body_text = "\n".join(lines)
+        rank = {"in": 0, "def": 1, "join": 2}
+        decls = []
+        for vid in sorted(renamer.names,
+                          key=lambda v: (rank[v[0]], v[1] if v[0] != "in" else 0,
+                                         v[1] if v[0] == "in" else v[2])):
+            name = renamer.names[vid]
+            if re.search(rf"\b{re.escape(name)}\b", body_text):
+                decls.append(f"  uint8_t {name} = 0;")
+        emit.decls = decls
+    else:
+        emit.decls = [f"  uint8_t r{reg} = 0;" for reg in range(32)]
     return emit, lines
 
 
 def _lift_memory_op(emit: _FnEmit, site: str, mnemonic: str, ops: list[str],
                     data_map: dict[int, str], io_map: dict[int, str],
-                    out: list[str], todo: Any) -> None:
+                    out: list[str], todo: Any,
+                    before_name: Any = None, def_name: Any = None) -> None:
+    if before_name is None:
+        before_name = lambda r: f"r{r}"  # noqa: E731
+    if def_name is None:
+        def_name = lambda r: f"r{r}"  # noqa: E731
     name = _sfr_name(mnemonic, ops, data_map, io_map)
     if mnemonic == "in" and len(ops) == 2 and _reg(ops[0]) is not None:
         if name:
-            out.append(f"r{_reg(ops[0])} = {name};")
+            out.append(f"{def_name(_reg(ops[0]))} = {name};")
         else:
             todo("безымянный адрес ввода")
         return
     if mnemonic == "out" and len(ops) == 2 and _reg(ops[1]) is not None:
         if name:
-            out.append(f"{name} = r{_reg(ops[1])};")
+            out.append(f"{name} = {before_name(_reg(ops[1]))};")
         else:
             todo("безымянный адрес вывода")
         return
@@ -969,23 +1283,23 @@ def _lift_memory_op(emit: _FnEmit, site: str, mnemonic: str, ops: list[str],
         return
     if mnemonic == "lds" and len(ops) == 2 and _reg(ops[0]) is not None:
         if name:
-            out.append(f"r{_reg(ops[0])} = {name};")
+            out.append(f"{def_name(_reg(ops[0]))} = {name};")
             return
         addr = _num(ops[1])
         if addr is not None:
             emit.sram_addrs.add(addr)
-            out.append(f"r{_reg(ops[0])} = __sram_{_hex(addr)};")
+            out.append(f"{def_name(_reg(ops[0]))} = __sram_{_hex(addr)};")
             return
         todo("адрес не число")
         return
     if mnemonic == "sts" and len(ops) == 2 and _reg(ops[1]) is not None:
         if name:
-            out.append(f"{name} = r{_reg(ops[1])};")
+            out.append(f"{name} = {before_name(_reg(ops[1]))};")
             return
         addr = _num(ops[0])
         if addr is not None:
             emit.sram_addrs.add(addr)
-            out.append(f"__sram_{_hex(addr)} = r{_reg(ops[1])};")
+            out.append(f"__sram_{_hex(addr)} = {before_name(_reg(ops[1]))};")
             return
         todo("адрес не число")
         return
@@ -1050,6 +1364,12 @@ def lift_program(program: Any) -> NativeLiftResult:
         fn_emit, fn_lines = _lift_function_body(
             program, entry, insns, statuses_by_entry, name_to_entry, data_map, io_map,
             widths, switch_cases)
+        if any("goto L_0x" in line for line in fn_lines):
+            # Структурирование не покрыло функцию без goto: переэмиссия в
+            # goto-режиме с именованными живыми интервалами (SSA-версии).
+            fn_emit, fn_lines = _lift_function_body(
+                program, entry, insns, statuses_by_entry, name_to_entry, data_map,
+                io_map, widths, switch_cases, renamed=True)
         emitted[entry] = (fn_emit, fn_lines)
         statuses_by_entry[entry] = STATUS_PARTIAL if fn_emit.partial else STATUS_OK
         sram_addrs |= fn_emit.sram_addrs
@@ -1097,8 +1417,7 @@ def lift_program(program: Any) -> NativeLiftResult:
         lines.append(f"// {_fn_name(entry)} ({original}) @ {_hex(entry)} — {status}")
         lines.append(f"static {_TYPE_BY_WIDTH[widths[entry]]} {_fn_name(entry)}(void)")
         lines.append("{")
-        for reg in range(32):
-            lines.append(f"  uint8_t r{reg} = 0;")
+        lines += emitted[entry][0].decls
         lines += emitted[entry][1]
         lines.append("}")
     code = "\n".join(lines) + "\n"
