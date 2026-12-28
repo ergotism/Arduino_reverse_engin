@@ -60,11 +60,14 @@ original.hex ─► firmware.asm ─► IR ─► evidence.json ─┬─► ske
 | R4 | Последовательный конвейер реконструкции: ASM round-trip → статика → пины → evidence → генерация → сборка → отчёт; headless CLI `tools/reconstruct.py` и кнопка в GUI; реестр артефактов проекта | ✅ код+тесты |
 | R5 | Отладчик и системный монитор: ядро `core/debugger.py` (breakpoints, step/step-over/step-out, call stack, watch, coverage ветвей) поверх `avr_executor`; `core/system_monitor.py` (снапшоты регистров/флагов/SP/PC/памяти, история, diff); док «Отладка и монитор» в GUI | ✅ ядро+GUI-оболочка |
 | R6 | Графы как виды одного графа: `core/analysis/flow_graphs.py` — граф вызовов с корнями прерываний, граф прерываний (вектор→обработчик→вызовы), блок-схема функции (базовые блоки CFG); переключение режимов в существующем `GraphWidget` | ✅ код+тесты |
-| R7 | SimulIDE-мастер для скетча: сценарий из evidence (каналы/входы/UART только из конкретной схемы пользователя), same-HEX контроль, отчёт в реестр артефактов. Расширение каталога API (волна 2–3: `pulseIn/shiftOut/tone`, `Wire/SPI/EEPROM/Servo`) пробами | ✅ код+тесты (мастер; волны API — дальше) |
+| R7 | SimulIDE-мастер для скетча: сценарий из evidence (каналы/входы/UART только из конкретной схемы пользователя), same-HEX контроль, отчёт в реестр артефактов. Расширение каталога API (волна 2–3: `pulseIn/shiftOut/tone`, `Wire/SPI/EEPROM/Servo`) пробами | ✅ код+тесты |
+| R8 | Волны API 2–3 по регистрам (PR-6): `SPI.begin/transfer`, `Wire.begin/setClock`, `EEPROM.read/write` — pattern-детекторы с генерацией при доказанных аргументах; `tone` (hint), `Servo`/`attachInterrupt` (fingerprint) — без генерации вызовов. `pulseIn/shiftOut/shiftIn/SoftwareSerial` — отложены до компиляторных проб на двух FQBN (см. docs/new_api_waves_2_3.md) | ✅ код+тесты |
 
 Native C++ lifter (читаемый C++ без виртуальной AVR для доказанных функций,
-`ir_native_cpp.py` по плану §8) — часть R3/R7: сначала классификация функций
-и честный fallback в IR/exact, затем структурирование по фикстурам.
+`ir_native_cpp.py` по плану §8) — следующий шаг: сначала классификация
+функций и честный fallback в IR/exact, затем структурирование по фикстурам.
+Там же — компиляторные пробы pulseIn/shiftOut/shiftIn на двух FQBN, когда
+будет доступен arduino-cli с ядром (в песочнице его нет).
 Никакого «универсального декомпилятора» не обещается.
 
 ## 4. Маршрут пользователя (целевая простота)

@@ -133,6 +133,18 @@ def emit_sketch(
                 setup_lines.append(f"  Serial.begin({int(baud)});  // UBRR-доказательство "
                                    f"{' '.join(call.get('sites', [])[:1])}".rstrip())
                 used_api.append("Serial.begin")
+        elif api == "Wire.begin":
+            setup_lines.append("  Wire.begin();  // TWCR TWEN-доказательство "
+                               f"{' '.join(call.get('sites', [])[:1])}".rstrip())
+            used_api.append("Wire.begin")
+        elif api == "Wire.setClock" and call.get("hz"):
+            setup_lines.append(f"  Wire.setClock({int(call['hz'])});  // SCL по TWBR/TWSR "
+                               f"{' '.join(call.get('sites', [])[:1])}".rstrip())
+            used_api.append("Wire.setClock")
+        elif api == "SPI.begin":
+            setup_lines.append("  SPI.begin();  // SPCR SPE|MSTR-доказательство "
+                               f"{' '.join(call.get('sites', [])[:1])}".rstrip())
+            used_api.append("SPI.begin")
 
     # --- ISR-заглушки: тело не выдумываем --------------------------------------
     isr_lines: list[str] = []
@@ -147,11 +159,37 @@ def emit_sketch(
                             "why": f"обработчик {vector.get('handler')} не перенесён генератором",
                             "sites": [vector.get("handler")]})
 
+    # --- Доказанные вызовы волн 2–3 в loop(): только с доказанными аргументами -------
+    proven_loop_lines: list[str] = []
+    for call in generating:
+        api = call.get("api")
+        site = " ".join(call.get("sites", [])[:1])
+        if api == "EEPROM.write" and isinstance(call.get("address"), int) \
+                and isinstance(call.get("value"), int):
+            proven_loop_lines.append(
+                f"  EEPROM.write({call['address']}, {call['value']});  // {call.get('pattern_id', '')} {site}".rstrip())
+            used_api.append("EEPROM.write")
+        elif api == "EEPROM.read" and isinstance(call.get("address"), int):
+            proven_loop_lines.append(
+                f"  EEPROM.read({call['address']});  // {call.get('pattern_id', '')} {site}".rstrip())
+            used_api.append("EEPROM.read")
+        elif api == "SPI.transfer" and isinstance(call.get("value"), int):
+            proven_loop_lines.append(
+                f"  SPI.transfer(0x{call['value']:02X});  // {call.get('pattern_id', '')} {site}".rstrip())
+            used_api.append("SPI.transfer")
+
     user_funcs = [f for f in bundle.user_functions if f.get("cluster") == "user"]
     loop_todo = [
         "// TODO: тело loop() не восстановлено генератором автоматически.",
         "// Логика прошивки — в IR-скелете и native.cpp по адресам функций:",
     ]
+    # Недоказанное волн 2–3 называем явно, но вызовы из него не генерируем.
+    wave_todo = [
+        f"// TODO ({item.get('wave')}): {item.get('what')} — {str(item.get('why') or '')[:150]}"
+        for item in unsupported if item.get("wave")
+    ]
+    if wave_todo:
+        loop_todo = wave_todo + loop_todo
     for func in user_funcs[:20]:
         loop_todo.append(f"//   {func.get('address')} {func.get('name')}")
     if len(user_funcs) > 20:
@@ -163,10 +201,18 @@ def emit_sketch(
         marker = SKETCH_PARTIAL_MARKER if status == "PARTIAL" else SKETCH_CANDIDATE_MARKER
         lines: list[str] = []
         lines += header(marker, f"Скетч «{project_name}» (кандидат, проверьте в SimulIDE перед прошивкой)")
-        lines += ["", "#include <Arduino.h>", ""]
+        lines += ["", "#include <Arduino.h>"]
+        for lib in bundle.libraries:
+            if lib.get("certainty") in GENERATING_CERTAINTIES \
+                    and lib.get("name") in ("Wire", "SPI", "EEPROM", "Servo", "SoftwareSerial"):
+                include_line = f"#include <{lib['name']}.h>"
+                if include_line not in lines:
+                    lines.append(include_line)
+        lines += [""]
         lines += ["void setup() {"]
         lines += setup_lines or ["  // TODO: ни один pinMode/Serial.begin не доказан — см. evidence.json"]
         lines += ["}", "", "void loop() {"]
+        lines += proven_loop_lines
         lines += [f"  {line}" if not line.startswith("//") else line for line in loop_todo]
         lines += ["}"]
         if isr_lines:
