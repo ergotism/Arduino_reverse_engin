@@ -1,0 +1,385 @@
+#!/usr/bin/env python3
+"""Каталог отпечатков Arduino Core API по компиляторным пробам (план §7.1, PR-6).
+
+Зачем: детекторы pulseIn/shiftOut/shiftIn/SoftwareSerial нельзя выдумывать
+эвристиками — план требует отпечатков, снятых с настоящего скомпилированного
+ядра, и проверки устойчивости на двух платах (uno/mega2560).
+
+Инструмент (dev-only, в офлайн-продукт не ходит):
+1. Для каждого API компилирует минимальный probe-скетч заданным arduino-cli
+   с ядром arduino:avr@1.8.8 для каждого FQBN из списка (по умолчанию
+   uno + mega:cpu=atmega2560).
+2. Из ELF берёт символы (avr-nm -S: адрес+размер, методология
+   tools/avr_library_fingerprints.py) и дизассемблер (avr-objdump).
+3. Строит позиционно-независимые отпечатки функций существующим механизмом
+   core/analysis/firmware_diff.fingerprint_asm_functions.
+4. Пишет каталог JSON: {api, fqbn, board, symbol, fingerprint, insn_count,
+   size_bytes, tokens}. Токены хранятся, чтобы рантайм-детектор мог делать
+   и точное совпадение (fingerprint), и частичное (Jaccard биграмм — hint).
+
+Запуск: локально с установленным arduino-cli + ядром arduino:avr, либо в CI
+(.github/workflows/arduino-api-catalog.yml — закреплённые версии как в
+convey15-build.yml). Без тулчейна — честный exit 2 с подсказкой, а не пустой
+каталог.
+
+Коды выхода: 0 — каталог собран (в --check: всё устойчиво);
+1 — --check нашёл нестабильные отпечатки между платами;
+2 — нет тулчейна/ошибка сборки пробы.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.analysis.avr_hardware_defs import AVR_SRAM_BOUNDS  # noqa: E402
+from core.analysis.firmware_diff import fingerprint_asm_functions  # noqa: E402
+
+CATALOG_GENERATOR = "build_arduino_api_catalog"
+CATALOG_SCHEMA = 1
+CORE_VERSION = "1.8.8"
+
+# Минимальные probe-скетчи: один API — один скетч (план §7.1 п.1).
+PROBE_SKETCHES: dict[str, dict] = {
+    "pulseIn": {
+        "source": (
+            "void setup() { pinMode(7, INPUT); }\n"
+            "void loop() { unsigned long w = pulseIn(7, HIGH); (void)w; }\n"
+        ),
+        "symbols": ["pulseIn", "countPulseASM"],
+    },
+    "pulseInLong": {
+        "source": (
+            "void setup() { pinMode(7, INPUT); }\n"
+            "void loop() { unsigned long w = pulseInLong(7, HIGH, 100000UL); (void)w; }\n"
+        ),
+        "symbols": ["pulseInLong"],
+    },
+    "shiftOut": {
+        "source": (
+            "void setup() { pinMode(8, OUTPUT); pinMode(9, OUTPUT); }\n"
+            "void loop() { shiftOut(8, 9, MSBFIRST, 0xA5); }\n"
+        ),
+        "symbols": ["shiftOut"],
+    },
+    "shiftIn": {
+        "source": (
+            "void setup() { pinMode(10, INPUT); pinMode(9, OUTPUT); }\n"
+            "void loop() { uint8_t v = shiftIn(10, 9, LSBFIRST); (void)v; }\n"
+        ),
+        "symbols": ["shiftIn"],
+    },
+    "SoftwareSerial": {
+        "source": (
+            "#include <SoftwareSerial.h>\n"
+            "SoftwareSerial ss(10, 11);\n"
+            "void setup() { ss.begin(9600); }\n"
+            "void loop() { if (ss.available()) { int c = ss.read(); ss.write(c); } }\n"
+        ),
+        # C++-методы: символы мангленные, отбираем все с подстрокой класса.
+        "symbols": [],
+        "symbol_substring": "SoftwareSerial",
+    },
+    "__empty__": {
+        "source": "void setup() {}\nvoid loop() {}\n",
+        "symbols": ["setup", "loop"],
+    },
+}
+
+DEFAULT_FQBN_BOARDS = {
+    "arduino:avr:uno": "atmega328p",
+    "arduino:avr:mega:cpu=atmega2560": "atmega2560",
+}
+
+_NM_RE = re.compile(r"^([0-9a-fA-F]+)\s+([0-9a-fA-F]+)\s+([tTwW])\s+(\S+)$")
+_OBJDUMP_RE = re.compile(r"^\s*([0-9a-fA-F]+):\s+(.*)$")
+_BYTE_TOKEN_RE = re.compile(r"^[0-9a-fA-F]{2}(?:\s+|$)")
+
+
+def parse_nm_symbols(output: str, *, min_size: int = 16) -> dict[str, tuple[int, int]]:
+    """avr-nm -S: явные адрес+размер; дублирующиеся имена выбрасываются (неоднозначны)."""
+    symbols: dict[str, tuple[int, int]] = {}
+    duplicates: set[str] = set()
+    for line in (output or "").splitlines():
+        match = _NM_RE.match(line.strip())
+        if not match:
+            continue
+        start, size = int(match.group(1), 16), int(match.group(2), 16)
+        name = match.group(4)
+        if start % 2 or size < min_size:
+            continue
+        if name in symbols:
+            duplicates.add(name)
+        else:
+            symbols[name] = (start, size)
+    for name in duplicates:
+        symbols.pop(name, None)
+    return symbols
+
+
+def parse_objdump_insns(output: str) -> list[tuple[int, str, str]]:
+    """avr-objdump -d (--no-show-raw-insn или с байтами): [(addr, mnemonic, operands)]."""
+    insns: list[tuple[int, str, str]] = []
+    for line in (output or "").splitlines():
+        match = _OBJDUMP_RE.match(line)
+        if not match:
+            continue
+        rest = match.group(2).strip()
+        # Срезать сырые байты инструкции («cf ef» в начале), если вывод с ними.
+        while True:
+            byte_match = _BYTE_TOKEN_RE.match(rest)
+            if not byte_match:
+                break
+            rest = rest[byte_match.end():].strip()
+        if not rest or rest.startswith("<"):
+            continue
+        parts = rest.split(None, 1)
+        mnemonic = parts[0].lower()
+        operands = parts[1] if len(parts) > 1 else ""
+        # Аннотации вида «<symbol>» и комментарии objdump не часть операндов.
+        operands = re.sub(r"\s*<[^>]*>\s*$", "", operands)
+        operands = operands.split(";")[0].strip()
+        insns.append((int(match.group(1), 16), mnemonic, operands))
+    return insns
+
+
+def to_pseudo_dump(symbol: str, insns: list[tuple[int, str, str]]) -> str:
+    """Переупаковка в формат проекта (метка + «insn ; 0xADDR») для fingerprint_asm_functions."""
+    lines = [f"{symbol}:"]
+    for addr, mnemonic, operands in insns:
+        lines.append(f"    {mnemonic} {operands} ; 0x{addr:X}".rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def fingerprint_symbol(symbol: str, insns: list[tuple[int, str, str]], *,
+                       sram_start: int = 0x0100) -> dict | None:
+    """Отпечаток одной функции по её инструкциям; None, если функция пуста."""
+    if not insns:
+        return None
+    pseudo = to_pseudo_dump(symbol, insns)
+    fps = fingerprint_asm_functions(pseudo, known_names={symbol: symbol},
+                                    sram_start=sram_start)
+    for fp in fps:
+        if fp.name == symbol:
+            return {"fingerprint": fp.digest, "insn_count": fp.insn_count,
+                    "tokens": list(fp.tokens)}
+    return None
+
+
+def _bigrams(tokens: list[str]) -> Counter:
+    if not tokens:
+        return Counter()
+    if len(tokens) == 1:
+        return Counter({(tokens[0], ""): 1})
+    return Counter(zip(tokens, tokens[1:]))
+
+
+def _jaccard(a: Counter, b: Counter) -> float:
+    if not a and not b:
+        return 1.0
+    if not a or not b:
+        return 0.0
+    inter = sum((a & b).values())
+    union = sum((a | b).values())
+    return inter / union if union else 0.0
+
+
+def check_catalog_stability(entries: list[dict]) -> dict:
+    """Группирует по (api, symbol): устойчив, если отпечаток одинаков на всех платах."""
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for entry in entries:
+        groups.setdefault((entry["api"], entry["symbol"]), []).append(entry)
+    report: dict = {"groups": {}, "stable": True}
+    for (api, symbol), items in sorted(groups.items()):
+        digests = sorted({item["fingerprint"] for item in items})
+        boards = sorted(item["fqbn"] for item in items)
+        stable = len(digests) == 1 and len(boards) >= 2
+        similarities: dict[str, float] = {}
+        if len(items) >= 2:
+            base = _bigrams(items[0].get("tokens") or [])
+            for other in items[1:]:
+                similarities[other["fqbn"]] = round(
+                    _jaccard(base, _bigrams(other.get("tokens") or [])), 4)
+        report["groups"][f"{api}:{symbol}"] = {
+            "boards": boards, "digests": digests, "stable": stable,
+            "jaccard_vs_first": similarities,
+        }
+        if len(boards) >= 2 and not stable:
+            report["stable"] = False
+    return report
+
+
+def find_avr_bin_dir(arduino_data: Path | None = None) -> Path | None:
+    """Каталог bin установленного avr-gcc (новый по версии каталога), или None."""
+    roots = []
+    env_data = os.environ.get("ARDUINO_DIRECTORIES_DATA")
+    if env_data:
+        roots.append(Path(env_data))
+    if arduino_data is not None:
+        roots.append(arduino_data)
+    roots.append(Path.home() / ".arduino15")
+    candidates: list[Path] = []
+    for root in roots:
+        tools_dir = root / "packages" / "arduino" / "tools" / "avr-gcc"
+        if tools_dir.is_dir():
+            for version_dir in sorted(p for p in tools_dir.iterdir() if p.is_dir()):
+                bin_dir = version_dir / "bin"
+                if (bin_dir / "avr-objdump").is_file() and (bin_dir / "avr-nm").is_file():
+                    candidates.append(bin_dir)
+    return candidates[-1] if candidates else None
+
+
+def _run(cmd: list[str], timeout: int = 360) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+
+
+def build_catalog(*, arduino_cli: str, arduino_data: Path | None,
+                  fqbns: dict[str, str], apis: list[str] | None,
+                  work_dir: Path) -> list[dict]:
+    """Компилирует пробы и собирает записи каталога. Бросает RuntimeError с причиной."""
+    bin_dir = find_avr_bin_dir(arduino_data)
+    if bin_dir is None:
+        raise RuntimeError(
+            "не найден avr-gcc (avr-objdump/avr-nm) под packages/arduino/tools/avr-gcc: "
+            "установите ядро arduino:avr (arduino-cli core install arduino:avr@1.8.8) "
+            "или запустите в CI (.github/workflows/arduino-api-catalog.yml)")
+    objdump = str(bin_dir / "avr-objdump")
+    nm = str(bin_dir / "avr-nm")
+    env = dict(os.environ)
+    data_dir = arduino_data or (Path(env["ARDUINO_DIRECTORIES_DATA"]) if env.get("ARDUINO_DIRECTORIES_DATA") else None)
+    if data_dir is not None:
+        env["ARDUINO_DIRECTORIES_DATA"] = str(data_dir)
+
+    selected = apis or list(PROBE_SKETCHES)
+    unknown = [a for a in selected if a not in PROBE_SKETCHES]
+    if unknown:
+        raise RuntimeError(f"неизвестные пробы: {unknown}; доступно: {sorted(PROBE_SKETCHES)}")
+
+    entries: list[dict] = []
+    for api in selected:
+        probe = PROBE_SKETCHES[api]
+        sketch_dir = work_dir / api
+        sketch_dir.mkdir(parents=True, exist_ok=True)
+        (sketch_dir / f"{api}.ino").write_text(probe["source"], encoding="utf-8")
+        for fqbn, mcu in fqbns.items():
+            build_path = work_dir / f"build-{api}-{fqbn.replace(':', '_').replace('=', '-')}"
+            build_path.mkdir(parents=True, exist_ok=True)
+            res = _run([arduino_cli, "compile", "--fqbn", fqbn,
+                        "--build-path", str(build_path), str(sketch_dir)])
+            if res.returncode != 0:
+                tail = (res.stderr or res.stdout or "")[-1500:]
+                raise RuntimeError(
+                    f"компиляция пробы {api} для {fqbn} не удалась:\n{tail}")
+            elf = build_path / f"{api}.ino.elf"
+            if not elf.is_file():
+                # arduino-cli может класть ELF рядом со скетчем/в build-path; ищем ближайший.
+                found = sorted(build_path.glob("*.elf")) or sorted(sketch_dir.glob("*.elf"))
+                if not found:
+                    raise RuntimeError(f"ELF пробы {api} ({fqbn}) не найден в {build_path}")
+                elf = found[0]
+            nm_res = _run([nm, "-S", str(elf)])
+            symbols = parse_nm_symbols(nm_res.stdout)
+            wanted: list[str] = list(probe.get("symbols") or [])
+            substring = probe.get("symbol_substring")
+            if substring:
+                wanted += sorted(n for n in symbols if substring in n)
+            missing = [s for s in probe.get("symbols") or [] if s not in symbols]
+            if missing:
+                raise RuntimeError(
+                    f"проба {api} ({fqbn}): символы не найдены в ELF: {missing}; "
+                    f"доступные похожие: {[s for s in symbols if any(m in s for m in missing)][:5]}")
+            dis_res = _run([objdump, "-d", "--no-show-raw-insn", str(elf)], timeout=180)
+            insns = parse_objdump_insns(dis_res.stdout)
+            sram_start = AVR_SRAM_BOUNDS.get(mcu, (0x0100, 2048))[0]
+            for symbol in wanted:
+                start, size = symbols[symbol]
+                fn_insns = [i for i in insns if start <= i[0] < start + size]
+                fp = fingerprint_symbol(symbol, fn_insns, sram_start=sram_start)
+                if fp is None:
+                    raise RuntimeError(f"проба {api} ({fqbn}): пустой отпечаток для {symbol}")
+                entries.append({
+                    "api": api, "fqbn": fqbn, "board_mcu": mcu, "symbol": symbol,
+                    "fingerprint": fp["fingerprint"], "insn_count": fp["insn_count"],
+                    "size_bytes": size, "tokens": fp["tokens"],
+                })
+            print(f"проба {api} × {fqbn}: {len(wanted)} символов")
+    return entries
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arduino-cli", default=os.environ.get("ARDUINO_CLI") or shutil.which("arduino-cli") or "",
+                        help="путь к arduino-cli (или env ARDUINO_CLI / PATH)")
+    parser.add_argument("--arduino-data", type=Path, default=None,
+                        help="ARDUINO_DIRECTORIES_DATA (по умолчанию: env или ~/.arduino15)")
+    parser.add_argument("--fqbn", action="append", default=[],
+                        help="FQBN платы (можно несколько; по умолчанию uno + mega2560)")
+    parser.add_argument("--api", action="append", default=[],
+                        help="только эти пробы (можно несколько; по умолчанию все)")
+    parser.add_argument("--output", type=Path, default=ROOT / "core" / "analysis" / "arduino_catalog.json")
+    parser.add_argument("--work-dir", type=Path, default=None)
+    parser.add_argument("--check", type=Path, default=None, metavar="CATALOG",
+                        help="не компилировать: проверить устойчивость существующего каталога")
+    args = parser.parse_args(argv)
+
+    if args.check is not None:
+        try:
+            catalog = json.loads(args.check.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"каталог не читается: {exc}", file=sys.stderr)
+            return 2
+        report = check_catalog_stability(catalog.get("entries") or [])
+        for name, group in report["groups"].items():
+            status = "устойчив" if group["stable"] else "НЕУСТОЙЧИВ"
+            print(f"{name}: {status} платы={group['boards']} отпечатков={len(group['digests'])} "
+                  f"jaccard={group['jaccard_vs_first']}")
+        print("ИТОГ: " + ("все отпечатки устойчивы на двух платах" if report["stable"]
+                          else "есть неустойчивые отпечатки (детекторы по ним — только hint)"))
+        return 0 if report["stable"] else 1
+
+    if not args.arduino_cli or not Path(args.arduino_cli).is_file():
+        print("arduino-cli не найден: укажите --arduino-cli, env ARDUINO_CLI или PATH. "
+              "В CI это делает .github/workflows/arduino-api-catalog.yml.", file=sys.stderr)
+        return 2
+
+    fqbns = {}
+    for fqbn in args.fqbn or list(DEFAULT_FQBN_BOARDS):
+        fqbns[fqbn] = DEFAULT_FQBN_BOARDS.get(fqbn, "")
+    work_dir = args.work_dir or Path(tempfile.mkdtemp(prefix="api-catalog-"))
+    work_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        entries = build_catalog(arduino_cli=args.arduino_cli, arduino_data=args.arduino_data,
+                                fqbns=fqbns, apis=args.api or None, work_dir=work_dir)
+    except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
+        print(f"сборка каталога не удалась: {exc}", file=sys.stderr)
+        return 2
+
+    catalog = {
+        "schema": CATALOG_SCHEMA,
+        "generator": CATALOG_GENERATOR,
+        "core_version": CORE_VERSION,
+        "entries": entries,
+    }
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(catalog, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    print(f"каталог записан: {args.output} ({len(entries)} записей)")
+    report = check_catalog_stability(entries)
+    for name, group in report["groups"].items():
+        status = "устойчив" if group["stable"] else "НЕУСТОЙЧИВ"
+        print(f"  {name}: {status} jaccard={group['jaccard_vs_first']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
