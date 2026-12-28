@@ -4,7 +4,11 @@
 покрытие наращивается по фикстурам, а не обещается для произвольной прошивки.
 
 Модель (fail-closed):
-- регистры r0..r31 → локальные `uint8_t rN` (dataflow-переменные — позже);
+- регистры r0..r31 → локальные `uint8_t rN`; чтения доказываются must-defined
+  анализом (ABI-входные r18..r25 на входе заданы, caller-saved после вызова —
+  нет, r1 — нулевой регистр ABI), недоказанное чтение — TODO `native_partial`;
+- возвращаемые значения по AVR ABI (r24 / r24:r25 / r24,r25,r22,r23) — при
+  доказанной записи на всех `ret` (must-defined без входного множества);
 - поток управления: структурирование одно-входных регионов с одним обратным
   ребром (do-while / while / if-else / if-skip / for(;;)) — только при строгих
   проверках замкнутости региона (нет входов извне и выходов наружу, кроме
@@ -67,6 +71,13 @@ _FLAG_WRITERS = frozenset({
     "fmuls", "fmulsu", "adiw", "sbiw", "com",
 })
 _REG_RE = re.compile(r"r([0-9]|[12][0-9]|3[01])")
+
+# AVR ABI: аргументы приходят в парах r24/r22/r20/r18 (старты), поэтому
+# r18..r25 на входе функции считаются определёнными вызывающим.
+_ENTRY_DEFINED_REGS = frozenset(range(18, 26))
+# Caller-saved регистры GCC AVR (r1 — нулевой регистр, не трогаем).
+_CALLER_SAVED_REGS = frozenset({0} | set(range(18, 28)) | {30, 31})
+_TYPE_BY_WIDTH = {0: "void", 1: "uint8_t", 2: "uint16_t", 4: "uint32_t"}
 
 
 def _hex(address: int) -> str:
@@ -312,9 +323,206 @@ class _FnEmit:
     sram_addrs: set[int] = field(default_factory=set)
 
 
+def _def_use(mnemonic: str, ops: list[str]) -> tuple[set[int], set[int]]:
+    """(записи, чтения) регистров для поддерживаемых инструкций."""
+    def _regs(tokens: list[str]) -> set[int]:
+        return {r for r in (_reg(t) for t in tokens) if r is not None}
+
+    def _pair(token: str) -> set[int]:
+        reg = _reg(token)
+        return {reg, reg + 1} if reg is not None else set()
+
+    if mnemonic == "ldi" or mnemonic in ("in", "lds", "pop"):
+        return _regs(ops[:1]), set()
+    if mnemonic == "mov":
+        return _regs(ops[:1]), _regs(ops[1:2])
+    if mnemonic == "movw" and len(ops) == 2:
+        return _pair(ops[0]), _pair(ops[1])
+    if mnemonic in ("clr", "ser"):
+        return _regs(ops[:1]), set()
+    if mnemonic in ("inc", "dec", "neg", "com", "swap", "lsl", "lsr", "asr",
+                    "rol", "ror", "tst"):
+        regs = _regs(ops[:1])
+        return (regs, regs) if mnemonic != "tst" else (set(), regs)
+    if mnemonic in ("add", "sub", "and", "or", "eor", "adc", "sbc", "cpc"):
+        return _regs(ops[:1]), _regs(ops[:2])
+    if mnemonic in ("subi", "andi", "ori", "eori", "sbci", "sbr", "cbr"):
+        return _regs(ops[:1]), _regs(ops[:1])
+    if mnemonic == "cpi":
+        return set(), _regs(ops[:1])
+    if mnemonic == "cp":
+        return set(), _regs(ops[:2])
+    if mnemonic in ("out", "sts", "push"):
+        return set(), _regs(ops[1:2])
+    if mnemonic in ("mul", "muls", "mulsu", "fmul", "fmuls", "fmulsu"):
+        return {0, 1}, _regs(ops[:2])
+    if mnemonic in ("adiw", "sbiw") and ops:
+        return _pair(ops[0]), _pair(ops[0])
+    if mnemonic in ("lpm", "elpm"):
+        return _regs(ops[:1]), set()
+    return set(), set()
+
+
+def _function_edges(insns: list, name_to_entry: dict[str, int],
+                    program: Any) -> tuple[dict[int, int], set[int]]:
+    """(внутренние рёбра индекс->индекс, индексы вызовов/хвостовых переходов
+    в другие функции — они клабрят caller-saved и не имеют преемника)."""
+    addr_to_idx = {addr: i for i, (addr, _m, _o) in enumerate(insns)}
+    self_addr = insns[0][0] if insns else None
+    edges: dict[int, int] = {}
+    call_like: set[int] = set()
+    for i, (_addr, mnemonic, ops) in enumerate(insns):
+        if mnemonic in ("call", "rcall"):
+            call_like.add(i)
+            continue
+        if mnemonic in _BRANCH_MNEMS or mnemonic in ("rjmp", "jmp"):
+            token = ops[-1] if mnemonic in ("brbs", "brbc") and len(ops) > 1 else (ops[0] if ops else None)
+            target = _resolve_target(token, name_to_entry) if token else None
+            if target is not None and target == self_addr:
+                edges[i] = addr_to_idx[target]  # петля на вход — внутренний переход
+                continue
+            if target is not None and target in program.functions:
+                if mnemonic in ("jmp", "rjmp"):
+                    call_like.add(i)
+                continue
+            if target is not None and target in addr_to_idx:
+                edges[i] = addr_to_idx[target]
+    return edges, call_like
+
+
+def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
+                  entry_defined: frozenset) -> list[set[int]]:
+    """Must-defined анализ по базовым блокам: для каждой инструкции множество
+    регистров, определённых на ВСЕХ путях к ней. Вызовы сносят caller-saved."""
+    n = len(insns)
+    if n == 0:
+        return []
+    leaders = {0}
+    for src, tgt in edges.items():
+        leaders.add(tgt)
+        if src + 1 < n:
+            leaders.add(src + 1)
+    for i, (_a, mnemonic, _o) in enumerate(insns):
+        if mnemonic in _BRANCH_MNEMS or mnemonic in ("rjmp", "jmp", "ret"):
+            if i + 1 < n:
+                leaders.add(i + 1)
+    starts = sorted(leaders)
+    blocks = [(s, starts[k + 1] if k + 1 < len(starts) else n)
+              for k, s in enumerate(starts)]
+    block_of = {}
+    for bi, (s, e) in enumerate(blocks):
+        for i in range(s, e):
+            block_of[i] = bi
+
+    def successors(bi: int) -> list[int]:
+        s, e = blocks[bi]
+        last = e - 1
+        mnemonic = insns[last][1]
+        out: list[int] = []
+        if last in edges:
+            out.append(block_of[edges[last]])
+        if mnemonic in _BRANCH_MNEMS and e < n:
+            out.append(block_of[e])
+        elif mnemonic not in ("rjmp", "jmp", "ret") and last not in call_like and e < n:
+            out.append(block_of[e])
+        return out
+
+    preds: list[list[int]] = [[] for _ in blocks]
+    for bi in range(len(blocks)):
+        for succ in successors(bi):
+            preds[succ].append(bi)
+
+    all_regs = set(range(32))
+    in_sets = [set(all_regs) for _ in blocks]
+    out_sets = [set(all_regs) for _ in blocks]
+
+    def transfer(bi: int, defined: set[int]) -> set[int]:
+        s, e = blocks[bi]
+        defined = set(defined)
+        for i in range(s, e):
+            if i in call_like:
+                defined -= _CALLER_SAVED_REGS
+                continue
+            defs, _uses = _def_use(insns[i][1], insns[i][2])
+            if insns[i][1] in _TODO_MNEMS:
+                defined -= defs  # значение не лифтится — локальная не получает его
+            else:
+                defined |= defs
+        return defined
+
+    reachable = {0}
+    stack = [0]
+    while stack:
+        node = stack.pop()
+        for succ in successors(node):
+            if succ not in reachable:
+                reachable.add(succ)
+                stack.append(succ)
+
+    changed = True
+    while changed:
+        changed = False
+        for bi in range(len(blocks)):
+            if bi not in reachable:
+                new_in = set()  # недостижимый блок: ничего не доказано
+            elif bi == 0:
+                new_in = set(entry_defined)
+                for p in preds[bi]:
+                    if p in reachable:
+                        new_in &= out_sets[p]
+            elif preds[bi]:
+                reach_preds = [p for p in preds[bi] if p in reachable]
+                new_in = (set.intersection(*(out_sets[p] for p in reach_preds))
+                          if reach_preds else set())
+            else:
+                new_in = set(all_regs)
+            new_out = transfer(bi, new_in)
+            if new_in != in_sets[bi] or new_out != out_sets[bi]:
+                in_sets[bi], out_sets[bi] = new_in, new_out
+                changed = True
+
+    defined_before: list[set[int]] = [set() for _ in range(n)]
+    for bi, (s, e) in enumerate(blocks):
+        defined = set(in_sets[bi])
+        for i in range(s, e):
+            defined_before[i] = set(defined)
+            if i in call_like:
+                defined -= _CALLER_SAVED_REGS
+                continue
+            defs, _uses = _def_use(insns[i][1], insns[i][2])
+            if insns[i][1] in _TODO_MNEMS:
+                defined -= defs
+            else:
+                defined |= defs
+    return defined_before
+
+
+def _return_width(insns: list, edges: dict[int, int], call_like: set[int]) -> int:
+    """Ширина возвращаемого значения (0/1/2/4 байта) по доказанной записи
+    return-регистров на всех ret (must-defined без входного множества)."""
+    ret_idxs = [i for i, (_a, m, _o) in enumerate(insns) if m == "ret"]
+    if not ret_idxs:
+        return 0
+    written = _must_defined(insns, edges, call_like, frozenset())
+
+    def _at_ret(i: int) -> set[int]:
+        defined = set(written[i])
+        defs, _uses = _def_use(insns[i][1], insns[i][2])
+        return defined | defs
+
+    if all({24, 25, 22, 23} <= _at_ret(i) for i in ret_idxs):
+        return 4
+    if all({24, 25} <= _at_ret(i) for i in ret_idxs):
+        return 2
+    if all(24 in _at_ret(i) for i in ret_idxs):
+        return 1
+    return 0
+
+
 def _lift_function_body(program: Any, entry: int, insns: list,
                         statuses: dict[int, str], name_to_entry: dict[str, int],
-                        data_map: dict[int, str], io_map: dict[int, str]) -> tuple[_FnEmit, list[str]]:
+                        data_map: dict[int, str], io_map: dict[int, str],
+                        widths: dict[int, int]) -> tuple[_FnEmit, list[str]]:
     emit = _FnEmit()
     addr_to_idx = {addr: i for i, (addr, _m, _o) in enumerate(insns)}
 
@@ -328,14 +536,8 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         return addr_to_idx.get(target) if target is not None else None
 
     # Внутренние рёбра графа потока управления (индекс -> индекс).
-    edges: dict[int, int] = {}
-    internal_target_addrs: set[int] = set()
-    for i, (_addr, mnemonic, _ops) in enumerate(insns):
-        if mnemonic in _BRANCH_MNEMS or mnemonic in ("rjmp", "jmp"):
-            ti = target_idx(i)
-            if ti is not None:
-                edges[i] = ti
-                internal_target_addrs.add(insns[ti][0])
+    edges, call_like = _function_edges(insns, name_to_entry, program)
+    internal_target_addrs = {insns[ti][0] for ti in edges.values()}
 
     # Образец флагов на каждой инструкции (линейная симуляция в адресном
     # порядке): сброс на метках и вызовах, перезапись операндов гасит образец.
@@ -359,6 +561,22 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             pattern, setter_idx = None, -1
         elif pattern is not None and (_dest_regs(mnemonic, ops) & pattern[3]):
             pattern, setter_idx = None, -1
+
+    # Чтения недоказанно определённых регистров (must-defined с ABI-входом):
+    # caller-saved после вызова и никогда-не-писанные — TODO вместо чтения
+    # проинициализированной нулём локальной переменной.
+    defined_before = _must_defined(insns, edges, call_like, _ENTRY_DEFINED_REGS)
+    bad_reads: set[int] = set()
+    for i, (_addr, mnemonic, ops) in enumerate(insns):
+        _defs, uses = _def_use(mnemonic, ops)
+        if any(u != 1 and u not in defined_before[i] for u in uses):
+            bad_reads.add(i)
+        elif mnemonic in _BRANCH_MNEMS:
+            pat = pattern_at[i][0]
+            if pat is not None and any(
+                    r != 1 and r not in defined_before[i] for r in pat[3]):
+                bad_reads.add(i)
+    own_width = widths.get(entry, 0)
 
     def external_entries(lo: int, hi: int, allow_srcs: frozenset = frozenset()) -> bool:
         """Есть ли переходы снаружи [lo,hi) внутрь [lo,hi) (кроме разрешённых)."""
@@ -391,8 +609,11 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         def todo(why: str = "") -> None:
             emit.partial = True
             suffix = f" — {why}" if why else ""
-            out.append(f"/* TODO(native): {mnemonic} {' '.join(ops)} @ {site}{suffix} */")
+            out.append(f"/* TODO(native): {mnemonic} {', '.join(ops)} @ {site}{suffix} */")
 
+        if i in bad_reads:
+            todo("чтение недоказанно определённого регистра (must-defined)")
+            return out
         if mnemonic == "ldi" and len(ops) == 2:
             reg, imm = _reg(ops[0]), _num(ops[1])
             if reg is not None and imm is not None:
@@ -442,18 +663,54 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             target = resolved_target(i)
             tail = mnemonic in ("jmp", "rjmp")
             if target is not None and target in program.functions:
+                callee_width = widths.get(target, 0)
                 if statuses.get(target) == STATUS_FALLBACK:
                     todo(f"callee {_fn_name(target)} в fallback_ir (IR-скелет)")
-                else:
+                    if tail:
+                        out.append("return;")
+                elif tail:
+                    if own_width == 0:
+                        out.append(f"(void){_fn_name(target)}();")
+                        out.append("return;")
+                    elif callee_width == 0:
+                        todo("хвостовой вызов void-функции при возврате вызывающей")
+                        out.append(f"{_fn_name(target)}();")
+                        out.append("return;")
+                    elif callee_width < own_width:
+                        todo("хвостовой вызов более узкой функции: расширение не доказано")
+                        out.append(f"{_fn_name(target)}();")
+                        out.append("return;")
+                    else:
+                        out.append(
+                            f"return ({_TYPE_BY_WIDTH[own_width]}){_fn_name(target)}();")
+                elif callee_width == 0:
                     out.append(f"{_fn_name(target)}();")
-                if tail:
-                    out.append("return;")
+                elif callee_width == 1:
+                    out.append(f"r24 = {_fn_name(target)}();")
+                elif callee_width == 2:
+                    out.append(
+                        f"{{ uint16_t _t = {_fn_name(target)}();"
+                        f" r25 = (uint8_t)(_t >> 8); r24 = (uint8_t)_t; }}")
+                else:
+                    out.append(
+                        f"{{ uint32_t _t = {_fn_name(target)}(); r24 = (uint8_t)_t;"
+                        f" r25 = (uint8_t)(_t >> 8); r22 = (uint8_t)(_t >> 16);"
+                        f" r23 = (uint8_t)(_t >> 24); }}")
             elif target is not None and tail:
                 out.append(f"goto L_{_hex(target)};")
             else:
                 todo("цель вызова не разрешена")
         elif mnemonic == "ret":
-            out.append("return;")
+            if own_width == 1:
+                out.append("return r24;")
+            elif own_width == 2:
+                out.append("return (uint16_t)((r25 << 8) | r24);")
+            elif own_width == 4:
+                out.append(
+                    "return (uint32_t)r24 | ((uint32_t)r25 << 8)"
+                    " | ((uint32_t)r22 << 16) | ((uint32_t)r23 << 24);")
+            else:
+                out.append("return;")
         elif mnemonic == "push" and ops:
             reg = _reg(ops[0])
             if reg is not None:
@@ -569,7 +826,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         for k in range(s, hi):
             if insns[k][1] in _BRANCH_MNEMS and edges.get(k) == s:
                 mode, expr = cond_at(k)
-                if mode != "goto":
+                if mode != "goto" or k in bad_reads:
                     continue
                 if region_closed(s, k + 1):
                     body = emit_range(s, k, indent + 4, lo_labeled=True)
@@ -584,7 +841,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             if exit_idx is None or exit_idx <= b or exit_idx > hi:
                 continue
             mode, expr = cond_at(b)
-            if mode != "goto" or pattern_at[b][1] < s:
+            if mode != "goto" or pattern_at[b][1] < s or b in bad_reads:
                 continue
             for m1 in range(b + 1, exit_idx):
                 if insns[m1][1] in ("rjmp", "jmp") and edges.get(m1) == s:
@@ -616,7 +873,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         if t_idx is None or t_idx <= i or t_idx > hi:
             return None
         mode, expr = cond_at(i)
-        if mode != "goto":
+        if mode != "goto" or i in bad_reads:
             return None
         # if-else: fallthrough-рукав заканчивается безусловным переходом на join
         for k in range(i + 1, t_idx):
@@ -741,6 +998,14 @@ def lift_program(program: Any) -> NativeLiftResult:
         entry: (STATUS_FALLBACK if reason else STATUS_OK) for entry, reason in reasons.items()
     }
 
+    widths: dict[int, int] = {}
+    for entry, insns in insns_by_entry.items():
+        if reasons[entry] is not None:
+            widths[entry] = 0
+            continue
+        f_edges, f_call_like = _function_edges(insns, name_to_entry, program)
+        widths[entry] = _return_width(insns, f_edges, f_call_like)
+
     emitted: dict[int, tuple[_FnEmit, list[str]]] = {}
     sram_addrs: set[int] = set()
     uses_stack = False
@@ -748,7 +1013,8 @@ def lift_program(program: Any) -> NativeLiftResult:
         if reasons[entry] is not None:
             continue
         fn_emit, fn_lines = _lift_function_body(
-            program, entry, insns, statuses_by_entry, name_to_entry, data_map, io_map)
+            program, entry, insns, statuses_by_entry, name_to_entry, data_map, io_map,
+            widths)
         emitted[entry] = (fn_emit, fn_lines)
         statuses_by_entry[entry] = STATUS_PARTIAL if fn_emit.partial else STATUS_OK
         sram_addrs |= fn_emit.sram_addrs
@@ -776,9 +1042,10 @@ def lift_program(program: Any) -> NativeLiftResult:
         status = statuses_by_entry[entry]
         fn = program.functions[entry]
         statuses.append({"entry": _hex(entry), "name": str(getattr(fn, "name", "") or ""),
-                         "status": status, "reason": reasons[entry]})
+                         "status": status, "reason": reasons[entry],
+                         "return_width": widths.get(entry, 0)})
     for entry in sorted(emitted):
-        lines.append(f"static void {_fn_name(entry)}(void);")
+        lines.append(f"static {_TYPE_BY_WIDTH[widths[entry]]} {_fn_name(entry)}(void);")
     if emitted:
         lines.append("")
     for entry in sorted(insns_by_entry):
@@ -793,7 +1060,7 @@ def lift_program(program: Any) -> NativeLiftResult:
         status = statuses_by_entry[entry]
         lines.append("")
         lines.append(f"// {_fn_name(entry)} ({original}) @ {_hex(entry)} — {status}")
-        lines.append(f"static void {_fn_name(entry)}(void)")
+        lines.append(f"static {_TYPE_BY_WIDTH[widths[entry]]} {_fn_name(entry)}(void)")
         lines.append("{")
         for reg in range(32):
             lines.append(f"  uint8_t r{reg} = 0;")

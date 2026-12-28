@@ -67,7 +67,9 @@ def test_simple_function_lifts_ok_with_proven_branch():
     assert "if (!(r22 < 0x07)) {" in result.code
     assert "r22 = 0xFF;" in result.code
     assert "goto L_0x010E" not in result.code
-    assert result.code.count("return;") == 1
+    # r24 записан (ldi) на всех путях к ret → доказанный возврат uint8_t
+    assert "static uint8_t fn_0x0100(void)" in result.code
+    assert "return r24;" in result.code
 
 
 DO_WHILE_SEQ = [  # тело с 0x0102, обратный brlo на 0x0102
@@ -208,7 +210,7 @@ def test_branch_pattern_invalidated_by_operand_rewrite():
 
 def test_push_pop_stack_and_static_sram_globals():
     prog = _stub([(0x0100, [
-        ("push", ["r24"]), ("lds", ["r24", "0x0100"]),
+        ("ldi", ["r24", "0x41"]), ("push", ["r24"]), ("lds", ["r24", "0x0100"]),
         ("sts", ["0x0101", "r24"]), ("pop", ["r22"]), ("ret", []),
     ])])
     result = lift_program(prog)
@@ -245,9 +247,10 @@ def test_emitter_integration_and_evidence_roundtrip():
     prog = _stub([(0x0100, SIMPLE_SEQ)])
     evidence = build_evidence(prog, "", mcu_type="atmega328p", f_cpu=16_000_000)
     result = emit_sketch(evidence, project_name="demo", program=prog)
-    assert "static void fn_0x0100(void)" in result.native_code
+    assert "static uint8_t fn_0x0100(void)" in result.native_code
     assert evidence.native_status
     assert evidence.native_status[0]["status"] == STATUS_OK
+    assert evidence.native_status[0]["return_width"] == 1
     restored = EvidenceBundle.from_dict(evidence.to_dict())
     assert restored.native_status == evidence.native_status
 
@@ -258,6 +261,83 @@ def test_emitter_without_program_unchanged():
     result = emit_sketch(evidence, project_name="demo")
     assert "static void fn_0x0100(void)" not in result.native_code
     assert evidence.native_status == []
+
+
+def test_return_widths_two_and_four_bytes():
+    prog = _stub([
+        (0x0100, [("ldi", ["r24", "0x00"]), ("ldi", ["r25", "0x01"]), ("ret", [])]),
+        (0x0200, [("ldi", ["r24", "0x40"]), ("ldi", ["r25", "0x42"]),
+                  ("ldi", ["r22", "0x0F"]), ("ldi", ["r23", "0x00"]), ("ret", [])]),
+    ])
+    result = lift_program(prog)
+    by_entry = _statuses(result)
+    assert by_entry["0x0100"]["return_width"] == 2
+    assert "static uint16_t fn_0x0100(void)" in result.code
+    assert "return (uint16_t)((r25 << 8) | r24);" in result.code
+    assert by_entry["0x0200"]["return_width"] == 4
+    assert "static uint32_t fn_0x0200(void)" in result.code
+    assert "((uint32_t)r23 << 24)" in result.code
+
+
+def test_mixed_rets_mean_void_return():
+    # ret достижим и без записи r24 (ветка breq) — возврат не доказан
+    prog = _stub([(0x0300, [
+        ("cpi", ["r24", "0x00"]), ("breq", ["0x0306"]),
+        ("ldi", ["r24", "0x01"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0300"]["return_width"] == 0
+    assert "static void fn_0x0300(void)" in result.code
+    assert "return r24;" not in result.code
+
+
+def test_entry_arg_read_is_defined():
+    prog = _stub([(0x0100, [("inc", ["r24"]), ("ret", [])])])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert _statuses(result)["0x0100"]["return_width"] == 1
+
+
+def test_caller_saved_clobber_after_call_is_todo():
+    prog = _stub([
+        (0x0100, [("ldi", ["r24", "0x05"]), ("rcall", ["0x0200"]),
+                  ("add", ["r22", "r24"]), ("ret", [])]),
+        (0x0200, [("ret", [])]),
+    ])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+    assert "TODO(native): add r22, r24" in result.code
+    assert _statuses(result)["0x0200"]["status"] == STATUS_OK
+
+
+def test_never_written_register_read_is_todo():
+    prog = _stub([(0x0100, [("add", ["r22", "r26"]), ("ret", [])])])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+    assert "TODO(native): add r22, r26" in result.code
+
+
+def test_call_receives_two_byte_return():
+    prog = _stub([
+        (0x0100, [("rcall", ["0x0200"]), ("ret", [])]),
+        (0x0200, [("ldi", ["r24", "0x00"]), ("ldi", ["r25", "0x01"]), ("ret", [])]),
+    ])
+    result = lift_program(prog)
+    assert "{ uint16_t _t = fn_0x0200();" in result.code
+    assert "r25 = (uint8_t)(_t >> 8); r24 = (uint8_t)_t;" in result.code
+
+
+def test_tail_call_truncates_wider_return():
+    # ret достижим только через breq — r24 записан на всех путях; хвост — jmp
+    prog = _stub([
+        (0x0100, [("ldi", ["r24", "0x07"]), ("cpi", ["r24", "0x07"]),
+                  ("breq", ["0x010A"]), ("jmp", ["0x0200"]),
+                  ("nop", []), ("ret", [])]),
+        (0x0200, [("ldi", ["r24", "0x00"]), ("ldi", ["r25", "0x01"]), ("ret", [])]),
+    ])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["return_width"] == 1
+    assert "return (uint8_t)fn_0x0200();" in result.code
 
 
 def test_empty_program_lifts_to_header_only():
