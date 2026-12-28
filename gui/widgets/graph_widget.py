@@ -402,14 +402,16 @@ class GraphWidget(QWidget):
         sub_font = QFont("Consolas", 9)
         body_font = QFont("Consolas", 9)
 
-        # 1) Рёбра (обратные — по отдельным дорожкам справа, см. _edge_path)
-        self._back_lanes: dict[str, int] = {}
-        for ed in gd.edges:
-            u = gd.nodes.get(ed.src)
-            v = gd.nodes.get(ed.dst)
-            if u is None or v is None:
+        # 1) Рёбра — маршруты с треками считаются одним проходом (см. _compute_edge_routes)
+        routes = self._compute_edge_routes(gd)
+        for ed, route in zip(gd.edges, routes):
+            if route is None:
                 continue
-            path, tip, angle = self._edge_path(u, v, ed.is_back_edge)
+            points, tip, angle = route
+            path = QPainterPath()
+            path.moveTo(points[0])
+            for pt in points[1:]:
+                path.lineTo(pt)
             # Стрелка
             arrow_len = 8.0
             p1 = QPointF(tip.x() - arrow_len * math.cos(angle - 0.45), tip.y() - arrow_len * math.sin(angle - 0.45))
@@ -479,77 +481,172 @@ class GraphWidget(QWidget):
             pen.setStyle(Qt.PenStyle.DashLine)
         return pen
 
-    def _next_back_lane(self, src_id: str) -> int:
-        lanes = getattr(self, "_back_lanes", None)
-        if lanes is None:
-            lanes = self._back_lanes = {}
-        lane = lanes.get(src_id, 0)
-        lanes[src_id] = lane + 1
-        return lane
+    def _compute_edge_routes(self, gd: GraphData) -> list:
+        """Маршруты всех рёбер под прямым углом, по одному на ребро gd.edges
+        (None — ребро с отсутствующим узлом): (points, tip, angle).
 
-    def _edge_channel_y(self, u: GraphNode, v: GraphNode) -> float:
-        """Y канала между рядами для горизонтального участка прямого ребра:
-        ближайший к середине отрезка зазор между рядами узлов (там горизонтальная
-        линия не проходит сквозь блоки)."""
-        y0 = u.y + u.height
-        y1 = v.y
-        mid = (y0 + y1) / 2.0
-        bands = sorted({
-            (round(n.y, 1), round(n.y + n.height, 1))
-            for n in self._current_graph.nodes.values()
-        })
-        gaps = []
-        for (_t0, b0), (t1, _b1) in zip(bands, bands[1:]):
-            if t1 > b0 and b0 >= y0 - 1.0 and t1 <= y1 + 1.0:
-                gaps.append((b0 + t1) / 2.0)
-        if not gaps:
-            return mid
-        return min(gaps, key=lambda c: abs(c - mid))
+        Прямые рёбра (цель ниже): выход из источника в СВОЮ дорожку канала под
+        его рядом, вертикаль по свободной от блоков дорожке между колонками
+        (для соседних рядов — сразу в центр цели), вход в цель через СВОЮ
+        дорожку канала над её рядом. Дорожки распределяются по числу рёбер в
+        канале с сохранением порядка следования, поэтому горизонтали не
+        слипаются, связи не проходят сквозь блоки и пересекаются минимально.
+        Обратные рёбра/self-loop — ортогональными полосами справа за пределами
+        всех блоков."""
+        nodes = gd.nodes
+        routes: list = [None] * len(gd.edges)
+        if not nodes:
+            return routes
+        bands = sorted({(round(n.y, 1), round(n.y + n.height, 1)) for n in nodes.values()})
+        band_of: dict[str, int] = {}
+        for nid, n in nodes.items():
+            band_of[nid] = next((i for i, (top, _b) in enumerate(bands) if abs(n.y - top) < 0.6), 0)
 
-    def _edge_path(self, u: GraphNode, v: GraphNode, is_back: bool) -> Tuple[QPainterPath, QPointF, float]:
-        """Маршрутизация под прямым углом (90°): прямые рёбра идут вниз от
-        источника, горизонтально в канале между рядами и вниз в цель — связи
-        не проходят сквозь блоки и не пересекаются лишними кривыми; обратные
-        рёбра и self-loop — ортогональными дорожками справа (каждое своё
-        смещение по src, чтобы не слипались)."""
-        path = QPainterPath()
-        if u.node_id == v.node_id:  # self-loop справа от узла
-            lane = self._next_back_lane(u.node_id)
-            rx = u.x + u.width + 26.0 + lane * 20.0
-            p0 = QPointF(u.x + u.width, u.y + u.height * 0.3)
-            p3 = QPointF(v.x + v.width, v.y + v.height * 0.7)
-            path.moveTo(p0)
-            path.lineTo(QPointF(rx, p0.y()))
-            path.lineTo(QPointF(rx, p3.y()))
-            path.lineTo(p3)
-            return path, p3, math.pi  # стрелка смотрит влево, в узел
-        if is_back or v.y < u.y:  # вверх/обратно — дорожка справа
-            lane = self._next_back_lane(u.node_id)
-            rx = max(u.x + u.width, v.x + v.width) + 30.0 + lane * 20.0
-            p0 = QPointF(u.x + u.width, u.y + u.height * 0.5)
-            p3 = QPointF(v.x + v.width, v.y + v.height * 0.5)
-            path.moveTo(p0)
-            path.lineTo(QPointF(rx, p0.y()))
-            path.lineTo(QPointF(rx, p3.y()))
-            path.lineTo(p3)
-            return path, p3, math.pi
-        p0 = QPointF(u.x + u.width / 2.0, u.y + u.height)
-        if v.y > u.y + 4.0:  # цель ниже: канал между рядами
-            p3 = QPointF(v.x + v.width / 2.0, v.y)
-            cy = self._edge_channel_y(u, v)
-            path.moveTo(p0)
-            path.lineTo(QPointF(p0.x(), cy))
-            path.lineTo(QPointF(p3.x(), cy))
-            path.lineTo(p3)
-            return path, p3, math.pi / 2.0  # вход в цель строго сверху вниз
-        # Тот же ряд: обход снизу, вход в цель снизу
-        below_y = max(u.y + u.height, v.y + v.height) + 28.0
-        p3 = QPointF(v.x + v.width / 2.0, v.y + v.height)
-        path.moveTo(p0)
-        path.lineTo(QPointF(p0.x(), below_y))
-        path.lineTo(QPointF(p3.x(), below_y))
-        path.lineTo(p3)
-        return path, p3, -math.pi / 2.0
+        def gap_y(band_i: int, frac: float) -> float:
+            """Y в канале ПОСЛЕ ряда band_i (между band_i и band_i+1)."""
+            b0 = bands[band_i][1]
+            t1 = bands[band_i + 1][0]
+            return b0 + (t1 - b0) * frac
+
+        def cx(n: GraphNode) -> float:
+            return n.x + n.width / 2.0
+
+        def finish(idx: int, pts: list, tip: QPointF, angle: float) -> None:
+            deduped = []
+            for pt in pts:
+                if not deduped or abs(pt.x() - deduped[-1].x()) > 0.01 or abs(pt.y() - deduped[-1].y()) > 0.01:
+                    deduped.append(pt)
+            routes[idx] = (deduped, tip, angle)
+
+        global_left = min(n.x for n in nodes.values()) - 40.0
+        global_right = max(n.x + n.width for n in nodes.values()) + 40.0
+        back_lanes: dict[str, int] = {}
+
+        def next_lane(src_id: str) -> int:
+            lane = back_lanes.get(src_id, 0)
+            back_lanes[src_id] = lane + 1
+            return lane
+
+        forward: list = []   # (idx, u, v) цель строго ниже
+        same_row: list = []  # (idx, u, v) один ряд
+        for idx, ed in enumerate(gd.edges):
+            u = nodes.get(ed.src)
+            v = nodes.get(ed.dst)
+            if u is None or v is None:
+                continue
+            if u.node_id == v.node_id:  # self-loop справа от узла
+                lane = next_lane(u.node_id)
+                rx = u.x + u.width + 26.0 + lane * 20.0
+                p0 = QPointF(u.x + u.width, u.y + u.height * 0.3)
+                p3 = QPointF(v.x + v.width, v.y + v.height * 0.7)
+                finish(idx, [p0, QPointF(rx, p0.y()), QPointF(rx, p3.y()), p3], p3, math.pi)
+            elif ed.is_back_edge or band_of[v.node_id] < band_of[u.node_id]:
+                lane = next_lane(u.node_id)
+                rx = global_right + 30.0 + lane * 20.0
+                p0 = QPointF(u.x + u.width, u.y + u.height * 0.5)
+                p3 = QPointF(v.x + v.width, v.y + v.height * 0.5)
+                finish(idx, [p0, QPointF(rx, p0.y()), QPointF(rx, p3.y()), p3], p3, math.pi)
+            elif band_of[v.node_id] == band_of[u.node_id]:
+                same_row.append((idx, u, v))
+            else:
+                forward.append((idx, u, v))
+
+        # Дорожки выхода: канал под рядом источника, порядок — по центру цели
+        exit_y: dict[int, float] = {}
+        by_src_band: dict[int, list] = {}
+        for idx, u, v in forward:
+            by_src_band.setdefault(band_of[u.node_id], []).append((idx, u, v))
+        for band_i, items in by_src_band.items():
+            items.sort(key=lambda it: (cx(it[2]), it[2].node_id, it[0]))
+            n = len(items)
+            for k, (idx, u, _v) in enumerate(items):
+                if band_i + 1 < len(bands):
+                    exit_y[idx] = gap_y(band_i, (k + 1) / (n + 1))
+                else:
+                    exit_y[idx] = u.y + u.height + 24.0 + k * 16.0
+
+        # Дорожки входа: канал над рядом цели, порядок — по центру источника
+        entry_y: dict[int, float] = {}
+        by_dst_band: dict[int, list] = {}
+        for idx, u, v in forward:
+            by_dst_band.setdefault(band_of[v.node_id], []).append((idx, u, v))
+        for band_i, items in by_dst_band.items():
+            items.sort(key=lambda it: (cx(it[1]), it[1].node_id, it[0]))
+            n = len(items)
+            for k, (idx, _u, v) in enumerate(items):
+                if band_i >= 1:
+                    entry_y[idx] = gap_y(band_i - 1, (k + 1) / (n + 1))
+                else:
+                    entry_y[idx] = v.y - 24.0 - (n - k) * 16.0
+
+        # Вертикальные дорожки для длинных рёбер: свободные от блоков интервалы x
+        track_x: dict[int, float] = {}
+        long_edges = [(i, u, v) for i, u, v in forward
+                      if band_of[v.node_id] > band_of[u.node_id] + 1]
+        if long_edges:
+            chosen: dict[int, tuple] = {}
+            for idx, u, v in long_edges:
+                forbidden = sorted(
+                    (n.x - 8.0, n.x + n.width + 8.0)
+                    for n in nodes.values()
+                    if band_of[u.node_id] < band_of[n.node_id] < band_of[v.node_id]
+                )
+                free: list = []
+                cur = global_left
+                for lo, hi in forbidden:
+                    if lo > cur:
+                        free.append((cur, lo))
+                    cur = max(cur, hi)
+                if cur < global_right:
+                    free.append((cur, global_right))
+                if not free:
+                    free = [(global_left, global_right)]
+                target = cx(v)
+                interval = min(free, key=lambda iv: 0.0 if iv[0] <= target <= iv[1]
+                               else min(abs(target - iv[0]), abs(target - iv[1])))
+                chosen[idx] = interval
+            by_interval: dict[tuple, list] = {}
+            for idx, u, v in long_edges:
+                by_interval.setdefault(chosen[idx], []).append((idx, u, v))
+            for (lo, hi), items in by_interval.items():
+                items.sort(key=lambda it: (cx(it[2]), it[2].node_id, it[0]))
+                n = len(items)
+                usable_lo, usable_hi = lo + 10.0, hi - 10.0
+                if usable_hi < usable_lo:
+                    usable_lo = usable_hi = (lo + hi) / 2.0
+                for k, (idx, _u, v) in enumerate(items):
+                    if n == 1:
+                        track_x[idx] = min(max(cx(v), usable_lo), usable_hi)
+                    else:
+                        track_x[idx] = usable_lo + (usable_hi - usable_lo) * k / (n - 1)
+
+        for idx, u, v in forward:
+            p0 = QPointF(cx(u), u.y + u.height)
+            p3 = QPointF(cx(v), v.y)
+            if band_of[v.node_id] == band_of[u.node_id] + 1:
+                ey = entry_y[idx]
+                finish(idx, [p0, QPointF(p0.x(), ey), QPointF(p3.x(), ey), p3], p3, math.pi / 2.0)
+            else:
+                ex_y, en_y, tx = exit_y[idx], entry_y[idx], track_x[idx]
+                finish(idx, [p0, QPointF(p0.x(), ex_y), QPointF(tx, ex_y),
+                             QPointF(tx, en_y), QPointF(p3.x(), en_y), p3], p3, math.pi / 2.0)
+
+        # Тот же ряд: обход снизу по своей дорожке в канале под рядом
+        by_band_same: dict[int, list] = {}
+        for idx, u, v in same_row:
+            by_band_same.setdefault(band_of[u.node_id], []).append((idx, u, v))
+        for band_i, items in by_band_same.items():
+            items.sort(key=lambda it: (min(cx(it[1]), cx(it[2])), it[0]))
+            n = len(items)
+            for k, (idx, u, v) in enumerate(items):
+                if band_i + 1 < len(bands):
+                    ty = gap_y(band_i, (k + 1) / (n + 1))
+                else:
+                    ty = max(u.y + u.height, v.y + v.height) + 28.0 + k * 16.0
+                p0 = QPointF(cx(u), u.y + u.height)
+                p3 = QPointF(cx(v), v.y + v.height)
+                finish(idx, [p0, QPointF(p0.x(), ty), QPointF(p3.x(), ty), p3], p3, -math.pi / 2.0)
+        return routes
 
     def focus_selected(self) -> None:
         if not self._selected_node_id or self._current_graph.kind != "call":
