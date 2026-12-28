@@ -805,10 +805,18 @@ class IrTabsMixin:
             sketch_note = f" · скетч {sketch['label']}"
         except Exception:
             sketch_note = " · скетч: не собран"
+        d2_counts: dict[str, int] = {}
+        for _f in (d2.get("functions") or {}).values():
+            _v = str(_f.get("verdict") or "?")
+            d2_counts[_v] = d2_counts.get(_v, 0) + 1
+        d2_note = "".join(f" {_k}={d2_counts[_k]}" for _k in sorted(d2_counts))
+        skipped_note = (f" пропущено={len(d2.get('skipped') or {})}"
+                        if d2.get("skipped") else "")
         self.lbl_merged_cpp.setText(
-            f"DREAD {report['verdict']}: сравнено {d2.get('compared', 0)}, "
+            f"DREAD {report['verdict']}: сравнено {d2.get('compared', 0)}{d2_note}, "
             f"покрытие {report.get('coverage_ratio')}, "
-            f"мутантов {d3.get('killed', 0)}/{d3.get('evaluated', 0)}{sketch_note}")
+            f"мутантов {d3.get('killed', 0)}/{d3.get('evaluated', 0)}"
+            f" (unknown {d3.get('unknown', 0)}){skipped_note}{sketch_note}")
         self.ensure_main_page(MERGED_CPP_TAB)
         self.statusBar().showMessage(tr("tab_merged_cpp"))
         return True

@@ -18,11 +18,33 @@ from core.pipeline import PipelineOptions, ReconstructionPipeline
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
 from core.verification.sketch_ready import (
-    LABEL_NOT_READY, LABEL_READY, _fmt_addr_list, build_ready_sketch,
+    LABEL_NOT_READY, LABEL_READY, _dread_block_reasons, _fmt_addr_list,
+    build_ready_sketch,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ir_timer_table.asm"
 F_CPU = 16_000_000
+
+
+def test_dread_block_reasons_detail_gates():
+    # шапка скетча называет конкретные блокирующие гейты, а не общую фразу
+    assert _dread_block_reasons(None) == ["DREAD не запускался — VERIFIED недоступен"]
+    rep = {
+        "verdict": "NOT_VERIFIED",
+        "coverage_ratio": 0.62,
+        "thresholds": {"coverage": 0.8},
+        "dread2": {"functions": {"0x1000": {"verdict": "PASS"},
+                                 "0x2000": {"verdict": "UNKNOWN"}},
+                   "skipped": {"0x3000": "вызывает другие функции (не листовая)",
+                               "0x4000": "ширина возврата 4 вне пилота DREAD-2 (1/2)"}},
+        "dread3": {"killed": 40, "evaluated": 55, "unknown": 7},
+    }
+    text = " ".join(_dread_block_reasons(rep))
+    assert "DREAD=NOT_VERIFIED" in text
+    assert "PASS=1" in text and "UNKNOWN=1" in text
+    assert "мутанты убито 40/55" in text and "unknown 7" in text
+    assert "coverage 0.62 < порога 0.8" in text
+    assert "не листовые" in text and "ширина возврата" in text
 
 
 def test_fmt_addr_list_truncates_long_lists():
