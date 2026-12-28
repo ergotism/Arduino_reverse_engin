@@ -453,6 +453,7 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_cpp_exact is not None
         assert win.act_t_cpp_io is not None
         assert win.act_m_build_ir_skeleton is not None
+        assert win.arduino_overview is not None  # карта кода скетчей
     finally:
         win.close()
         app.processEvents()
@@ -565,7 +566,7 @@ def test_layered_layout_wraps_wide_layer_vertically():
         assert max(centers) - min(centers) <= 1500.0
 
 
-def test_graph_edge_paths_are_orthogonal():
+def test_graph_edge_routes_orthogonal_and_clear_of_blocks():
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
         from PySide6.QtWidgets import QApplication
@@ -576,26 +577,35 @@ def test_graph_edge_paths_are_orthogonal():
 
     app = QApplication.instance() or QApplication([])
     gd = GraphData(kind="call", title="ortho")
-    gd.nodes["a"] = GraphNode(node_id="a", title="a", role="entry", x=0.0, y=0.0, height=52.0)
-    gd.nodes["b"] = GraphNode(node_id="b", title="b", x=260.0, y=140.0, height=52.0)
-    gd.nodes["c"] = GraphNode(node_id="c", title="c", x=10.0, y=280.0, height=52.0)
+    def node(nid, x, y):
+        return GraphNode(node_id=nid, title=nid, x=x, y=y, width=195.0, height=52.0)
+    # e — препятствие на пути длинного ребра a->c (тот же ряд, что b)
+    gd.nodes = {n.node_id: n for n in (
+        node("a", 0.0, 0.0), node("b", 300.0, 140.0),
+        node("e", 90.0, 140.0), node("c", 10.0, 280.0))}
+    for src, dst, back in (("a", "b", False), ("b", "c", False), ("a", "c", False),
+                           ("c", "a", True), ("b", "b", False)):
+        gd.edges.append(GraphEdge(src=src, dst=dst, kind="call", is_back_edge=back))
+
     gw = GraphWidget(theme_name="dark")
-    gw._current_graph = gd
-    gw._back_lanes = {}
+    routes = gw._compute_edge_routes(gd)
+    assert len(routes) == len(gd.edges) and all(r is not None for r in routes)
 
-    def points_of(path):
-        pts = []
-        for i in range(path.elementCount()):
-            el = path.elementAt(i)
-            pts.append((el.x, el.y))
-        return pts
+    def seg_hits_interior(p, q, nd):
+        # прямоугольник узла, сжатый на 1px (граничные точки входа/выхода — не пересечение)
+        x0, x1 = nd.x + 1.0, nd.x + nd.width - 1.0
+        y0, y1 = nd.y + 1.0, nd.y + nd.height - 1.0
+        if abs(p.x() - q.x()) < 0.01:  # вертикаль
+            return x0 < p.x() < x1 and max(p.y(), q.y()) > y0 and min(p.y(), q.y()) < y1
+        return y0 < p.y() < y1 and max(p.x(), q.x()) > x0 and min(p.x(), q.x()) < x1
 
-    for src, dst, back in (("a", "b", False), ("b", "c", False), ("c", "a", True), ("b", "b", False)):
-        path, _tip, _angle = gw._edge_path(gd.nodes[src], gd.nodes[dst], back)
-        pts = points_of(path)
+    for route in routes:
+        pts, _tip, _angle = route
         assert len(pts) >= 3
-        for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
-            assert abs(x1 - x2) < 0.01 or abs(y1 - y2) < 0.01, (src, dst, pts)
+        for p, q in zip(pts, pts[1:]):
+            assert abs(p.x() - q.x()) < 0.01 or abs(p.y() - q.y()) < 0.01
+            for nd in gd.nodes.values():
+                assert not seg_hits_interior(p, q, nd)
     gw.close()
     app.processEvents()
 
@@ -664,6 +674,10 @@ def test_gui_file_driven_tabs_asm_strings_notes(tmp_path):
         # повторное открытие того же файла не плодит вторую вкладку
         win._open_project_file(str(proj / "disasm" / "b.cpp"))
         assert win.main_tabs.count() == cnt_multi0 + 3
+        # карта кода присутствует в файловых вкладках
+        from gui.widgets.code_overview import CodeOverview
+        assert len(win.main_tabs.widget(e_b["tab_index"]).findChildren(CodeOverview)) == 1
+        assert len(win.main_tabs.widget(asm_entry["tab_index"]).findChildren(CodeOverview)) == 1
 
         # граф — постоянная вкладка: присутствует всегда, открывается активацией
         assert win.ensure_main_page("graph") == win._page_index("graph") >= 0

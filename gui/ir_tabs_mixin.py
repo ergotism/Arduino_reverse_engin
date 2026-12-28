@@ -27,6 +27,7 @@ from core.analysis.ir_program import IRProgram, build_ir_program
 from core.i18n import tr
 from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.widgets.code_editor import CodeEditor, FindReplaceBar
+from gui.widgets.code_overview import CodeOverview
 
 # Вкладки по требованию (v2): постоянных страниц нет — центральный QTabWidget
 # открывается страницами по типу файла проекта (asm/hex/cpp/arduino/graph/…),
@@ -82,7 +83,12 @@ class IrTabsMixin:
         editor.find_requested.connect(lambda _replace, bar=find_bar: bar.open_bar(replace=False))
         editor.goto_requested.connect(self._jump_from_skeleton)
         highlighter = AsmHighlighter(editor.document(), theme_name=theme_name)
-        layout.addWidget(editor, 1)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(editor, 1)
+        body.addWidget(CodeOverview(editor, page))
+        layout.addLayout(body, 1)
         return page, editor, find_bar, highlighter, status
 
     def _build_main_tabs(self, asm_page: QWidget, strings_widget: QWidget,
@@ -295,13 +301,18 @@ class IrTabsMixin:
         editor = CodeEditor(theme_name)
         editor.setPlaceholderText("Заметки проекта (notes.md)…")
         self.notes_editor = editor
-        layout.addWidget(editor)
         # Автосохранение notes.md с дебаунсом (правки в файл проекта).
         self._notes_save_timer = QTimer(self)
         self._notes_save_timer.setSingleShot(True)
         self._notes_save_timer.setInterval(800)
         self._notes_save_timer.timeout.connect(self._save_notes_now)
         editor.textChanged.connect(self._notes_save_timer.start)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(editor, 1)
+        body.addWidget(CodeOverview(editor, page))
+        layout.addLayout(body, 1)
         return page
 
     def _graph_index(self) -> int:
@@ -689,7 +700,13 @@ class IrTabsMixin:
         self.arduino_editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
         self.arduino_editor.setPlaceholderText(tr("ph_arduino"))
         self.arduino_highlighter = CppHighlighter(self.arduino_editor.document(), theme_name=theme_name)
-        layout.addWidget(self.arduino_editor, 1)
+        arduino_body = QHBoxLayout()
+        arduino_body.setContentsMargins(0, 0, 0, 0)
+        arduino_body.setSpacing(0)
+        arduino_body.addWidget(self.arduino_editor, 1)
+        self.arduino_overview = CodeOverview(self.arduino_editor, page)
+        arduino_body.addWidget(self.arduino_overview)
+        layout.addLayout(arduino_body, 1)
         self._pipeline_actions.extend([
             self.btn_arduino_evidence, self.btn_arduino_generate, self.btn_arduino_compile])
         return page
@@ -933,7 +950,12 @@ class IrTabsMixin:
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.setSpacing(0)
         page_layout.addWidget(header)
-        page_layout.addWidget(editor)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(editor, 1)
+        body.addWidget(CodeOverview(editor, page))
+        page_layout.addLayout(body, 1)
         page.setProperty("doc_path", key)
         idx = self.main_tabs.addTab(page, path.name)
         self._doc_editors.append(
@@ -966,7 +988,12 @@ class IrTabsMixin:
         page_layout = QVBoxLayout(page)
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.setSpacing(0)
-        page_layout.addWidget(editor)
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(editor, 1)
+        body.addWidget(CodeOverview(editor, page))
+        page_layout.addLayout(body, 1)
         editor.setPlainText(text)
         suffix = path.suffix.lower()
         if suffix in (".asm", ".s"):
