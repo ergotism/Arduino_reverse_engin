@@ -349,7 +349,7 @@ def test_project_manager_eeprom_and_gui_dialogs(tmp_path: Path):
             fd.close()
 
         win = MainWindow(toolchain=ToolchainPaths(), workspace_dir=tmp_path / "ws2")
-        assert hasattr(win, "act_t_flash") and hasattr(win, "act_m_flash")
+        assert hasattr(win, "act_m_flash") and not hasattr(win, "act_t_flash")
         win.close()
         app.processEvents()
     finally:
