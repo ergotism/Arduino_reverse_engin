@@ -443,7 +443,8 @@ class PipelineWorker(QThread):
                     },
                 })
 
-            elif self.action_name in ("arduino_evidence", "arduino_generate", "auto_reconstruct"):
+            elif self.action_name in ("arduino_evidence", "arduino_generate",
+                                      "arduino_semantic", "auto_reconstruct"):
                 self._run_arduino_pipeline()
 
             elif self.action_name == "arduino_compile":
@@ -557,6 +558,18 @@ class PipelineWorker(QThread):
                     pm.save_sketch(project_name, sketch.ino_code, sketch.native_code, evidence)
                 except Exception:
                     pass
+        if self.action_name == "arduino_semantic":
+            from core.analysis.arduino_semantic import emit_semantic_sketch
+            semantic = emit_semantic_sketch(
+                evidence, project_name=project_name, board_id=board_id,
+                fqbn=self.kwargs.get("fqbn") or "", program=program)
+            result.update({
+                "ino_code": semantic.ino_code or "",
+                "status": semantic.status,
+                "problems": semantic.problems,
+                "idioms": semantic.idioms,
+                "used_api": semantic.used_api,
+            })
         self.result_ready.emit({"type": self.action_name, "result": result})
 
     def _run_pin_usage(self) -> None:

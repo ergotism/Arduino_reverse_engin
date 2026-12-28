@@ -245,6 +245,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             tr("menu_arduino_evidence"), self.action_arduino_evidence)
         self.act_m_arduino_generate = self.tools_menu.addAction(
             tr("menu_arduino_generate"), self.action_arduino_generate)
+        self.act_m_arduino_semantic = self.tools_menu.addAction(
+            tr("menu_arduino_semantic"), self.action_arduino_generate_semantic)
         self.act_m_arduino_compile = self.tools_menu.addAction(
             tr("menu_arduino_compile"), self.action_arduino_compile)
         self.act_m_auto_reconstruct = self.tools_menu.addAction(
@@ -982,6 +984,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_cpp_io.setText(tr("menu_cpp_io"))
         self.act_m_arduino_evidence.setText(tr("menu_arduino_evidence"))
         self.act_m_arduino_generate.setText(tr("menu_arduino_generate"))
+        self.act_m_arduino_semantic.setText(tr("menu_arduino_semantic"))
         self.act_m_arduino_compile.setText(tr("menu_arduino_compile"))
         self.act_m_simulide_sketch.setText(tr("menu_arduino_simulide_sketch"))
         self.act_m_auto_reconstruct.setText(tr("menu_auto_reconstruct"))
