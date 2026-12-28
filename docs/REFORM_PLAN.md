@@ -63,13 +63,16 @@ original.hex ─► firmware.asm ─► IR ─► evidence.json ─┬─► ske
 | R7 | SimulIDE-мастер для скетча: сценарий из evidence (каналы/входы/UART только из конкретной схемы пользователя), same-HEX контроль, отчёт в реестр артефактов. Расширение каталога API (волна 2–3: `pulseIn/shiftOut/tone`, `Wire/SPI/EEPROM/Servo`) пробами | ✅ код+тесты |
 | R8 | Волны API 2–3 по регистрам (PR-6): `SPI.begin/transfer`, `Wire.begin/setClock`, `EEPROM.read/write` — pattern-детекторы с генерацией при доказанных аргументах; `tone` (hint), `Servo`/`attachInterrupt` (fingerprint) — без генерации вызовов. `pulseIn/shiftOut/shiftIn/SoftwareSerial` — компиляторные пробы по §7.1: инструмент `tools/build_arduino_api_catalog.py` + CI; каталог собран настоящим тулчейном в CI (run 52325773243, артефакт), рантайм-детектор каталога с генерацией доказанных вызовов реализован (`tests/test_api_catalog_detector.py`), каталог в репозитории (`core/analysis/arduino_catalog.json`; см. docs/new_api_waves_2_3.md, docs/new_arduino_api_probes.md) | ✅ код+тесты; каталог в репозитории |
 
-Native C++ lifter (`ir_native_cpp.py` по плану §8) — v1 готов: классификация
-`native_ok | native_partial | fallback_ir` с гейтами §8.3 (ISR/reset/рекурсия/
-косвенные вызовы/указатели/timed-регистры), goto-блоки с доказуемыми условиями
-по образцу cp/cpi/tst, push/pop-стек, SRAM-глобалы, именованные SFR; статусы —
-в evidence и в native.cpp, лифт компилируется (host g++, тест). Дальше по §8:
-dataflow-переменные вместо rN-моделей и структурирование CFG (обобщение
-`ir_structured_loops.py`) — по фикстурам. Компиляторные пробы §7.1 для
+Native C++ lifter (`ir_native_cpp.py` по плану §8) — готов по фикстурам
+§8.1–8.4: классификация `native_ok | native_partial | fallback_ir` с гейтами
+§8.3 (ISR/reset/рекурсия/косвенные вызовы/указатели/timed-регистры),
+именованные живые интервалы (SSA-подобное версионирование, join-переменные,
+флаг переноса `_C`), структурирование CFG (do-while/while/if-else/if-skip/for),
+goto-блокы с доказуемыми условиями по образцу cp/cpi/tst, push/pop-стек,
+SRAM-глобалы, именованные SFR, switch по таблице переходов с доказанной
+диспетчеризацией (inline и `__tablejump2__`); статусы — в evidence и в
+native.cpp, лифт компилируется (host g++, тест). Осталось точечно: `fmul*`/`des`
+и прочие флаг-операции — TODO. Компиляторные пробы §7.1 для
 pulseIn/shiftOut/shiftIn/SoftwareSerial — собраны CI, каталог в репозитории,
 детектор активен (R8-строка выше). Никакого «универсального декомпилятора»
 не обещается.

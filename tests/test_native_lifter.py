@@ -650,14 +650,15 @@ def test_carry_mul_kills_c():
 
 # --- switch: доказанная диспетчеризация по таблице переходов ---
 
-def _with_tables(prog, ordered):
+def _with_tables(prog, ordered, sites=None, covered=None, entries=None):
     from types import SimpleNamespace
 
     flat = sorted({a for v in ordered.values() for a in v})
     prog.tables = SimpleNamespace(
-        sites={a: (a, flat) for a in ordered}, calls={}, entries={},
+        sites=sites if sites is not None else {a: (a, flat) for a in ordered},
+        calls={}, entries=entries or {},
         unresolved={}, words={}, ordered=dict(ordered),
-        covered_jumps=lambda: set(ordered))
+        covered_jumps=lambda: covered if covered is not None else set(ordered))
     return prog
 
 
@@ -708,6 +709,74 @@ def test_switch_dispatch_unproven_when_index_clobbered():
     assert "switch (in_r24)" not in result.code
     assert "дискриминант не доказан" in result.code
     assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+
+
+_HELPER_CALLER_SEQ = [
+    ("cpi", ["r24", "0x03"]), ("brsh", ["0x0114"]), ("movw", ["r30", "r24"]),
+    ("jmp", ["0x0200"]), ("clr", ["r22"]), ("rjmp", ["0x0116"]),
+    ("ser", ["r22"]), ("rjmp", ["0x0116"]), ("ldi", ["r22", "0x05"]),
+    ("rjmp", ["0x0116"]), ("ldi", ["r24", "0xFF"]), ("ret", []),
+]
+_HELPER_CASES = [0x0108, 0x010C, 0x0110]
+
+
+def test_switch_dispatch_via_direct_helper():
+    # jmp в __tablejump2__ (lsl/rol/ijmp): диспетчеризация доказывается у jmp-сайта
+    prog = _with_tables(_stub([
+        (0x0100, _HELPER_CALLER_SEQ),
+        (0x0200, [("lsl", ["r30"]), ("rol", ["r31"]), ("ijmp", [])]),
+    ]), {0x0106: _HELPER_CASES}, sites={0x0106: (0x0204, _HELPER_CASES)},
+        covered={0x0204}, entries={0x0200: 0x0204})
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "switch (in_r24) {" in code
+    assert "case 0: goto L_0x0108;" in code
+    assert "case 2: goto L_0x0110;" in code
+    assert "default: goto L_0x0114;" in code
+    assert "fn_0x0200();" not in code.split("fn_0x0100(void)\n{")[1].split("fn_0x0200")[0]
+
+
+def test_switch_dispatch_via_elpm_helper():
+    # elpm-форма хелпера (libgcc __tablejump2__): удвоение Z, out EIND, загрузка слова
+    prog = _with_tables(_stub([
+        (0x0100, _HELPER_CALLER_SEQ),
+        (0x0200, [("add", ["r30", "r30"]), ("adc", ["r31", "r31"]),
+                  ("adc", ["r24", "r24"]), ("out", ["0x3B", "r24"]),
+                  ("elpm", ["r0", "Z+"]), ("elpm", ["r31", "Z"]),
+                  ("mov", ["r30", "r0"]), ("eijmp", [])]),
+    ]), {0x0106: _HELPER_CASES}, sites={0x0106: (0x020E, _HELPER_CASES)},
+        covered={0x020E}, entries={0x0200: 0x020E})
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "switch (in_r24) {" in code
+    assert "default: goto L_0x0114;" in code
+
+
+def test_switch_dispatch_unproven_when_helper_shape_broken():
+    # хелпер с ldi в Z посреди тела — форма не __tablejump2__, доказательства нет
+    prog = _with_tables(_stub([
+        (0x0100, _HELPER_CALLER_SEQ),
+        (0x0200, [("lsl", ["r30"]), ("ldi", ["r30", "0x00"]), ("ijmp", [])]),
+    ]), {0x0106: _HELPER_CASES}, sites={0x0106: (0x0204, _HELPER_CASES)},
+        covered={0x0204}, entries={0x0200: 0x0204})
+    result = lift_program(prog)
+    assert "switch (" not in result.code
+
+
+def test_switch_dispatch_unproven_when_z_clobbered():
+    # ldi r30 между границей и ijmp — Z не доказуемо выводится из индекса
+    prog = _with_tables(_stub([(0x0100, [
+        ("cpi", ["r24", "0x03"]), ("brsh", ["0x011A"]), ("movw", ["r30", "r24"]),
+        ("ldi", ["r30", "0x00"]), ("lsl", ["r30"]), ("ijmp", []),
+        ("clr", ["r22"]), ("rjmp", ["0x0118"]), ("ser", ["r22"]),
+        ("rjmp", ["0x0118"]), ("ldi", ["r22", "0x05"]), ("rjmp", ["0x0118"]),
+        ("ret", []), ("ldi", ["r24", "0xFF"]), ("ret", []),
+    ])]), {0x010A: [0x010C, 0x0110, 0x0114]})
+    result = lift_program(prog)
+    assert "switch (" not in result.code
+    assert "дискриминант не доказан" in result.code
 
 
 def test_switch_dispatch_unproven_when_no_bound():

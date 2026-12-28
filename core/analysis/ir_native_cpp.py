@@ -35,9 +35,10 @@
 (тело не эмитится, только комментарий с причиной). Целиком отказываются:
 ISR и reset-вектор, рекурсия, косвенные вызовы/переходы (исключение —
 покрытые таблицей переходов ijmp/eijmp: тела ветвей лифтятся,
-inline-таблицы при доказанной границе cpi+brsh/brlo и неизменённом
-индексе диспетчеризируются switch'ом по порядку записей таблицы,
-хелпер __tablejump2__ — TODO), доступ по указателю (ld/st X/Y/Z), timed-регистры
+inline-таблицы и jmp в __tablejump2__-хелпер при доказанной границе
+cpi+brsh/brlo, неизменённом индексе, whitelist-арифметике Z и строгой
+форме тела хелпера диспетчеризируются switch'ом по порядку записей
+таблицы), доступ по указателю (ld/st X/Y/Z), timed-регистры
 WDTCSR/CLKPR/SPMCSR, непокрытые инструкции.
 """
 from __future__ import annotations
@@ -944,11 +945,12 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             return "carry" if reg == _CARRY_REG else f"r{reg}"
         return renamer.name_of(("def", i, reg), insns)
 
-    # Доказанная диспетчеризация inline-switch: перед ijmp/eijmp в том же
-    # потоке стоит граница cpi+brsh/brlo (образец не сброшен), индекс дальше
-    # не перезаписывается (кроме lsl), число записей таблицы равно границе.
-    # Тогда дискриминант — версия индекса у границы, ветви — по порядку
-    # записей таблицы; иначе остаётся TODO (хелпер __tablejump2__ не доказывается).
+    # Доказанная диспетчеризация switch: перед ijmp/eijmp (inline-таблица)
+    # или jmp в __tablejump2__-хелпер в том же потоке стоит граница
+    # cpi+brsh/brlo (образец не сброшен), индекс дальше не перезаписывается
+    # (кроме lsl), Z считается только арифметикой/копиями, число записей
+    # таблицы равно границе. Тогда дискриминант — версия индекса у границы,
+    # ветви — по порядку записей таблицы; иначе остаётся TODO.
     switch_dispatch: dict[int, tuple[str, list[int], int]] = {}
     force_label_addrs: set[int] = set()
     if switch_ordered:
@@ -963,6 +965,19 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 if dst in defs_j and not (
                         insns[j][1] == "lsl" and _reg(insns[j][2][0]) == dst):
                     return False
+                if defs_j & {30, 31}:
+                    # Z между границей и переходом — только вычисление индекса
+                    m_j = insns[j][1]
+                    d_j = _reg(insns[j][2][0]) if insns[j][2] else None
+                    if m_j == "movw":
+                        if d_j != 30:
+                            return False
+                    elif m_j in ("mov", "add", "adc", "sub", "sbc", "lsl", "rol",
+                                 "subi", "sbci", "clr", "eor"):
+                        if d_j not in (30, 31):
+                            return False
+                    else:
+                        return False
             for src, tgt in edges.items():
                 if (src, tgt) == allow_edge:
                     continue
@@ -970,12 +985,68 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                     return False
             return True
 
+        def _helper_dispatch_ok(target: int) -> bool:
+            """Тело __tablejump2__: только удвоение Z / elpm-загрузка слова,
+            в конце единственный ijmp/eijmp; всё прочее — не доказуемо."""
+            fns = getattr(program, "functions", None) or {}
+            fn = fns.get(target)
+            records = getattr(program, "records", None)
+            if fn is None or records is None:
+                return False
+            addrs = sorted(getattr(fn, "addresses", ()) or ())
+            if not addrs or addrs[0] != target or target == entry:
+                return False
+            seq = []
+            for a in addrs:
+                rec = records.get(a)
+                if rec is None:
+                    return False
+                seq.append((rec.get("mnemonic"), rec.get("operands") or []))
+            if seq[-1][0] not in ("ijmp", "eijmp"):
+                return False
+            for m, ops in seq[:-1]:
+                if m in ("ijmp", "eijmp"):
+                    return False
+                regs = [_reg(o) for o in ops]
+                if m in ("add", "adc"):
+                    if len(regs) != 2 or regs[0] != regs[1] \
+                            or regs[0] not in (24, 30, 31):
+                        return False
+                elif m in ("lsl", "rol"):
+                    if not regs or regs[0] not in (30, 31):
+                        return False
+                elif m == "elpm":
+                    continue
+                elif m == "mov":
+                    if len(regs) != 2 or regs[0] not in (30, 31) \
+                            or regs[1] not in (0, 30, 31):
+                        return False
+                elif m in ("clr", "eor"):
+                    if len(regs) != 2 or regs[0] != regs[1] \
+                            or regs[0] not in (30, 31):
+                        return False
+                elif m == "out":
+                    if len(ops) != 2 or regs[1] != 24:
+                        return False
+                    try:
+                        if int(ops[0], 0) != 0x3B:  # только EIND
+                            return False
+                    except (TypeError, ValueError):
+                        return False
+                else:
+                    return False
+            return True
+
         for i, (address, mnemonic, _ops) in enumerate(insns):
-            if mnemonic not in ("ijmp", "eijmp"):
+            if mnemonic not in ("ijmp", "eijmp", "jmp", "rjmp"):
                 continue
             ordered_cases = switch_ordered.get(address)
             if not ordered_cases:
                 continue
+            if mnemonic in ("jmp", "rjmp"):
+                helper_target = resolved_target(i)
+                if helper_target is None or not _helper_dispatch_ok(helper_target):
+                    continue
             for b in range(i - 1, -1, -1):
                 pat = pattern_at[b][0]
                 if pat is None or b in bad_reads:
@@ -1031,6 +1102,15 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         # версия операндов образца перед ветвлением i равна версии у setter'а.
         return _branch_condition(insns[i][1], insns[i][2], pattern_at[i][0],
                                  lambda r: rn(i, r))
+
+    def _switch_lines(i: int) -> list[str]:
+        disc_name, ordered_cases, default_addr = switch_dispatch[i]
+        lines = [f"switch ({disc_name}) {{"]
+        for case_no, tgt in enumerate(ordered_cases):
+            lines.append(f"case {case_no}: goto L_{_hex(tgt)};")
+        lines.append(f"default: goto L_{_hex(default_addr)};")
+        lines.append("}")
+        return lines
 
     # --- одиночная инструкция: сырые строки без отступа ---
     def emit_one(i: int) -> list[str]:
@@ -1126,6 +1206,9 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             else:
                 todo("условие не доказано образцом cp/cpi/tst")
         elif mnemonic in ("call", "rcall", "jmp", "rjmp"):
+            if i in switch_dispatch:
+                out += _switch_lines(i)
+                return out
             target = resolved_target(i)
             tail = mnemonic in ("jmp", "rjmp")
             if target is not None and target in program.functions and not (
@@ -1345,12 +1428,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         elif mnemonic in ("ijmp", "eijmp"):
             proof = switch_dispatch.get(i)
             if proof is not None:
-                disc_name, ordered_cases, default_addr = proof
-                out.append(f"switch ({disc_name}) {{")
-                for case_no, tgt in enumerate(ordered_cases):
-                    out.append(f"case {case_no}: goto L_{_hex(tgt)};")
-                out.append(f"default: goto L_{_hex(default_addr)};")
-                out.append("}")
+                out += _switch_lines(i)
             else:
                 cases = switch_cases.get(address) or []
                 labels = ", ".join(f"L_{_hex(t)}" for t in cases)
