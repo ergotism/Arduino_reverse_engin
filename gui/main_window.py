@@ -539,6 +539,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.git_widget.request_save_before_commit.connect(self._save_all_editors_for_git)
 
         toolbar = QToolBar("МК и панели")
+        self.toolbar_main = toolbar
         toolbar.setObjectName("toolbar_main")
         toolbar.setStyleSheet("QToolButton { padding: 3px 6px; font-size: 11px; }")
         self.addToolBar(toolbar)
@@ -557,6 +558,15 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.mcu_selector.setCurrentIndex(idx)
         self.mcu_selector.currentIndexChanged.connect(self._on_mcu_changed)
         toolbar.addWidget(self.mcu_selector)
+        toolbar.addSeparator()
+        # Автоанализ / пересборка ASM / AI — в верхний ряд: это главные действия
+        # над проектом, а не вторичные операции второго ряда.
+        self.act_t_static = toolbar.addAction(tr("tbtn_static"), self.action_static_analyze)
+        self.act_t_static.setToolTip(tr("btn_static_analyze"))
+        self.act_t_reasm = toolbar.addAction(tr("tbtn_reasm"), self.action_reasm_verify)
+        self.act_t_reasm.setToolTip(tr("btn_reasm_verify"))
+        self.act_t_ai = toolbar.addAction(tr("tbtn_ai"), self.action_ai_reconstruct)
+        self.act_t_ai.setToolTip(tr("btn_ai_reconstruct"))
         toolbar.addSeparator()
         self.act_t_git = toolbar.addAction(tr("btn_open_git"), self.action_open_git_window)
 
@@ -593,32 +603,39 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         toolbar_pipe.setStyleSheet("QToolButton { padding: 3px 6px; font-size: 11px; }")
         self.addToolBar(toolbar_pipe)
 
-        self.act_t_disasm = toolbar_pipe.addAction(tr("btn_disasm_verify"), self.action_disasm_verify)
-        self.act_t_static = toolbar_pipe.addAction(tr("btn_static_analyze"), self.action_static_analyze)
-        self.act_t_reasm = toolbar_pipe.addAction(tr("btn_reasm_verify"), self.action_reasm_verify)
-        self.act_t_ai = toolbar_pipe.addAction(tr("btn_ai_reconstruct"), self.action_ai_reconstruct)
-        self.act_t_compile = toolbar_pipe.addAction(tr("btn_compile_cpp"), self.action_compile_cpp)
-        self.act_t_verify_io = toolbar_pipe.addAction(tr("btn_verify_io"), self.action_verify_io)
-        # Создание скелетов и C++ — всегда видимые кнопки (страницы скелетов
-        # открываются по требованию, кнопки внутри них были недостижимы).
-        toolbar_pipe.addSeparator()
-        self.act_t_build_asm_skeleton = toolbar_pipe.addAction(
+        # Подписи тулбара короткие, полные тексты — в подсказках и меню:
+        # длинные подписи переполняли ряд, и кнопки справа обрезались.
+        self.act_t_disasm = toolbar_pipe.addAction(tr("tbtn_disasm"), self.action_disasm_verify)
+        self.act_t_disasm.setToolTip(tr("btn_disasm_verify"))
+        self.act_t_compile = toolbar_pipe.addAction(tr("tbtn_compile"), self.action_compile_cpp)
+        self.act_t_compile.setToolTip(tr("btn_compile_cpp"))
+        self.act_t_verify_io = toolbar_pipe.addAction(tr("tbtn_verify_io"), self.action_verify_io)
+        self.act_t_verify_io.setToolTip(tr("btn_verify_io"))
+        # Создание скелетов и C++ — отдельный ряд тулбара (страницы скелетов
+        # открываются по требованию, кнопки внутри них были недостижимы, а в
+        # общем ряду кнопки C++ уезжали за край окна).
+        self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
+        self.toolbar_generate = QToolBar("Скелеты и C++")
+        self.toolbar_generate.setObjectName("toolbar_generate")
+        self.toolbar_generate.setStyleSheet("QToolButton { padding: 3px 6px; font-size: 11px; }")
+        self.addToolBar(self.toolbar_generate)
+        self.act_t_build_asm_skeleton = self.toolbar_generate.addAction(
             tr("act_asm_skeleton"), lambda: self.action_build_skeletons(ASM_SKELETON_TAB))
         self.act_t_build_asm_skeleton.setToolTip(tr("tip_asm_skeleton"))
-        self.act_t_build_ir_skeleton = toolbar_pipe.addAction(
+        self.act_t_build_ir_skeleton = self.toolbar_generate.addAction(
             tr("act_ir_skeleton"), lambda: self.action_build_skeletons(IR_SKELETON_TAB))
         self.act_t_build_ir_skeleton.setToolTip(tr("tip_ir_skeleton"))
-        self.act_t_rizin_skeleton = toolbar_pipe.addAction(
-            tr("act_rizin_skeleton"), self.action_rizin_import)
+        self.act_t_rizin_skeleton = self.toolbar_generate.addAction(
+            tr("tbtn_rizin"), self.action_rizin_import)
         self.act_t_rizin_skeleton.setToolTip(tr("tip_rizin_skeleton"))
-        self.act_t_cpp_from_ir = toolbar_pipe.addAction(
+        self.act_t_cpp_from_ir = self.toolbar_generate.addAction(
             tr("btn_cpp_from_ir"), self.action_generate_cpp_from_ir)
         self.act_t_cpp_from_ir.setToolTip(tr("tip_cpp_from_ir"))
-        self.act_t_cpp_exact = toolbar_pipe.addAction(
+        self.act_t_cpp_exact = self.toolbar_generate.addAction(
             tr("btn_cpp_exact"), self.action_generate_cpp_exact)
         self.act_t_cpp_exact.setToolTip(tr("tip_cpp_exact"))
-        self.act_t_cpp_io = toolbar_pipe.addAction(
-            tr("btn_cpp_io"), self.action_generate_cpp_io)
+        self.act_t_cpp_io = self.toolbar_generate.addAction(
+            tr("tbtn_cpp_io"), self.action_generate_cpp_io)
         self.act_t_cpp_io.setToolTip(tr("tip_cpp_io"))
         self._pipeline_actions.extend([
             self.act_t_disasm,
@@ -926,18 +943,25 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_settings.setText(tr("menu_settings"))
         self.act_m_help.setText(tr("menu_help"))
 
-        self.act_t_disasm.setText(tr("btn_disasm_verify"))
-        self.act_t_static.setText(tr("btn_static_analyze"))
-        self.act_t_reasm.setText(tr("btn_reasm_verify"))
-        self.act_t_ai.setText(tr("btn_ai_reconstruct"))
-        self.act_t_compile.setText(tr("btn_compile_cpp"))
-        self.act_t_verify_io.setText(tr("btn_verify_io"))
+        self.act_t_disasm.setText(tr("tbtn_disasm"))
+        self.act_t_static.setText(tr("tbtn_static"))
+        self.act_t_reasm.setText(tr("tbtn_reasm"))
+        self.act_t_ai.setText(tr("tbtn_ai"))
+        self.act_t_compile.setText(tr("tbtn_compile"))
+        self.act_t_verify_io.setText(tr("tbtn_verify_io"))
+        for _act, _tip_key in ((self.act_t_disasm, "btn_disasm_verify"),
+                               (self.act_t_static, "btn_static_analyze"),
+                               (self.act_t_reasm, "btn_reasm_verify"),
+                               (self.act_t_ai, "btn_ai_reconstruct"),
+                               (self.act_t_compile, "btn_compile_cpp"),
+                               (self.act_t_verify_io, "btn_verify_io")):
+            _act.setToolTip(tr(_tip_key))
         self.act_t_build_asm_skeleton.setText(tr("act_asm_skeleton"))
         self.act_t_build_ir_skeleton.setText(tr("act_ir_skeleton"))
         self.act_t_rizin_skeleton.setText(tr("act_rizin_skeleton"))
         self.act_t_cpp_from_ir.setText(tr("btn_cpp_from_ir"))
         self.act_t_cpp_exact.setText(tr("btn_cpp_exact"))
-        self.act_t_cpp_io.setText(tr("btn_cpp_io"))
+        self.act_t_cpp_io.setText(tr("tbtn_cpp_io"))
         self.act_t_git.setText(tr("btn_open_git"))
 
         self.lbl_tab_asm.setText(tr("tab_asm"))

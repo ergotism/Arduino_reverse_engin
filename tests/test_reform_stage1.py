@@ -452,6 +452,16 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_cpp_from_ir is not None
         assert win.act_t_cpp_exact is not None
         assert win.act_t_cpp_io is not None
+        # кнопки генерации — в отдельном ряду тулбара (не уезжают за край окна)
+        assert win.toolbar_main.objectName() == "toolbar_main"
+        assert win.act_t_static in win.toolbar_main.actions()
+        assert win.act_t_reasm in win.toolbar_main.actions()
+        assert win.act_t_ai in win.toolbar_main.actions()
+        assert win.toolbar_generate.objectName() == "toolbar_generate"
+        gen_texts = [a.text() for a in win.toolbar_generate.actions() if a.text()]
+        assert len(gen_texts) == 6
+        assert win.act_t_cpp_from_ir in win.toolbar_generate.actions()
+        assert win.act_t_cpp_io in win.toolbar_generate.actions()
         assert win.act_m_build_ir_skeleton is not None
         assert win.arduino_overview is not None  # карта кода скетчей
         # верхняя панель: только модель МК, git и свёртка доков (без дублей меню «Файл»)
