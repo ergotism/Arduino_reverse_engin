@@ -600,11 +600,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_compile.setToolTip(tr("btn_compile_cpp"))
         self.act_t_verify_io = toolbar_pipe.addAction(tr("tbtn_verify_io"), self.action_verify_io)
         self.act_t_verify_io.setToolTip(tr("btn_verify_io"))
-        # Генерация скетчей — сюда же: в ряду «Скелеты и C++» на узких окнах
-        # они обрезались за краем (проверено на 960px).
-        self.act_t_arduino_generate = toolbar_pipe.addAction(
-            tr("tbtn_arduino"), self.action_arduino_generate)
-        self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
         # Создание скелетов и C++ — отдельный ряд тулбара (страницы скелетов
         # открываются по требованию, кнопки внутри них были недостижимы, а в
         # общем ряду кнопки C++ уезжали за край окна).
@@ -622,6 +617,19 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_rizin_skeleton = self.toolbar_generate.addAction(
             tr("tbtn_rizin"), self.action_rizin_import)
         self.act_t_rizin_skeleton.setToolTip(tr("tip_rizin_skeleton"))
+        # Скетч и представления C++ всех трёх треков (план v2) — в нижнем ряду.
+        self.act_t_arduino_generate = self.toolbar_generate.addAction(
+            tr("tbtn_arduino"), self.action_arduino_generate)
+        self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
+        self.act_t_cpp_strict = self.toolbar_generate.addAction(
+            tr("btn_cpp_strict_track"), self.action_show_strict_track)
+        self.act_t_cpp_strict.setToolTip(tr("tip_cpp_strict_track"))
+        self.act_t_cpp_heuristic = self.toolbar_generate.addAction(
+            tr("btn_cpp_heuristic_track"), self.action_show_heuristic_track)
+        self.act_t_cpp_heuristic.setToolTip(tr("tip_cpp_heuristic_track"))
+        self.act_t_pseudo_c = self.toolbar_generate.addAction(
+            tr("btn_pseudo_c_track"), self.action_show_pseudo_c_track)
+        self.act_t_pseudo_c.setToolTip(tr("tip_pseudo_c_track"))
         self._pipeline_actions.extend([
             self.act_t_disasm,
             self.act_t_static,
@@ -633,6 +641,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_build_ir_skeleton,
             self.act_t_rizin_skeleton,
             self.act_t_arduino_generate,
+            self.act_t_cpp_strict,
+            self.act_t_cpp_heuristic,
+            self.act_t_pseudo_c,
         ])
 
         self.dock_terminal.visibilityChanged.connect(self.btn_toggle_terminal.setChecked)
@@ -944,6 +955,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_rizin_skeleton.setText(tr("act_rizin_skeleton"))
         self.act_t_arduino_generate.setText(tr("tbtn_arduino"))
         self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
+        self.act_t_cpp_strict.setText(tr("btn_cpp_strict_track"))
+        self.act_t_cpp_strict.setToolTip(tr("tip_cpp_strict_track"))
+        self.act_t_cpp_heuristic.setText(tr("btn_cpp_heuristic_track"))
+        self.act_t_cpp_heuristic.setToolTip(tr("tip_cpp_heuristic_track"))
+        self.act_t_pseudo_c.setText(tr("btn_pseudo_c_track"))
+        self.act_t_pseudo_c.setToolTip(tr("tip_pseudo_c_track"))
         self.act_t_git.setText(tr("btn_open_git"))
 
         self.lbl_tab_asm.setText(tr("tab_asm"))
