@@ -1,0 +1,195 @@
+"""Native C++ lifter (план §8, PR-3): ir_native_cpp v1.
+
+Проверяются: классификация native_ok/native_partial/fallback_ir (гейты §8.3:
+ISR, reset, рекурсия, косвенные вызовы, указатели, timed-регистры, непокрытые
+инструкции), доказуемые условия ветвлений по образцу cp/cpi/tst, вызовы,
+push/pop-стек, статичная SRAM, именованные SFR, компилируемость (host g++),
+интеграция с emitter/evidence. Стабы программ — как в волнах API.
+"""
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+
+from core.analysis.arduino_emitter import emit_sketch
+from core.analysis.arduino_evidence import EvidenceBundle, build_evidence
+from core.analysis.avr_hardware_defs import get_hardware_defs
+from core.analysis.ir_native_cpp import (
+    STATUS_FALLBACK, STATUS_OK, STATUS_PARTIAL, lift_program,
+)
+
+
+def _stub(specs, mcu="atmega328p", f_cpu=16_000_000, reset_address=0):
+    records: dict[int, dict] = {}
+    functions: dict[int, SimpleNamespace] = {}
+    for entry, seq in specs:
+        addresses = []
+        for i, (mnemonic, operands) in enumerate(seq):
+            addr = entry + 2 * i
+            addresses.append(addr)
+            records[addr] = {"address": f"0x{addr:04X}", "mnemonic": mnemonic,
+                             "operands": operands, "size_bytes": 2, "successors": []}
+        functions[entry] = SimpleNamespace(
+            entry=entry, name=f"sub_{entry:04X}", addresses=addresses,
+            is_reset=False, is_isr=False, callees=set(), callers=set(),
+            indirect={}, tail_calls={})
+    return SimpleNamespace(mcu_type=mcu, f_cpu=f_cpu, reset_address=reset_address,
+                           functions=functions, vectors=[], records=records,
+                           flash={}, problems=[], indirect_targets={})
+
+
+def _sfr_addr(name, space):
+    defs = get_hardware_defs("atmega328p")
+    table = defs.io_regs if space == "io" else defs.mem_regs
+    addr = next(int(a) for a, info in table.items() if info.name == name)
+    return f"0x{addr:04X}"
+
+
+def _statuses(result):
+    return {s["entry"]: s for s in result.statuses}
+
+
+SIMPLE_SEQ = [  # 0x0100..0x010E, цель brlo — ret по 0x010E
+    ("ldi", ["r24", "0x05"]), ("mov", ["r22", "r24"]), ("add", ["r22", "r24"]),
+    ("subi", ["r22", "0x03"]), ("cpi", ["r22", "0x07"]), ("brlo", ["0x010E"]),
+    ("ldi", ["r22", "0xFF"]), ("ret", []),
+]
+
+
+def test_simple_function_lifts_ok_with_proven_branch():
+    prog = _stub([(0x0100, SIMPLE_SEQ)])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "r24 = 0x05;" in result.code
+    assert "r22 = (uint8_t)(r22 + r24);" in result.code
+    assert "if (r22 < 0x07) goto L_0x010E;" in result.code
+    assert "L_0x010E:" in result.code
+    assert result.code.count("return;") == 1
+
+
+def test_lift_is_deterministic():
+    prog = _stub([(0x0100, SIMPLE_SEQ)])
+    assert lift_program(prog).code == lift_program(prog).code
+
+
+def test_direct_and_tail_calls_lift():
+    prog = _stub([
+        (0x0100, [("rcall", ["0x0200"]), ("ret", [])]),
+        (0x0200, [("ldi", ["r24", "0x01"]), ("jmp", ["0x0300"])]),
+        (0x0300, [("ret", [])]),
+    ])
+    result = lift_program(prog)
+    code = result.code
+    assert "fn_0x0200();" in code
+    assert "fn_0x0300();" in code
+    assert all(s["status"] == STATUS_OK for s in result.statuses)
+
+
+def test_fallback_gates():
+    wdtcsr = _sfr_addr("WDTCSR", "mem")
+    prog = _stub([
+        (0x0000, [("ret", [])]),                                   # reset-вектор
+        (0x0100, [("icall", []), ("ret", [])]),                    # косвенный вызов
+        (0x0200, [("rcall", ["0x0200"]), ("ret", [])]),            # рекурсия
+        (0x0300, [("ld", ["r24", "Z+"]), ("ret", [])]),            # указатель
+        (0x0400, [("sts", [wdtcsr, "r24"]), ("ret", [])]),         # timed-регистр
+        (0x0500, [("reti", [])]),                                  # ISR (флаг ниже)
+        (0x0600, [("frobnicate", ["r24"]), ("ret", [])]),          # непокрытая
+    ])
+    prog.functions[0x0500].is_isr = True
+    result = lift_program(prog)
+    by_entry = _statuses(result)
+    assert by_entry["0x0000"]["status"] == STATUS_FALLBACK
+    assert "reset" in by_entry["0x0000"]["reason"]
+    assert "косвенный" in by_entry["0x0100"]["reason"]
+    assert "рекурсия" in by_entry["0x0200"]["reason"]
+    assert "указателю" in by_entry["0x0300"]["reason"]
+    assert "timed" in by_entry["0x0400"]["reason"]
+    assert "ISR" in by_entry["0x0500"]["reason"]
+    assert "непокрытая" in by_entry["0x0600"]["reason"]
+    # fallback-тела не эмитятся функциями — только комментарии
+    assert "static void fn_0x0100(void);" not in result.code
+    assert "fallback_ir — косвенный" in result.code
+
+
+def test_partial_for_unlifted_insns_and_unproven_branch():
+    prog = _stub([(0x0100, [
+        ("lpm", ["r24", "Z"]), ("brlo", ["0x0106"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+    assert "TODO(native): lpm" in result.code
+    assert "TODO(native): brlo" in result.code
+    assert "static void fn_0x0100(void)" in result.code  # тело есть, compilable-форма
+
+
+def test_branch_pattern_invalidated_by_operand_rewrite():
+    # cpi r22,7; mov r22,r24; brlo — образец сброшен перезаписью r22
+    prog = _stub([(0x0100, [
+        ("cpi", ["r22", "0x07"]), ("mov", ["r22", "r24"]),
+        ("brlo", ["0x0108"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    assert "if (r22 < 0x07)" not in result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+
+
+def test_push_pop_stack_and_static_sram_globals():
+    prog = _stub([(0x0100, [
+        ("push", ["r24"]), ("lds", ["r24", "0x0100"]),
+        ("sts", ["0x0101", "r24"]), ("pop", ["r22"]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "__native_push(r24);" in result.code
+    assert "r22 = __native_pop();" in result.code
+    assert "static uint8_t __sram_0x0100;" in result.code
+    assert "__sram_0x0101 = r24;" in result.code
+
+
+def test_named_sfr_io_assignment():
+    portb = _sfr_addr("PORTB", "io")
+    prog = _stub([(0x0100, [
+        ("out", [portb, "r24"]), ("in", ["r24", portb]), ("ret", []),
+    ])])
+    result = lift_program(prog)
+    assert "PORTB = r24;" in result.code
+    assert "r24 = PORTB;" in result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+
+
+@pytest.mark.skipif(shutil.which("g++") is None, reason="нет host g++")
+def test_lifted_code_compiles_on_host(tmp_path):
+    prog = _stub([(0x0100, SIMPLE_SEQ)])
+    code = lift_program(prog).code + "\nint main(void) { return 0; }\n"
+    src = tmp_path / "lifted.cpp"
+    src.write_text(code, encoding="utf-8")
+    proc = subprocess.run(["g++", "-std=c++17", "-fsyntax-only", str(src)],
+                          capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_emitter_integration_and_evidence_roundtrip():
+    prog = _stub([(0x0100, SIMPLE_SEQ)])
+    evidence = build_evidence(prog, "", mcu_type="atmega328p", f_cpu=16_000_000)
+    result = emit_sketch(evidence, project_name="demo", program=prog)
+    assert "static void fn_0x0100(void)" in result.native_code
+    assert evidence.native_status
+    assert evidence.native_status[0]["status"] == STATUS_OK
+    restored = EvidenceBundle.from_dict(evidence.to_dict())
+    assert restored.native_status == evidence.native_status
+
+
+def test_emitter_without_program_unchanged():
+    prog = _stub([(0x0100, SIMPLE_SEQ)])
+    evidence = build_evidence(prog, "", mcu_type="atmega328p", f_cpu=16_000_000)
+    result = emit_sketch(evidence, project_name="demo")
+    assert "static void fn_0x0100(void)" not in result.native_code
+    assert evidence.native_status == []
+
+
+def test_empty_program_lifts_to_header_only():
+    result = lift_program(_stub([]))
+    assert result.statuses == []
+    assert "функций нет" in result.code

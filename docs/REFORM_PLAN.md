@@ -61,14 +61,18 @@ original.hex ─► firmware.asm ─► IR ─► evidence.json ─┬─► ske
 | R5 | Отладчик и системный монитор: ядро `core/debugger.py` (breakpoints, step/step-over/step-out, call stack, watch, coverage ветвей) поверх `avr_executor`; `core/system_monitor.py` (снапшоты регистров/флагов/SP/PC/памяти, история, diff); док «Отладка и монитор» в GUI | ✅ ядро+GUI-оболочка |
 | R6 | Графы как виды одного графа: `core/analysis/flow_graphs.py` — граф вызовов с корнями прерываний, граф прерываний (вектор→обработчик→вызовы), блок-схема функции (базовые блоки CFG); переключение режимов в существующем `GraphWidget` | ✅ код+тесты |
 | R7 | SimulIDE-мастер для скетча: сценарий из evidence (каналы/входы/UART только из конкретной схемы пользователя), same-HEX контроль, отчёт в реестр артефактов. Расширение каталога API (волна 2–3: `pulseIn/shiftOut/tone`, `Wire/SPI/EEPROM/Servo`) пробами | ✅ код+тесты |
-| R8 | Волны API 2–3 по регистрам (PR-6): `SPI.begin/transfer`, `Wire.begin/setClock`, `EEPROM.read/write` — pattern-детекторы с генерацией при доказанных аргументах; `tone` (hint), `Servo`/`attachInterrupt` (fingerprint) — без генерации вызовов. `pulseIn/shiftOut/shiftIn/SoftwareSerial` — компиляторные пробы по §7.1: инструмент `tools/build_arduino_api_catalog.py` + CI; каталог собран настоящим тулчейном в CI (run 52325773243, артефакт), рантайм-детектор каталога с генерацией доказанных вызовов реализован (`tests/test_api_catalog_detector.py`); осталось скачать артефакт → `core/analysis/arduino_catalog.json` отдельным PR (см. docs/new_api_waves_2_3.md, docs/new_arduino_api_probes.md) | ✅ код+тесты; каталог — артефакт CI |
+| R8 | Волны API 2–3 по регистрам (PR-6): `SPI.begin/transfer`, `Wire.begin/setClock`, `EEPROM.read/write` — pattern-детекторы с генерацией при доказанных аргументах; `tone` (hint), `Servo`/`attachInterrupt` (fingerprint) — без генерации вызовов. `pulseIn/shiftOut/shiftIn/SoftwareSerial` — компиляторные пробы по §7.1: инструмент `tools/build_arduino_api_catalog.py` + CI; каталог собран настоящим тулчейном в CI (run 52325773243, артефакт), рантайм-детектор каталога с генерацией доказанных вызовов реализован (`tests/test_api_catalog_detector.py`), каталог в репозитории (`core/analysis/arduino_catalog.json`; см. docs/new_api_waves_2_3.md, docs/new_arduino_api_probes.md) | ✅ код+тесты; каталог в репозитории |
 
-Native C++ lifter (читаемый C++ без виртуальной AVR для доказанных функций,
-`ir_native_cpp.py` по плану §8) — следующий шаг: сначала классификация
-функций и честный fallback в IR/exact, затем структурирование по фикстурам.
-Там же — компиляторные пробы pulseIn/shiftOut/shiftIn на двух FQBN, когда
-будет доступен arduino-cli с ядром (в песочнице его нет).
-Никакого «универсального декомпилятора» не обещается.
+Native C++ lifter (`ir_native_cpp.py` по плану §8) — v1 готов: классификация
+`native_ok | native_partial | fallback_ir` с гейтами §8.3 (ISR/reset/рекурсия/
+косвенные вызовы/указатели/timed-регистры), goto-блоки с доказуемыми условиями
+по образцу cp/cpi/tst, push/pop-стек, SRAM-глобалы, именованные SFR; статусы —
+в evidence и в native.cpp, лифт компилируется (host g++, тест). Дальше по §8:
+dataflow-переменные вместо rN-моделей и структурирование CFG (обобщение
+`ir_structured_loops.py`) — по фикстурам. Компиляторные пробы §7.1 для
+pulseIn/shiftOut/shiftIn/SoftwareSerial — собраны CI, каталог в репозитории,
+детектор активен (R8-строка выше). Никакого «универсального декомпилятора»
+не обещается.
 
 ## 4. Маршрут пользователя (целевая простота)
 

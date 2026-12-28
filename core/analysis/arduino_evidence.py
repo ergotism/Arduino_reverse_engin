@@ -884,6 +884,7 @@ class EvidenceBundle:
     unresolved_pins: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    native_status: list[dict[str, Any]] = field(default_factory=list)  # §8 lifter
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -904,6 +905,7 @@ class EvidenceBundle:
             "unresolved_pins": self.unresolved_pins,
             "conflicts": self.conflicts,
             "notes": self.notes,
+            **({"native_status": self.native_status} if self.native_status else {}),
         }
 
     @classmethod
