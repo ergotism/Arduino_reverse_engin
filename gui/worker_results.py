@@ -525,6 +525,30 @@ class WorkerResultsMixin:
                     + f"Отчёт: {res['report_path']}" + terminal_evidence)
             self.statusBar().showMessage(title)
 
+        elif w_type == "simulide_sketch_verify":
+            verdict = str(res.get("verdict") or "NOT_VERIFIED")
+            report_path = str(res.get("report_path") or "")
+            detail = str(res.get("detail") or "")
+            if verdict == "PASS":
+                title = "SimulIDE: скетч — выбранные наблюдения совпали"
+                QMessageBox.information(
+                    self, title,
+                    detail + "\n\nЭто совпадение выбранных каналов/UART на одной схеме "
+                    "и сценарии, а не доказательство полной эквивалентности."
+                    f"\n\nОтчёт: {report_path}")
+            elif verdict == "FAIL":
+                title = "SimulIDE: скетч — различия наблюдений"
+                QMessageBox.warning(
+                    self, title,
+                    detail + f"\n\nОтчёт пары: {res.get('pair_report_path', '')}"
+                    f"\nОтчёт мастера: {report_path}")
+            else:
+                title = "SimulIDE: скетч — не проверено (NOT_VERIFIED)"
+                QMessageBox.warning(
+                    self, title,
+                    detail + f"\n\nОтчёт: {report_path}")
+            self.statusBar().showMessage(f"Проверка скетча в SimulIDE: {verdict}")
+
         elif w_type == "simulide_vcd_compare":
             report = res["report"]
             mismatches = report["mismatches"]

@@ -261,6 +261,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_simulide_auto = self.tools_menu.addAction("Автотест I/O (управляемая SimulIDE)…", self.action_auto_verify_simulide)
         self.act_m_simulide_auto_edit = self.tools_menu.addAction(
             "Изменить сценарий I/O и запустить…", lambda: self.action_auto_verify_simulide(edit=True))
+        self.act_m_simulide_sketch = self.tools_menu.addAction(
+            tr("menu_arduino_simulide_sketch"), self.action_verify_sketch_simulide)
         self.tools_menu.addSeparator()
         self.act_m_import_sym = self.tools_menu.addAction(tr("btn_import_symbols"), self.action_import_symbols)
         self.act_m_load_desc = self.tools_menu.addAction(tr("btn_load_device_desc"), self.action_load_device_desc)
@@ -297,6 +299,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_m_simulide_vcd,
             self.act_m_simulide_auto,
             self.act_m_simulide_auto_edit,
+            self.act_m_simulide_sketch,
         ])
 
         self.act_m_settings = menu.addAction(tr("menu_settings"), self.open_settings)
@@ -925,6 +928,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_arduino_evidence.setText(tr("menu_arduino_evidence"))
         self.act_m_arduino_generate.setText(tr("menu_arduino_generate"))
         self.act_m_arduino_compile.setText(tr("menu_arduino_compile"))
+        self.act_m_simulide_sketch.setText(tr("menu_arduino_simulide_sketch"))
         self.act_m_auto_reconstruct.setText(tr("menu_auto_reconstruct"))
         self.dock_debugger.setWindowTitle(tr("dock_debugger"))
         self.btn_toggle_debugger.setToolTip(tr("dock_debugger"))
@@ -2115,6 +2119,135 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             runner=runner, circuit=setup[0], circ_id=setup[1], mcu_type=self.current_mcu,
             original_hex=original, reconstructed_hex=reconstructed, scenario=scenario,
             output_dir=self.current_project_dir / "verification" / "simulide")
+
+    def action_verify_sketch_simulide(self):
+        """R7: SimulIDE-пары оригинал vs HEX сгенерированного скетча.
+
+        Сценарий собирается мастером только из evidence.json и выбранной
+        схемы пользователя (канал не выдумывается, схема не правится);
+        цифровые входы/UART-строки берутся из необязательных JSON-файлов
+        рядом со сценариями, если пользователь их положил.
+        """
+        if not self.current_project_dir:
+            QMessageBox.warning(self, "SimulIDE: проверка скетча", "Сначала откройте проект.")
+            return
+        original = self.pm.get_original_firmware_path()
+        if original is None:
+            QMessageBox.warning(self, "SimulIDE: проверка скетча", "В проекте не найден оригинал прошивки.")
+            return
+        from core.arduino_compiler import stale_sketch_reason
+        from core.mcu_profiles import board_fqbn
+
+        sketch_dir = self.pm.get_sketch_dir(self.current_project_dir.name)
+        output_dir = self.current_project_dir / "verification" / "arduino" / "output"
+        original_sha = str(self.pm.get_metadata().get("sha256") or "")
+        fqbn = board_fqbn(self.current_board_id or "") or None
+        candidate = None
+        newest_reason = "HEX скетча не найден."
+        hexes = sorted(output_dir.glob("*.hex"), key=lambda p: p.stat().st_mtime, reverse=True) \
+            if output_dir.is_dir() else []
+        for hex_path in hexes:
+            reason = stale_sketch_reason(hex_path, sketch_dir, fqbn=fqbn,
+                                         original_sha256=original_sha or None)
+            if reason is None:
+                candidate = hex_path
+                break
+            newest_reason = reason
+        if candidate is None:
+            QMessageBox.warning(
+                self, "SimulIDE: проверка скетча",
+                f"Нет свежего HEX сгенерированного скетча: {newest_reason}\n"
+                "Сначала выполните «Arduino: собрать скетч» во вкладке Arduino.")
+            return
+        evidence_path = (sketch_dir / "evidence.json") if sketch_dir else None
+        if evidence_path is None or not evidence_path.is_file():
+            QMessageBox.warning(
+                self, "SimulIDE: проверка скетча",
+                "Нет evidence.json сгенерированного скетча. Сначала выполните "
+                "«Arduino: офлайн-анализ доказательств» или «Сгенерировать скетч».")
+            return
+        try:
+            from core.analysis.arduino_evidence import EvidenceBundle
+            evidence = EvidenceBundle.from_dict(
+                json.loads(evidence_path.read_text(encoding="utf-8")))
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "SimulIDE: проверка скетча", f"Не читается evidence.json: {exc}")
+            return
+        if evidence.firmware_sha256 and original_sha and evidence.firmware_sha256 != original_sha:
+            QMessageBox.warning(
+                self, "SimulIDE: проверка скетча",
+                "evidence.json относится к другой прошивке (SHA не совпадает с оригиналом проекта). "
+                "Пересоберите доказательства и скетч.")
+            return
+        setup = self._simulide_setup()
+        if not setup:
+            return
+        runner = str(config.get("simulide_automation_runner", "") or "")
+        if not Path(runner).is_file():
+            QMessageBox.warning(self, "Управляемая SimulIDE не настроена",
+                "Обычная SimulIDE 1.1.0-SR2 не реализует протокол автоматизации IDE. "
+                "Укажите путь к отдельной управляемой сборке в Настройках; "
+                "штатный simulide.exe не является таким runner.")
+            return
+        sim_dir = self.current_project_dir / "verification" / "simulide"
+        input_events: list = []
+        serial_inputs = None
+        required_outputs = None
+        try:
+            inputs_file = sim_dir / "sketch_inputs.json"
+            if inputs_file.is_file():
+                loaded = json.loads(inputs_file.read_text(encoding="utf-8"))
+                input_events = loaded if isinstance(loaded, list) else []
+            serial_file = sim_dir / "sketch_serial_inputs.json"
+            if serial_file.is_file():
+                loaded = json.loads(serial_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    serial_inputs = loaded.get("inputs") or None
+                    required_outputs = loaded.get("required_outputs") or None
+                elif isinstance(loaded, list):
+                    serial_inputs = loaded or None
+        except (ValueError, OSError) as exc:
+            QMessageBox.warning(self, "SimulIDE: проверка скетча", f"Не читается JSON входов: {exc}")
+            return
+        try:
+            from core.emulator.simulide_inspector import inspect_circuit
+            from core.emulator.simulide_sketch_verify import (
+                SketchVerifyError, build_scenario_from_evidence)
+            scenario, proposal = build_scenario_from_evidence(
+                evidence, inspect_circuit(setup[0]), setup[1],
+                duration_s=2.0, tolerance_s=0.01,
+                input_events=input_events, serial_inputs=serial_inputs,
+                required_outputs=required_outputs)
+        except (SketchVerifyError, ValueError, OSError) as exc:
+            QMessageBox.warning(self, "SimulIDE: проверка скетча",
+                                f"Сценарий не собран (NOT_VERIFIED): {exc}")
+            return
+        lines = [
+            f"Оригинал: {original.name}",
+            f"Кандидат: {candidate.name} (свежий, по манифесту сборки)",
+            f"Схема: {Path(setup[0]).name}, MCU {setup[1]}",
+            f"Каналов ({len(proposal['channels'])}): {', '.join(sorted(proposal['channels']))}",
+        ]
+        lines += [f"Пропущен пин {s['pin']}: {s['why']}" for s in proposal["skipped_pins"]]
+        lines += [f"· {note}" for note in proposal["notes"]]
+        if proposal.get("serial"):
+            lines.append(f"UART: SerialTerm {proposal['serial']['terminal_id']} @ {proposal['serial']['baudrate']}")
+        lines.append("Длительность 2 с, допуск фронта 10 мс. Схема не изменяется; "
+                     "цифровые входы — только из sketch_inputs.json (Voltage Source), "
+                     "UART-строки — только из sketch_serial_inputs.json, если они заданы.")
+        answer = QMessageBox.question(
+            self, "SimulIDE: проверка скетча", "\n".join(lines),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No)
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._start_worker(
+            "simulide_sketch_verify", "Проверка скетча в управляемой SimulIDE…",
+            runner=runner, circuit=setup[0], circ_id=setup[1], mcu_type=self.current_mcu,
+            original_hex=str(original), candidate_hex=str(candidate),
+            scenario=scenario, proposal=proposal,
+            output_dir=str(sim_dir / "sketch"),
+            project_dir=str(self.current_project_dir))
 
     def action_compare_simulide_vcd(self):
         """Compare recorded channels without assuming pin names or board type."""

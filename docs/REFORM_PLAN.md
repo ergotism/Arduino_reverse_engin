@@ -60,7 +60,7 @@ original.hex ─► firmware.asm ─► IR ─► evidence.json ─┬─► ske
 | R4 | Последовательный конвейер реконструкции: ASM round-trip → статика → пины → evidence → генерация → сборка → отчёт; headless CLI `tools/reconstruct.py` и кнопка в GUI; реестр артефактов проекта | ✅ код+тесты |
 | R5 | Отладчик и системный монитор: ядро `core/debugger.py` (breakpoints, step/step-over/step-out, call stack, watch, coverage ветвей) поверх `avr_executor`; `core/system_monitor.py` (снапшоты регистров/флагов/SP/PC/памяти, история, diff); док «Отладка и монитор» в GUI | ✅ ядро+GUI-оболочка |
 | R6 | Графы как виды одного графа: `core/analysis/flow_graphs.py` — граф вызовов с корнями прерываний, граф прерываний (вектор→обработчик→вызовы), блок-схема функции (базовые блоки CFG); переключение режимов в существующем `GraphWidget` | ✅ код+тесты |
-| R7 | SimulIDE-мастер для скетча: сценарий из evidence (каналы/входы/UART только из конкретной схемы пользователя), same-HEX контроль, отчёт в реестр артефактов. Расширение каталога API (волна 2–3: `pulseIn/shiftOut/tone`, `Wire/SPI/EEPROM/Servo`) пробами | ⏳ следующий шаг |
+| R7 | SimulIDE-мастер для скетча: сценарий из evidence (каналы/входы/UART только из конкретной схемы пользователя), same-HEX контроль, отчёт в реестр артефактов. Расширение каталога API (волна 2–3: `pulseIn/shiftOut/tone`, `Wire/SPI/EEPROM/Servo`) пробами | ✅ код+тесты (мастер; волны API — дальше) |
 
 Native C++ lifter (читаемый C++ без виртуальной AVR для доказанных функций,
 `ir_native_cpp.py` по плану §8) — часть R3/R7: сначала классификация функций
