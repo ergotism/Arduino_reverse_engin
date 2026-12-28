@@ -18,11 +18,20 @@ from core.pipeline import PipelineOptions, ReconstructionPipeline
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
 from core.verification.sketch_ready import (
-    LABEL_NOT_READY, LABEL_READY, build_ready_sketch,
+    LABEL_NOT_READY, LABEL_READY, _fmt_addr_list, build_ready_sketch,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ir_timer_table.asm"
 F_CPU = 16_000_000
+
+
+def test_fmt_addr_list_truncates_long_lists():
+    # шапка скетча не должна перечислять все 90 непроверенных функций
+    text = _fmt_addr_list([0x1000 + i * 4 for i in range(90)])
+    assert "0x1000" in text
+    assert "и ещё 82" in text
+    assert text.count("0x") == 8
+    assert _fmt_addr_list([0x006C, 0x0094]) == "0x006C, 0x0094"
 _HAVE_GPP = shutil.which("g++") is not None
 needs_z3_gpp = pytest.mark.skipif(not (_HAVE_Z3 and _HAVE_GPP),
                                   reason="нужны z3 и хост-g++")
