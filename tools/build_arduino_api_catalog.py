@@ -106,7 +106,10 @@ PROBE_SKETCHES: dict[str, dict] = {
     },
     "__empty__": {
         "source": "void setup() {}\nvoid loop() {}\n",
-        "symbols": ["setup", "loop"],
+        # Пустые setup/loop компилятор выбрасывает (gc-sections/LTO) — символов нет;
+        # собираем все кодовые символы .text как «не-API» контрольный состав.
+        "symbols": [],
+        "collect_all_code_symbols": True,
     },
 }
 
@@ -405,6 +408,8 @@ def build_catalog(*, arduino_cli: str, arduino_data: Path | None,
                 # Только кодовые символы: objdump-заголовки есть лишь у функций
                 # в .text; статические данные класса (active_object и т. п.) отсекаются.
                 wanted += sorted(n for n in header_names if substring in n)
+            if probe.get("collect_all_code_symbols"):
+                wanted += sorted(header_names)
             missing = [s for s in probe.get("symbols") or [] if s not in symbols]
             if missing:
                 similar = [s for s in symbols
