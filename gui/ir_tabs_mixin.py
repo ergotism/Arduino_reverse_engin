@@ -142,6 +142,13 @@ class IrTabsMixin:
             "graph": (graph_widget, tr("tab_graph"), ""),
             "notes": (self._make_notes_page(theme_name), tr("tab_notes"), ""),
         }
+        # Виджеты пула до первого добавления во вкладки не должны висеть детьми
+        # окна в (0, 0) с дефолтной геометрией: StringsWidget/HexEntropyWidget
+        # перекрывали menu bar («Файл»/«Правка») и перехватывали клики и
+        # клавиатурный фокус (поле поиска строк). QTabWidget сам показывает
+        # страницу при addTab и прячет при removeTab.
+        for _pool_widget, _t, _tip in self._page_specs.values():
+            _pool_widget.hide()
         self._open_pages: dict = {}
         placeholder = self._make_page_placeholder()
         self._page_placeholders.append(placeholder)
