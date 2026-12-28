@@ -17,7 +17,6 @@ from core.analysis import (
     FunctionRecord,
     StaticAnalysisPipeline,
     analyze_function_dataflow,
-    generate_c_skeleton,
     get_hardware_defs,
 )
 from core.analysis.dataflow import TOP, UNDEF, get_pair_const
@@ -456,33 +455,6 @@ def test_progmem_table_and_string_via_lpm(tmp_path: Path):
     assert "pgm_table_0200" not in types  # строка, а не бинарная таблица
     assert any(x["kind"] == "data" for x in db.get_xrefs("0x0180"))
     assert any(x["kind"] == "string" for x in db.get_xrefs("0x0200"))
-
-
-def test_c_skeleton_includes_types_progmem_and_prototypes():
-    db = AnalysisDB(mcu_type="atmega328p")
-    _reg_fn(db, 0x0020, "__vector_16")
-    _reg_fn(db, 0x0040, "sub_0040")
-    _reg_fn(db, 0x0060, "sub_0060")
-    _reg_fn(db, 0x0080, "main")
-
-    db.set_function_name(0x0040, "uart0_putc", layer="auto")
-    db.set_function_summary(0x0040, "Отправка байта", prototype="void uart0_putc(uint8_t ch)", layer="auto")
-    db.set_function_summary(0x0060, "Чтение АЦП", prototype="uint16_t sub_0060(void)", layer="auto")
-    db.set_function_summary(0x0060, "Чтение АЦП", prototype="uint16_t sub_0060(uint8_t ch)", layer="user")
-
-    db.define_type("sram_0120_t", "struct sram_0120_t {\n    uint16_t field_00;\n};", layer="auto")
-    db.define_type("pgm_table_0180", "static const uint8_t pgm_table_0180[2] PROGMEM = { 0x3F, 0x06 };", layer="auto")
-    db.set_variable_name(0x0120, "g_struct_0120", var_type="struct sram_0120_t", layer="auto")
-
-    skel = generate_c_skeleton(db, mcu_type="atmega328p")
-    assert "#include <avr/pgmspace.h>" in skel
-    assert "struct sram_0120_t {" in skel
-    assert "static const uint8_t pgm_table_0180[2] PROGMEM" in skel
-    assert "struct sram_0120_t g_struct_0120;" in skel
-    assert "static void uart0_putc(uint8_t ch);" in skel
-    assert "static uint16_t sub_0060(uint8_t ch) {" in skel  # user победил auto
-    assert "return 0;" in skel
-    assert "ISR(__vector_16) {" in skel
 
 
 def test_non_avr_and_oversized_function_safety():

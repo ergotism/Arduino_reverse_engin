@@ -24,7 +24,6 @@ from core.analysis import (
     apply_subtraction_to_db,
     diff_disasm_functions,
     diff_firmware_files,
-    generate_c_skeleton,
     import_symbols_file,
     load_device_description,
     parse_atdf,
@@ -168,9 +167,6 @@ def test_signature_matching_mnemonic_bytes_and_json(tmp_path: Path):
     assert db.resolve_function_name(0x00A0)["name"] == "my_magic_42"
     assert "void *memcpy(" in db.resolve_function_prototype(0x0040)["prototype"]
 
-    skel = generate_c_skeleton(db, mcu_type="atmega328p")
-    assert "static void * memcpy(" in skel or "static void *memcpy(" in skel
-    assert "return 0;" in skel
 
 
 def test_import_elf_avr_and_arm_and_layer_priority(tmp_path: Path):
@@ -208,9 +204,6 @@ def test_import_elf_avr_and_arm_and_layer_priority(tmp_path: Path):
     assert db.resolve_function_name(0x00C0)["name"] == "foo_isra_0"
     assert db.resolve_function_name(0x00C0)["layer"] == "imported"
 
-    skel = generate_c_skeleton(db, mcu_type="atmega328p")
-    assert "uint8_t g_buf[16];" in skel
-    assert "uint32_t timer0_millis;" in skel
 
     assert db.can_undo
     db.undo()

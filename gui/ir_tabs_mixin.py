@@ -509,7 +509,6 @@ class IrTabsMixin:
             self.main_tabs.setTabText(gidx, tr("tab_graph"))
         self.btn_arduino_evidence.setText(tr("btn_arduino_evidence"))
         self.btn_arduino_generate.setText(tr("btn_arduino_generate"))
-        self.btn_arduino_semantic.setText(tr("btn_arduino_semantic"))
         self.btn_arduino_compile.setText(tr("btn_arduino_compile"))
         self._update_arduino_board_label()
         self.btn_build_asm_skeleton.setText(tr("btn_build_skeletons"))
@@ -737,15 +736,11 @@ class IrTabsMixin:
         self.btn_arduino_generate = QPushButton(tr("btn_arduino_generate"))
         self.btn_arduino_generate.setToolTip(tr("tip_arduino_tab"))
         self.btn_arduino_generate.clicked.connect(lambda _=False: self.action_arduino_generate())
-        self.btn_arduino_semantic = QPushButton(tr("btn_arduino_semantic"))
-        self.btn_arduino_semantic.setToolTip(tr("tip_arduino_tab"))
-        self.btn_arduino_semantic.clicked.connect(
-            lambda _=False: self.action_arduino_generate_semantic())
         self.btn_arduino_compile = QPushButton(tr("btn_arduino_compile"))
         self.btn_arduino_compile.setToolTip(tr("tip_arduino_tab"))
         self.btn_arduino_compile.clicked.connect(lambda _=False: self.action_arduino_compile())
         for button in (self.btn_arduino_evidence, self.btn_arduino_generate,
-                       self.btn_arduino_semantic, self.btn_arduino_compile):
+                       self.btn_arduino_compile):
             button.setStyleSheet("padding: 1px 6px; font-size: 11px;")
             header.addWidget(button)
         self.lbl_arduino_board = QLabel()
@@ -787,7 +782,7 @@ class IrTabsMixin:
         layout.addLayout(arduino_body, 1)
         self._pipeline_actions.extend([
             self.btn_arduino_evidence, self.btn_arduino_generate,
-            self.btn_arduino_semantic, self.btn_arduino_compile])
+            self.btn_arduino_compile])
         return page
 
     def _update_arduino_board_label(self) -> None:
@@ -831,13 +826,6 @@ class IrTabsMixin:
             QMessageBox.information(self, tr("tab_arduino"), tr("ph_arduino"))
             return
         self._start_worker("arduino_generate", tr("status_arduino_generated"), **self._arduino_kwargs())
-
-    def action_arduino_generate_semantic(self) -> None:
-        """Семантический скетч: тело loop() — догадки по шаблонам (UNVERIFIED)."""
-        if not self._get_raw_asm().strip():
-            QMessageBox.information(self, tr("tab_arduino"), tr("ph_arduino"))
-            return
-        self._start_worker("arduino_semantic", tr("status_arduino_semantic"), **self._arduino_kwargs())
 
     def action_arduino_compile(self) -> None:
         from core.mcu_profiles import board_fqbn

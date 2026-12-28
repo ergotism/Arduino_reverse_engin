@@ -653,20 +653,6 @@ class WorkerResultsMixin:
                 QMessageBox.warning(self, tr("btn_arduino_generate"),
                                     "\n".join(str(p) for p in problems[:5]))
 
-        elif w_type == "arduino_semantic":
-            code = str(res.get("ino_code") or "")
-            if code:
-                self._set_arduino_texts(code)
-                self._show_arduino_tab()
-            self._refresh_project_files()
-            self.statusBar().showMessage(
-                f"{tr('status_arduino_semantic')} Догадок: {len(res.get('idioms') or [])}")
-            problems = res.get("problems") or []
-            if problems:
-                QMessageBox.warning(
-                    self, tr("btn_arduino_semantic"),
-                    "\n".join(str(p) for p in problems[:5]))
-
         elif w_type == "arduino_compile":
             if res.get("success"):
                 hex_path = res.get("hex_path") or ""

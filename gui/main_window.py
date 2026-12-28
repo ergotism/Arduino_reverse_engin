@@ -27,7 +27,6 @@ from core.ai.firmware_agent import FirmwareAgent
 from core.analysis.analysis_db import AnalysisDB
 from core.analysis.asm_reachability import analyze_asm_reachability
 from core.analysis.binary_inspector import BinaryInspector
-from core.analysis.c_skeleton import is_analysis_skeleton_source
 from core.analysis.code_tools import extract_cpp_outline, find_cpp_definition
 from core.analysis.device_desc import DeviceDescription, load_device_description
 from core.analysis.firmware_diff import FunctionDiffReport, apply_subtraction_to_db
@@ -236,8 +235,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             tr("menu_arduino_evidence"), self.action_arduino_evidence)
         self.act_m_arduino_generate = self.tools_menu.addAction(
             tr("menu_arduino_generate"), self.action_arduino_generate)
-        self.act_m_arduino_semantic = self.tools_menu.addAction(
-            tr("menu_arduino_semantic"), self.action_arduino_generate_semantic)
         self.act_m_arduino_compile = self.tools_menu.addAction(
             tr("menu_arduino_compile"), self.action_arduino_compile)
         self.act_m_auto_reconstruct = self.tools_menu.addAction(
@@ -608,9 +605,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_arduino_generate = toolbar_pipe.addAction(
             tr("tbtn_arduino"), self.action_arduino_generate)
         self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
-        self.act_t_arduino_semantic = toolbar_pipe.addAction(
-            tr("tbtn_arduino_semantic"), self.action_arduino_generate_semantic)
-        self.act_t_arduino_semantic.setToolTip(tr("menu_arduino_semantic"))
         # Создание скелетов и C++ — отдельный ряд тулбара (страницы скелетов
         # открываются по требованию, кнопки внутри них были недостижимы, а в
         # общем ряду кнопки C++ уезжали за край окна).
@@ -639,7 +633,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_build_ir_skeleton,
             self.act_t_rizin_skeleton,
             self.act_t_arduino_generate,
-            self.act_t_arduino_semantic,
         ])
 
         self.dock_terminal.visibilityChanged.connect(self.btn_toggle_terminal.setChecked)
@@ -951,8 +944,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_rizin_skeleton.setText(tr("act_rizin_skeleton"))
         self.act_t_arduino_generate.setText(tr("tbtn_arduino"))
         self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
-        self.act_t_arduino_semantic.setText(tr("tbtn_arduino_semantic"))
-        self.act_t_arduino_semantic.setToolTip(tr("menu_arduino_semantic"))
         self.act_t_git.setText(tr("btn_open_git"))
 
         self.lbl_tab_asm.setText(tr("tab_asm"))
@@ -970,7 +961,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_build_ir_skeleton.setText(tr("act_ir_skeleton"))
         self.act_m_arduino_evidence.setText(tr("menu_arduino_evidence"))
         self.act_m_arduino_generate.setText(tr("menu_arduino_generate"))
-        self.act_m_arduino_semantic.setText(tr("menu_arduino_semantic"))
         self.act_m_arduino_compile.setText(tr("menu_arduino_compile"))
         self.act_m_simulide_sketch.setText(tr("menu_arduino_simulide_sketch"))
         self.act_m_auto_reconstruct.setText(tr("menu_auto_reconstruct"))
@@ -1925,7 +1915,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         if not code.strip():
             return
 
-        if is_analysis_skeleton_source(code):
+        if "// RECONSTRUCTION_STATUS: ANALYSIS_SKELETON_NONFUNCTIONAL" in code:
             answer = QMessageBox.warning(
                 self,
                 "Компиляция каркаса анализа",

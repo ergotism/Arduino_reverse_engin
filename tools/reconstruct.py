@@ -42,8 +42,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="имя скетча/каталога (без пути и пробелов)")
     parser.add_argument("--wrap-sketch", action="store_true",
                         help="обернуть в .ino даже без доказанного Arduino Core (с предупреждением)")
-    parser.add_argument("--diagnostic-semantic", action="store_true",
-                        help="дополнительно семантический скетч (UNVERIFIED): диагностика, не продуктовый .ino")
     parser.add_argument("--build-sketch", action="store_true",
                         help="собрать скетч локальным arduino-cli после генерации")
     parser.add_argument("--mode", choices=["strict", "heuristic", "parallel"], default="parallel",
@@ -86,7 +84,6 @@ def main(argv: list[str] | None = None) -> int:
         board_id=args.board,
         fqbn=board_fqbn(args.board) or "",
         generate_sketch=True,
-        generate_semantic=args.diagnostic_semantic,
         wrap_sketch_without_core=args.wrap_sketch,
         build_sketch=args.build_sketch,
         mode=args.mode,

@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from core.analysis.arduino_emitter import emit_sketch
-from core.analysis.arduino_semantic import emit_semantic_sketch
 from core.analysis.arduino_evidence import EvidenceBundle, build_evidence
 from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_listing import render_ir_listing
@@ -39,7 +38,7 @@ from core.artifacts import (
     ArtifactRegistry, KIND_ASM, KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
     KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR, KIND_MERGED_CPP,
     KIND_PSEUDO_C, KIND_SKETCH, KIND_SKETCH_READY, KIND_SMT_REPORT,
-    KIND_SKETCH_NATIVE, KIND_SKETCH_SEMANTIC, KIND_REPORT, KIND_ARDUINO_HEX,
+    KIND_SKETCH_NATIVE, KIND_REPORT, KIND_ARDUINO_HEX,
     VERDICT_BUILD_OK, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
     sha256_file, sha256_text,
 )
@@ -80,7 +79,6 @@ class PipelineOptions:
     # единственный C++ — native.cpp рядом со скетчем (arduino_emitter +
     # ir_native_cpp) плюс двухтрековый parallel-вывод плана v2.
     generate_sketch: bool = True
-    generate_semantic: bool = False
     # План v2 (S1-rev): режимы двух треков — strict | heuristic | parallel
     # (предлагаемый умолчанием parallel; владелец решает после пилота S2).
     # strict — только доказанный лифтинг; heuristic — только полная
@@ -111,7 +109,6 @@ class PipelineReport:
     verdict: str = VERDICT_NOT_VERIFIED
     evidence: Optional[dict[str, Any]] = None
     sketch_status: str = ""
-    semantic_status: str = ""
     mode: str = ""
     dual_track: dict[str, Any] = field(default_factory=dict)
     smt: dict[str, Any] = field(default_factory=dict)
@@ -129,7 +126,6 @@ class PipelineReport:
             "stages": [stage.to_dict() for stage in self.stages],
             "evidence": self.evidence,
             "sketch_status": self.sketch_status,
-            "semantic_status": self.semantic_status,
             "mode": self.mode,
             "dual_track": self.dual_track,
             "smt": self.smt,
@@ -332,53 +328,6 @@ class ReconstructionPipeline:
         else:
             self._stage("generate_sketch", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
                         "генерация скетча отключена опцией", started=started)
-
-        # 4b) Семантический скетч: догадки по шаблонам инструкций (не доказательство) --
-        started = time.monotonic()
-        if not opts.generate_semantic:
-            self._stage("generate_semantic", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
-                        "семантический скетч отключён опцией", started=started)
-        elif self.evidence is None:
-            self._stage("generate_semantic", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
-                        "нет evidence для семантического скетча", started=started)
-        else:
-            semantic = None
-            try:
-                semantic = emit_semantic_sketch(
-                    self.evidence, project_name=opts.project_name, board_id=opts.board_id,
-                    fqbn=opts.fqbn, program=self.program)
-            except Exception as exc:  # догадочный ярус не должен хоронить конвейер
-                self._stage("generate_semantic", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
-                            f"семантический скетч не сгенерирован: {exc}", started=started)
-            if semantic is not None:
-                self.report.semantic_status = semantic.status
-                semantic_id = ""
-                if semantic.ino_code is not None and self.report.sketch_dir:
-                    # Отдельный каталог: arduino-cli требует имя каталога == имя .ino,
-                    # второй скетч рядом со строгим сломал бы его сборку.
-                    sem_dir = Path(self.report.sketch_dir).parent / f"{opts.project_name}_semantic"
-                    sem_dir.mkdir(parents=True, exist_ok=True)
-                    sem_path = sem_dir / f"{opts.project_name}_semantic.ino"
-                    sem_path.write_text(semantic.ino_code, encoding="utf-8")
-                    artifact = self.registry.register_file(
-                        KIND_SKETCH_SEMANTIC, sem_path,
-                        inputs={**inputs, "evidence": sha256_text(evidence_text)},
-                        generator="arduino_semantic", mcu=self.mcu_type, f_cpu=self.f_cpu,
-                        board_id=opts.board_id, status="partial")
-                    semantic_id = artifact.id
-                    generated_ids.append(semantic_id)
-                elif semantic.ino_code is not None:
-                    artifact = self.registry.register_text(
-                        KIND_SKETCH_SEMANTIC, semantic.ino_code,
-                        inputs={**inputs, "evidence": sha256_text(evidence_text)},
-                        generator="arduino_semantic", mcu=self.mcu_type, f_cpu=self.f_cpu,
-                        board_id=opts.board_id, status="partial")
-                    semantic_id = artifact.id
-                    generated_ids.append(semantic_id)
-                self._stage("generate_semantic", STAGE_OK, VERDICT_NOT_VERIFIED,
-                            f"UNVERIFIED: догадок {len(semantic.idioms)}; "
-                            f"API: {', '.join(semantic.used_api) or '—'}",
-                            semantic_id, started)
 
         # 4c) План v2 S1-rev: два C++-трека + псевдо-C -------------------------------
         started = time.monotonic()
