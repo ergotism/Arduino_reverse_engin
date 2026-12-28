@@ -95,11 +95,13 @@ class BinaryInspector:
         address_bits: int = 32,
         endianness: str = "little",
         source_name: str = "",
+        flash_size: int = 0,
     ):
         self.segments: List[Tuple[str, int, bytes]] = sorted(segments, key=lambda s: s[1])
         self.address_bits = int(address_bits)
         self.endianness = "big" if endianness == "big" else "little"
         self.source_name = source_name
+        self.flash_size = int(flash_size)
         self._strings_cache: Dict[Tuple[int, bool, bool], List[ExtractedString]] = {}
 
     @classmethod
@@ -114,7 +116,8 @@ class BinaryInspector:
         endian = str(prof.get("endianness", "little"))
         p = Path(firmware_path)
         segs = load_firmware_segments(p, default_base_addr=base_addr)
-        return cls(segs, address_bits=addr_bits, endianness=endian, source_name=p.name)
+        return cls(segs, address_bits=addr_bits, endianness=endian, source_name=p.name,
+                   flash_size=int(prof.get("flash_size", 0)))
 
     @property
     def total_bytes(self) -> int:

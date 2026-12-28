@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from typing import List, Optional
 
 from PySide6.QtCore import QEvent, QRectF, Qt, Signal
@@ -44,14 +45,41 @@ class EntropyBarWidget(QWidget):
         super().__init__(parent)
         self._blocks: List[EntropyBlock] = []
         self._cursor_address: Optional[int] = None
+        self._axis_start = 0
+        self._axis_end: Optional[int] = None
+        self._starts: List[int] = []
         self.setMinimumHeight(44)
         self.setMaximumHeight(56)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
 
-    def set_blocks(self, blocks: List[EntropyBlock]) -> None:
-        self._blocks = list(blocks)
+    def set_blocks(
+        self, blocks: List[EntropyBlock], axis_start: int = 0, axis_end: Optional[int] = None,
+    ) -> None:
+        """Блоки в абсолютной адресной оси [axis_start, axis_end).
+
+        Ось — адреса flash, а не индекс блока: реконструированный HEX на 2 КБ
+        занимает левые ~7% полосы, как в полном дампе, а не растягивается на
+        всю ширину. Без axis_end прежний режим «блоки по ширине».
+        """
+        self._blocks = sorted(blocks, key=lambda b: b.address)
+        self._axis_start = int(axis_start)
+        if axis_end is None and self._blocks:
+            axis_end = max(b.address + b.size for b in self._blocks)
+        self._axis_end = int(axis_end) if axis_end else None
+        self._starts = [b.address for b in self._blocks]
         self.update()
+
+    def axis_span(self) -> int:
+        if self._axis_end is not None and self._axis_end > self._axis_start:
+            return self._axis_end - self._axis_start
+        return 0
+
+    def x_of_address(self, address: int) -> float:
+        span = self.axis_span()
+        if not span or self.width() <= 0:
+            return 0.0
+        return (address - self._axis_start) / span * self.width()
 
     def set_cursor_address(self, address: Optional[int]) -> None:
         self._cursor_address = address
@@ -59,6 +87,15 @@ class EntropyBarWidget(QWidget):
 
     def _block_at_x(self, x: float) -> Optional[EntropyBlock]:
         if not self._blocks or self.width() <= 0:
+            return None
+        span = self.axis_span()
+        if span:
+            address = self._axis_start + (x / self.width()) * span
+            idx = bisect_right(self._starts, int(address)) - 1
+            if idx >= 0:
+                blk = self._blocks[idx]
+                if blk.address <= address < blk.address + blk.size:
+                    return blk
             return None
         idx = int((x / self.width()) * len(self._blocks))
         idx = max(0, min(len(self._blocks) - 1, idx))
@@ -75,13 +112,24 @@ class EntropyBarWidget(QWidget):
             painter.drawText(0, 0, w, h, Qt.AlignmentFlag.AlignCenter, "Загрузите прошивку для расчёта карты энтропии")
             return
 
-        n = len(self._blocks)
-        bw = w / n
-        for i, blk in enumerate(self._blocks):
-            frac = max(0.08, min(1.0, blk.entropy / 8.0))
-            bar_h = (h - 4) * frac
-            rect = QRectF(i * bw, h - 2 - bar_h, max(1.0, bw + 0.3), bar_h)
-            painter.fillRect(rect, _entropy_color(blk.entropy))
+        span = self.axis_span()
+        bw = 0.0
+        if span:
+            for blk in self._blocks:
+                x0 = (blk.address - self._axis_start) / span * w
+                bw = max(1.0, blk.size / span * w + 0.3)
+                if x0 + bw < 0 or x0 > w:
+                    continue
+                frac = max(0.08, min(1.0, blk.entropy / 8.0))
+                bar_h = (h - 4) * frac
+                painter.fillRect(QRectF(x0, h - 2 - bar_h, bw, bar_h), _entropy_color(blk.entropy))
+        else:
+            bw = w / len(self._blocks)
+            for i, blk in enumerate(self._blocks):
+                frac = max(0.08, min(1.0, blk.entropy / 8.0))
+                bar_h = (h - 4) * frac
+                rect = QRectF(i * bw, h - 2 - bar_h, max(1.0, bw + 0.3), bar_h)
+                painter.fillRect(rect, _entropy_color(blk.entropy))
 
         # Порог 7.2 (сжатие/шифрование)
         thresh_y = h - 2 - (h - 4) * (7.2 / 8.0)
@@ -89,7 +137,12 @@ class EntropyBarWidget(QWidget):
         painter.drawLine(0, int(thresh_y), w, int(thresh_y))
 
         # Маркер текущего адреса
-        if self._cursor_address is not None:
+        if self._cursor_address is not None and span:
+            cx = int(self.x_of_address(self._cursor_address))
+            if 0 <= cx <= w:
+                painter.setPen(QPen(QColor("#ffffff"), 2))
+                painter.drawLine(cx, 0, cx, h)
+        elif self._cursor_address is not None:
             for i, blk in enumerate(self._blocks):
                 if blk.address <= self._cursor_address < blk.address + blk.size:
                     cx = int((i + 0.5) * bw)
@@ -131,6 +184,10 @@ class HexEntropyWidget(QWidget):
         self._seg_index: int = 0
         self._page_offset: int = 0
         self._page_size: int = 1024
+        self._axis_start = 0
+        self._axis_end: Optional[int] = None
+        self._axis_is_flash = False
+        self._populated = 0
         self._setup_ui()
 
     def _setup_ui(self) -> None:
@@ -215,7 +272,9 @@ class HexEntropyWidget(QWidget):
         self.hex_view.setFont(mono)
         layout.addWidget(self.hex_view, stretch=1)
 
-    def set_inspector(self, inspector: Optional[BinaryInspector]) -> None:
+    def set_inspector(
+        self, inspector: Optional[BinaryInspector], axis_end: Optional[int] = None,
+    ) -> None:
         self._inspector = inspector
         self.seg_combo.blockSignals(True)
         self.seg_combo.clear()
@@ -224,12 +283,22 @@ class HexEntropyWidget(QWidget):
 
         if inspector is None or not inspector.segments:
             self.seg_combo.blockSignals(False)
+            self._axis_start, self._axis_end, self._axis_is_flash, self._populated = 0, None, False, 0
             self.entropy_bar.set_blocks([])
             self.summary_label.setText("Прошивка не загружена")
             self.hex_view.clear()
             self.page_label.setText("0 / 0")
             return
 
+        seg_min = min(start for _n, start, _r in inspector.segments)
+        seg_max = max(start + len(raw) for _n, start, raw in inspector.segments)
+        flash_size = int(getattr(inspector, "flash_size", 0) or 0)
+        self._axis_is_flash = bool(flash_size or axis_end)
+        chosen_end = int(axis_end) if axis_end else (max(seg_max, flash_size) if flash_size else seg_max)
+        self._axis_start = 0 if flash_size else seg_min
+        self._axis_end = chosen_end if chosen_end > self._axis_start else None
+        self._populated = sum(
+            1 for _n, _s, raw in inspector.segments for byte in raw if byte != 0xFF)
         for name, start, raw in inspector.segments:
             self.seg_combo.addItem(f"{name} (0x{start:04X}, {len(raw)} B)")
         self.seg_combo.blockSignals(False)
@@ -245,7 +314,8 @@ class HexEntropyWidget(QWidget):
         end_addr = start + len(raw)
         ent = getattr(self, "_entropy_cache", None) or self._inspector.compute_entropy()
         seg_blocks = [b for b in ent["blocks"] if b.section == seg_name and start <= b.address < end_addr]
-        self.entropy_bar.set_blocks(seg_blocks)
+        self.entropy_bar.set_blocks(
+            seg_blocks, axis_start=self._axis_start, axis_end=self._axis_end)
         seg_meta = ent["segments"][idx] if idx < len(ent["segments"]) else {
             "avg_entropy": 0.0, "max_entropy": 0.0, "high_entropy_percent": 0.0, "likely_packed_or_encrypted": False
         }
@@ -255,10 +325,15 @@ class HexEntropyWidget(QWidget):
                 f"  |  <b style='color:#ef4444;'>⚠ Высокая энтропия "
                 f"({seg_meta.get('high_entropy_percent', 0):.0f}%) — возможно сжатие/шифрование!</b>"
             )
+        occ = ""
+        if self._axis_is_flash and self._axis_end:
+            span = self._axis_end - self._axis_start
+            if span > 0:
+                occ = f" | Занято flash (не 0xFF): <b>{100.0 * self._populated / span:.1f}%</b>"
         self.summary_label.setText(
             f"Сегмент <b>{seg_name}</b>: 0x{start:04X}–0x{end_addr:04X} ({len(raw)} байт)  |  "
             f"Средняя H: <b>{seg_meta['avg_entropy']:.2f}</b>  |  Макс H: <b>{seg_meta['max_entropy']:.2f}</b>  |  "
-            f"Блок: {ent['block_size']} B{warn}"
+            f"Блок: {ent['block_size']} B{occ}{warn}"
         )
         self._render_page()
 
