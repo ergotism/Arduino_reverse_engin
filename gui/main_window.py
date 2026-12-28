@@ -638,6 +638,11 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_pseudo_c = self.toolbar_generate.addAction(
             tr("btn_pseudo_c_track"), self.action_show_pseudo_c_track)
         self.act_t_pseudo_c.setToolTip(tr("tip_pseudo_c_track"))
+        # Merged-трек DREAD (лестница замен + верификация) — четвёртый
+        # C++-трек нижнего ряда; раньше жил только на странице IR-скелета.
+        self.act_t_cpp_merged = self.toolbar_generate.addAction(
+            tr("btn_merged_track"), self.action_show_merged_track)
+        self.act_t_cpp_merged.setToolTip(tr("tip_merged_track"))
         # Пересборка папок проекта: все стадии подряд + перезапись их файлов.
         self.act_t_rebuild_project_folders = self.toolbar_generate.addAction(
             tr("btn_rebuild_project_folders"), self.action_rebuild_project_folders)
@@ -656,6 +661,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_cpp_strict,
             self.act_t_cpp_heuristic,
             self.act_t_pseudo_c,
+            self.act_t_cpp_merged,
             self.act_t_rebuild_project_folders,
         ])
 
@@ -974,6 +980,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_cpp_heuristic.setToolTip(tr("tip_cpp_heuristic_track"))
         self.act_t_pseudo_c.setText(tr("btn_pseudo_c_track"))
         self.act_t_pseudo_c.setToolTip(tr("tip_pseudo_c_track"))
+        self.act_t_cpp_merged.setText(tr("btn_merged_track"))
+        self.act_t_cpp_merged.setToolTip(tr("tip_merged_track"))
         self.act_t_rebuild_project_folders.setText(tr("btn_rebuild_project_folders"))
         self.act_t_rebuild_project_folders.setToolTip(tr("tip_rebuild_project_folders"))
         self.act_t_git.setText(tr("btn_open_git"))

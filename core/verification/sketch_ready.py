@@ -214,6 +214,19 @@ def _find_main_addr(program, functions: dict, reset_addr: Optional[int]) -> Opti
     return None
 
 
+def _fmt_addr_list(addrs: list[int], limit: int = 8) -> str:
+    """Адреса функций компактно: первые `limit` + счётчик остальных.
+
+    Полный список на 90 функций в шапке скетча — шум: причина должна
+    называть масштаб и примеры, полный перечень остаётся в поле
+    unverified_functions результата.
+    """
+    shown = ", ".join(f"0x{a:04X}" for a in addrs[:limit])
+    if len(addrs) > limit:
+        shown += f" … и ещё {len(addrs) - limit}"
+    return shown
+
+
 def _smt_verified_functions(smt_blocks: Optional[list]) -> set[int]:
     """Функции, у которых все не-UNKNOWN блоки SMT-PROVEN и есть хоть один PROVEN."""
     by_entry: dict[int, list[str]] = {}
@@ -391,8 +404,9 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         if dread_verdict != "PASS":
             reasons.append(f"DREAD={dread_verdict or 'не запускался'} — VERIFIED недоступен")
         if unverified:
-            reasons.append("функции без SMT/DREAD-2 закрытия: "
-                           + ", ".join(f"0x{a:04X}" for a in unverified))
+            reasons.append(
+                f"функции без SMT/DREAD-2 закрытия ({len(unverified)}): "
+                + _fmt_addr_list(unverified))
         if smt_refuted:
             reasons.append("есть SMT_REFUTED блоки")
 

@@ -452,6 +452,7 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_cpp_strict is not None
         assert win.act_t_cpp_heuristic is not None
         assert win.act_t_pseudo_c is not None
+        assert win.act_t_cpp_merged is not None
         # кнопки генерации — в отдельном ряду тулбара (не уезжают за край окна)
         assert win.toolbar_main.objectName() == "toolbar_main"
         assert win.act_t_static in win.toolbar_main.actions()
@@ -459,12 +460,14 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_ai in win.toolbar_main.actions()
         assert win.toolbar_generate.objectName() == "toolbar_generate"
         gen_texts = [a.text() for a in win.toolbar_generate.actions() if a.text()]
-        assert len(gen_texts) == 8
+        assert len(gen_texts) == 9
         # скетч и представления C++ всех трёх треков — в нижнем ряду «Скелеты и C++»
         assert win.act_t_arduino_generate in win.toolbar_generate.actions()
         assert win.act_t_cpp_strict in win.toolbar_generate.actions()
         assert win.act_t_cpp_heuristic in win.toolbar_generate.actions()
         assert win.act_t_pseudo_c in win.toolbar_generate.actions()
+        # merged-трек DREAD — четвёртый C++-трек нижнего ряда
+        assert win.act_t_cpp_merged in win.toolbar_generate.actions()
         # пересборка папок проекта — там же, в нижнем ряду
         assert win.act_t_rebuild_project_folders in win.toolbar_generate.actions()
         # кнопки перегенерации стадий на самих страницах стадий

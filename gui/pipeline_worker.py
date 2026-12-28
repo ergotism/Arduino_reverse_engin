@@ -543,15 +543,38 @@ class PipelineWorker(QThread):
             ino_code = sketch.ino_code or ""
             status = sketch.status
             problems = list(sketch.problems)
-            # Главный .ino — готовый скетч из тел эвристического трека
-            # (setup/loop/ISR, план v2 §5), а не evidence-заглушка с TODO:
-            # заглушка остаётся только если собрать готовый не из чего.
+            # Главный .ino — готовый скетч из тел треков (setup/loop/ISR,
+            # план v2 §5), а не evidence-заглушка с TODO: заглушка остаётся
+            # только если собрать готовый не из чего. Источник тел — merged
+            # после DREAD (как в конвейере); без DREAD в среде — эвристика.
             # native.cpp по-прежнему из emit_sketch (вкладка native.cpp).
             try:
                 from core.analysis.heuristic_cpp import build_heuristic_cpp
+                from core.analysis.ir_native_cpp import lift_program
+                from core.verification.block_smt import check_blocks
+                from core.verification.dread import run_dread
                 from core.verification.sketch_ready import build_ready_sketch
                 heur = build_heuristic_cpp(program, f_cpu=f_cpu)
-                ready = build_ready_sketch(program, heur.code, dict(heur.provenance),
+                src_code, src_prov = heur.code, dict(heur.provenance)
+                dread_report = None
+                smt_blocks = None
+                try:
+                    self.progress.emit(
+                        "Готовый скетч: SMT по блокам и DREAD — может занять время…")
+                    strict_lift = lift_program(program, semantic=False)
+                    smt = check_blocks(strict_lift.sidecar, program=program,
+                                       timeout_ms=2000, run_cbmc=False)
+                    smt_blocks = smt.as_dict().get("blocks")
+                    dread_report = run_dread(program, strict_lift, heur,
+                                             smt_blocks=smt_blocks,
+                                             smt_timeout_ms=2000, max_mutants=60)
+                    src_code = dread_report["merged_code"]
+                    src_prov = dict(dread_report.get("provenance") or {})
+                except Exception:
+                    dread_report = None  # откат на эвристику: DREAD недоступен в среде
+                ready = build_ready_sketch(program, src_code, src_prov,
+                                           dread_report=dread_report,
+                                           smt_blocks=smt_blocks,
                                            check_host=False)
                 if ready.get("code"):
                     ino_code = ready["code"]
