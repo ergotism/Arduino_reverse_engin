@@ -423,8 +423,121 @@ class PipelineWorker(QThread):
                     },
                 })
 
+            elif self.action_name in ("arduino_evidence", "arduino_generate", "auto_reconstruct"):
+                self._run_arduino_pipeline()
+
+            elif self.action_name == "arduino_compile":
+                from core.arduino_compiler import ArduinoCliCompiler
+                sketch_dir = Path(self.kwargs["sketch_dir"])
+                sketch_dir.mkdir(parents=True, exist_ok=True)
+                ino_text = self.kwargs.get("ino_text") or ""
+                if ino_text.strip():
+                    (sketch_dir / f"{sketch_dir.name}.ino").write_text(ino_text, encoding="utf-8")
+                compiler = ArduinoCliCompiler.from_config()
+                res = compiler.compile_sketch(
+                    sketch_dir,
+                    self.kwargs.get("fqbn") or "",
+                    self.kwargs["output_dir"],
+                    original_sha256=self.kwargs.get("original_sha256") or None,
+                    board_id=self.kwargs.get("board_id") or "",
+                )
+                if res.get("hex_path"):
+                    res["hex_path"] = str(res["hex_path"])
+                if res.get("elf_path"):
+                    res["elf_path"] = str(res["elf_path"])
+                self.result_ready.emit({"type": "arduino_compile", "result": res})
+
         except Exception as e:
             self.error.emit(str(e))
+
+    def _run_arduino_pipeline(self) -> None:
+        """Реформа R2–R4: доказательства / генерация скетча / полный конвейер в фоне."""
+        import json as _json
+
+        from core.analysis.arduino_emitter import emit_sketch
+        from core.analysis.arduino_evidence import build_evidence
+        from core.analysis.ir_program import build_ir_program
+        from core.analysis.pin_usage import analyze_pins
+        from core.pipeline import PipelineOptions, ReconstructionPipeline
+
+        raw_asm = self.kwargs["raw_asm"]
+        mcu_type = self.kwargs.get("mcu_type", "atmega328p")
+        f_cpu = int(self.kwargs.get("f_cpu") or 16_000_000)
+        board_id = self.kwargs.get("board_id") or ""
+        project_name = self.kwargs.get("project_name") or "sketch"
+        trusted = self.kwargs.get("function_names") or {}
+        project_dir = self.kwargs.get("project_dir")
+        original_sha = self.kwargs.get("original_sha256") or ""
+
+        if self.action_name == "auto_reconstruct":
+            pipeline = ReconstructionPipeline(
+                raw_asm, mcu_type=mcu_type, f_cpu=f_cpu, project_dir=project_dir,
+                options=PipelineOptions(
+                    project_name=project_name, board_id=board_id,
+                    fqbn=self.kwargs.get("fqbn") or "",
+                    wrap_sketch_without_core=True,
+                    build_sketch=bool(self.kwargs.get("build_sketch", True)),
+                    original_sha256=original_sha,
+                    trusted_function_names=trusted,
+                ),
+                progress_cb=self.progress.emit,
+            )
+            report = pipeline.run()
+            ino_text = ""
+            if report.sketch_dir:
+                ino_path = Path(report.sketch_dir) / f"{project_name}.ino"
+                if ino_path.is_file():
+                    ino_text = ino_path.read_text(encoding="utf-8")
+            self.result_ready.emit({
+                "type": "auto_reconstruct",
+                "result": {"report": report.to_dict(), "text": report.render_text(),
+                           "ino_code": ino_text, "verdict": report.verdict,
+                           "sketch_dir": report.sketch_dir,
+                           "evidence_text": pipeline.evidence.render_text() if pipeline.evidence else ""},
+            })
+            return
+
+        program = build_ir_program(raw_asm, mcu_type=mcu_type, f_cpu=f_cpu,
+                                   function_names=dict(trusted))
+        pins = analyze_pins(program, raw_asm, board_id)
+        evidence = build_evidence(
+            program, raw_asm, mcu_type=mcu_type, f_cpu=f_cpu, board_id=board_id,
+            firmware_sha256=original_sha, pin_report=pins,
+            trusted_function_names=trusted)
+        result: dict = {
+            "evidence": evidence.to_dict(),
+            "evidence_text": evidence.render_text(),
+            "sketch_dir": "",
+        }
+        pm = self.kwargs.get("project_manager")
+        if pm is not None and getattr(pm, "current_project_dir", None):
+            try:
+                sketch_dir = pm.get_sketch_dir(project_name)
+                if sketch_dir is not None:
+                    sketch_dir.mkdir(parents=True, exist_ok=True)
+                    (sketch_dir / "evidence.json").write_text(
+                        _json.dumps(evidence.to_dict(), ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+                    result["sketch_dir"] = str(sketch_dir)
+            except Exception:
+                pass  # без проекта доказательства всё равно уходят в GUI-отчёт
+        if self.action_name == "arduino_generate":
+            sketch = emit_sketch(evidence, project_name=project_name, board_id=board_id,
+                                 fqbn=self.kwargs.get("fqbn") or "",
+                                 wrap_without_core=True)  # явное действие пользователя
+            result.update({
+                "ino_code": sketch.ino_code or "",
+                "native_code": sketch.native_code,
+                "status": sketch.status,
+                "problems": sketch.problems,
+                "used_api": sketch.used_api,
+            })
+            if pm is not None and getattr(pm, "current_project_dir", None) and sketch.ino_code is not None:
+                try:
+                    pm.save_sketch(project_name, sketch.ino_code, sketch.native_code, evidence)
+                except Exception:
+                    pass
+        self.result_ready.emit({"type": self.action_name, "result": result})
 
     def _run_pin_usage(self) -> None:
         try:

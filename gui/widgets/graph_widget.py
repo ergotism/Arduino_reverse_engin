@@ -130,6 +130,9 @@ class GraphWidget(QWidget):
         self.cmb_mode = QComboBox()
         self.cmb_mode.addItem("Call Graph", "call")
         self.cmb_mode.addItem("CFG функции", "cfg")
+        self.cmb_mode.addItem("Вызовы (IR)", "call_ir")
+        self.cmb_mode.addItem("Прерывания (IR)", "interrupt")
+        self.cmb_mode.addItem("Блок-схема (IR)", "cfg_ir")
         self.cmb_mode.currentIndexChanged.connect(self._on_controls_changed)
 
         self.cmb_func = QComboBox()
@@ -286,6 +289,33 @@ class GraphWidget(QWidget):
                 self._full_call_graph = build_call_graph(self._db, self._raw_asm, hide_isolated=False)
         self._on_controls_changed()
 
+    def _ir_program(self):
+        """IR-программа для режимов реформы R6 (кэш по ASM+MCU)."""
+        cache_key = (hash(self._raw_asm or ""), str(getattr(self._db, "mcu_type", "") or ""))
+        if getattr(self, "_ir_cache_key", None) == cache_key:
+            return getattr(self, "_ir_cache_program", None)
+        program = None
+        if self._raw_asm.strip() and self._db is not None:
+            try:
+                from core.analysis.ir_program import build_ir_program
+                from core.mcu_profiles import get_mcu_profile
+                mcu = str(getattr(self._db, "mcu_type", "") or "") or "atmega328p"
+                profile = get_mcu_profile(mcu) or {}
+                f_cpu = int(profile.get("f_cpu", 16_000_000))
+                names = {}
+                for ah, fn in self._db.functions.items():
+                    try:
+                        names[int(ah, 16)] = str(fn.original_name)
+                    except (TypeError, ValueError):
+                        continue
+                program = build_ir_program(self._raw_asm, mcu_type=mcu, f_cpu=f_cpu,
+                                           function_names=names or None)
+            except Exception:
+                program = None
+        self._ir_cache_key = cache_key
+        self._ir_cache_program = program
+        return program
+
     def _on_controls_changed(self) -> None:
         mode = str(self.cmb_mode.currentData() or "call")
         is_call = mode == "call"
@@ -296,7 +326,9 @@ class GraphWidget(QWidget):
         sel_text = self.cmb_func.currentText().strip()
         target = sel_data or ("" if sel_text == "(все функции)" else sel_text.split(" (")[0])
 
-        if is_call:
+        if mode in ("call_ir", "interrupt", "cfg_ir"):
+            gd = self._ir_graph(mode, target)
+        elif is_call:
             base = self._full_call_graph or GraphData(kind="call")
             depth = int(self.cmb_depth.currentData() or 0)
             if target and target in base.nodes and depth > 0:
@@ -313,6 +345,40 @@ class GraphWidget(QWidget):
         self._selected_node_id = ""
         self._render_graph(gd)
         self.fit_graph()
+
+    def _ir_graph(self, mode: str, target: str) -> GraphData:
+        """Режимы R6 из IR-программы; пустой граф с честным статусом при недоступности."""
+        program = self._ir_program()
+        if program is None:
+            self.lbl_status.setText("IR недоступна: нужен ASM AVR и профиль из AnalysisDB.")
+            return GraphData(kind=mode)
+        try:
+            from core.analysis.flow_graphs import (
+                build_cfg_graph, build_interrupt_graph, build_ir_call_graph,
+            )
+            if mode == "interrupt":
+                return build_interrupt_graph(program)
+            if mode == "call_ir":
+                return build_ir_call_graph(program)
+            # cfg_ir: цель — имя или адрес из комбо/строки функции
+            entry = None
+            text = (target or "").strip()
+            if text:
+                for addr, fn in program.functions.items():
+                    if fn.name == text or f"0x{addr:04X}".lower() == text.lower() or text.lower() in fn.name.lower():
+                        entry = addr
+                        break
+                if entry is None:
+                    try:
+                        entry = int(text, 16)
+                    except ValueError:
+                        entry = None
+            if entry is None or entry not in program.functions:
+                entry = program.reset_address
+            return build_cfg_graph(program, entry)
+        except Exception as exc:
+            self.lbl_status.setText(f"IR-граф не построен: {exc}")
+            return GraphData(kind=mode)
 
     def _role_border_color(self, role: str) -> str:
         return {

@@ -826,6 +826,7 @@ MCU_PROFILES: Dict[str, Dict[str, Any]] = {
 # Готовые пресеты классических AVR-плат Arduino для диалогов чтения/прошивки
 ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
     "uno_r3": {
+        "fqbn": "arduino:avr:uno",
         "name": "Arduino Uno R3",
         "mcu": "atmega328p",
         "f_cpu": 16_000_000,
@@ -836,6 +837,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "nano_new": {
+        "fqbn": "arduino:avr:nano:cpu=atmega328",
         "name": "Arduino Nano (ATmega328P, New Bootloader)",
         "mcu": "atmega328p",
         "f_cpu": 16_000_000,
@@ -846,6 +848,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "nano_old": {
+        "fqbn": "arduino:avr:nano:cpu=atmega328old",
         "name": "Arduino Nano (ATmega328P, Old Bootloader)",
         "mcu": "atmega328p",
         "f_cpu": 16_000_000,
@@ -866,6 +869,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "nano_168": {
+        "fqbn": "arduino:avr:nano:cpu=atmega168",
         "name": "Arduino Nano (ATmega168P)",
         "mcu": "atmega168p",
         "f_cpu": 16_000_000,
@@ -876,6 +880,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "pro_mini_5v": {
+        "fqbn": "arduino:avr:pro:cpu=16MHzatmega328",
         "name": "Arduino Pro Mini 5V / 16 MHz (ATmega328P)",
         "mcu": "atmega328p",
         "f_cpu": 16_000_000,
@@ -886,6 +891,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "pro_mini_3v3": {
+        "fqbn": "arduino:avr:pro:cpu=8MHzatmega328",
         "name": "Arduino Pro Mini 3.3V / 8 MHz (ATmega328P)",
         "mcu": "atmega328p",
         "f_cpu": 8_000_000,
@@ -896,6 +902,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "pro_mini_168_3v3": {
+        "fqbn": "arduino:avr:pro:cpu=8MHzatmega168",
         "name": "Arduino Pro Mini 3.3V / 8 MHz (ATmega168P)",
         "mcu": "atmega168p",
         "f_cpu": 8_000_000,
@@ -906,6 +913,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "mega_2560": {
+        "fqbn": "arduino:avr:mega:cpu=atmega2560",
         "name": "Arduino Mega 2560",
         "mcu": "atmega2560",
         "f_cpu": 16_000_000,
@@ -916,6 +924,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "mega_1280": {
+        "fqbn": "arduino:avr:mega:cpu=atmega1280",
         "name": "Arduino Mega (ATmega1280)",
         "mcu": "atmega1280",
         "f_cpu": 16_000_000,
@@ -926,6 +935,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "leonardo": {
+        "fqbn": "arduino:avr:leonardo",
         "name": "Arduino Leonardo (ATmega32U4)",
         "mcu": "atmega32u4",
         "f_cpu": 16_000_000,
@@ -936,6 +946,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "micro": {
+        "fqbn": "arduino:avr:micro",
         "name": "Arduino Micro / Pro Micro 5V (ATmega32U4)",
         "mcu": "atmega32u4",
         "f_cpu": 16_000_000,
@@ -956,6 +967,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": True,
     },
     "nano_every": {
+        "fqbn": "arduino:megaavr:nanoevery",
         "name": "Arduino Nano Every (ATmega4809, UPDI)",
         "mcu": "atmega4809",
         "f_cpu": 16_000_000,
@@ -966,6 +978,7 @@ ARDUINO_BOARD_PRESETS: Dict[str, Dict[str, Any]] = {
         "disable_auto_erase": False,
     },
     "uno_wifi_r2": {
+        "fqbn": "arduino:megaavr:uno2018",
         "name": "Arduino Uno WiFi Rev2 (ATmega4809, UPDI)",
         "mcu": "atmega4809",
         "f_cpu": 16_000_000,
@@ -1053,3 +1066,14 @@ def list_board_presets(mcu_type: Optional[str] = None) -> List[Dict[str, Any]]:
         item["id"] = key
         result.append(item)
     return result
+
+
+def board_fqbn(board_id: Optional[str]) -> Optional[str]:
+    """FQBN пресета для arduino-cli; None — ядро/плата не покрыта (см. boards.txt ядра).
+
+    Значения этапа P0 сверяются с фактически установленным `arduino:avr`
+    в CI, а не хранятся «по памяти» как обещание для всех версий ядра.
+    """
+    preset = ARDUINO_BOARD_PRESETS.get(board_id or "")
+    fqbn = preset.get("fqbn") if preset else None
+    return str(fqbn) if fqbn else None

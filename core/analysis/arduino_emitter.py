@@ -1,0 +1,240 @@
+# core/analysis/arduino_emitter.py
+"""Arduino-emitter: EvidenceBundle -> `.ino` (+ native `.cpp` рядом), реформа R3.
+
+Жёсткие правила (план §9, fail-closed):
+- API-вызовы генерируются **только** по доказанным записям evidence
+  (`user/imported/fingerprint/pattern/pin_explorer`). `hint`/`conflict` —
+  никогда: вместо вызова в коде остаётся `TODO` с адресом и причиной.
+- `.ino` без доказанного Arduino Core не выдумывается: нужен явный
+  `wrap_without_core=True` (действие пользователя в GUI), и тогда шапка
+  честно предупреждает, что поведение чужого `main` не перенесено.
+- Тело `loop()` генератор за пользователя не придумывает: в v1 там `TODO`
+  со списком адресов функций и указанием IR/native-артефактов. Поэтому
+  статус почти всегда `PARTIAL` — это кандидат для доработки и проверки
+  в SimulIDE, а не «готовый скетч».
+- Детерминированность: в теле кода нет временных меток; метки — только
+  в манифестах сборки.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Optional
+
+from core.analysis.arduino_evidence import GENERATING_CERTAINTIES, EvidenceBundle
+from core.mcu_profiles import board_fqbn, get_board_preset
+
+EMITTER_GENERATOR = "arduino_emitter"
+EMITTER_GENERATOR_VERSION = "1"
+
+SKETCH_CANDIDATE_MARKER = "// RECONSTRUCTION_STATUS: OFFLINE_SKETCH_CANDIDATE"
+SKETCH_PARTIAL_MARKER = "// RECONSTRUCTION_STATUS: PARTIAL_SKETCH"
+NATIVE_PARTIAL_MARKER = "// RECONSTRUCTION_STATUS: PARTIAL_NATIVE_CPP"
+
+
+@dataclass
+class SketchEmitResult:
+    ino_code: Optional[str]
+    native_code: str
+    status: str                       # "PARTIAL" | "CANDIDATE"
+    problems: list[str] = field(default_factory=list)
+    unsupported: list[dict[str, Any]] = field(default_factory=list)
+    used_api: list[str] = field(default_factory=list)
+
+
+def _as_bundle(evidence: EvidenceBundle | Mapping[str, Any]) -> EvidenceBundle:
+    return evidence if isinstance(evidence, EvidenceBundle) else EvidenceBundle.from_dict(evidence)
+
+
+def _pin_arg(call: Mapping[str, Any]) -> str | None:
+    """Аргумент пина для Arduino API: цифровой номер или A<канал>; иначе None."""
+    if call.get("api") == "analogRead":
+        channel = call.get("channel")
+        if channel is None:
+            return None
+        return f"A{channel}"
+    pin = call.get("pin")
+    return str(pin) if isinstance(pin, int) else None
+
+
+def is_sketch_source(code: str) -> bool:
+    return SKETCH_CANDIDATE_MARKER in str(code or "") or SKETCH_PARTIAL_MARKER in str(code or "")
+
+
+def emit_sketch(
+    evidence: EvidenceBundle | Mapping[str, Any],
+    *,
+    project_name: str = "sketch",
+    board_id: str = "",
+    fqbn: str = "",
+    wrap_without_core: bool = False,
+) -> SketchEmitResult:
+    """Генерирует `.ino` и `native.cpp` строго по доказательствам."""
+    bundle = _as_bundle(evidence)
+    board = board_id or bundle.board_id
+    preset = get_board_preset(board) or {}
+    resolved_fqbn = fqbn or board_fqbn(board) or ""
+    mcu = bundle.mcu or str(preset.get("mcu") or "")
+    core_present = bool((bundle.arduino_core or {}).get("present"))
+    problems: list[str] = []
+    unsupported: list[dict[str, Any]] = list(bundle.unsupported)
+
+    generating = bundle.generating_api_calls()
+    if bundle.conflicts:
+        # Fail-closed: при конфликте старших доказательств ни один API-вызов
+        # не подставляется — иначе скетч молча выдумал бы плату/пины.
+        problems.append("Есть конфликты доказательств — генерация по ним запрещена: "
+                        + "; ".join(bundle.conflicts[:3]))
+        generating = []
+
+    ino_code: str | None = None
+    used_api: list[str] = []
+
+    def header(marker: str, title: str) -> list[str]:
+        lines = [
+            f"// {title} — сгенерировано офлайн по доказательствам из HEX.",
+            marker,
+            f"// MCU: {mcu}  F_CPU: {bundle.f_cpu}  Плата: {board or 'не определена'}  "
+            f"FQBN: {resolved_fqbn or 'не выбран'}",
+            f"// SHA оригинала: {bundle.firmware_sha256 or 'не зафиксирован'}",
+            f"// Генератор: {EMITTER_GENERATOR} v{EMITTER_GENERATOR_VERSION}  "
+            f"EvidenceBundle schema={bundle.schema}",
+        ]
+        if not core_present:
+            lines.append("// ВНИМАНИЕ: Arduino Core в прошивке НЕ доказан; скетч обёрнут явно "
+                         "по действию пользователя, поведение исходного main() не перенесено.")
+        if unsupported:
+            lines.append(f"// Неподдержанного: {len(unsupported)} (см. TODO ниже и evidence.json)")
+        return lines
+
+    # --- setup() из доказанных pinMode / Serial.begin -------------------------
+    setup_lines: list[str] = []
+    seen_setup: set[tuple[str, Any]] = set()
+    for call in generating:
+        api = call.get("api")
+        if api == "pinMode":
+            arg = _pin_arg(call)
+            mode = call.get("mode") or "INPUT"
+            key = ("pinMode", arg, mode)
+            if arg is None:
+                problems.append(f"pinMode для пина {call.get('pin_label') or '?'} пропущен: "
+                                "цифровой номер платы не доказан (есть только порт/бит).")
+                unsupported.append({"what": f"pinMode({call.get('pin_label')})",
+                                    "why": "номер пина платы не доказан", "sites": call.get("sites", [])})
+                continue
+            if key in seen_setup:
+                continue
+            seen_setup.add(key)
+            setup_lines.append(f"  pinMode({arg}, {mode});  // {call.get('pattern_id', '')} "
+                               f"{' '.join(call.get('sites', [])[:1])}".rstrip())
+            used_api.append("pinMode")
+        elif api == "Serial.begin":
+            baud = call.get("baud")
+            if baud:
+                setup_lines.append(f"  Serial.begin({int(baud)});  // UBRR-доказательство "
+                                   f"{' '.join(call.get('sites', [])[:1])}".rstrip())
+                used_api.append("Serial.begin")
+
+    # --- ISR-заглушки: тело не выдумываем --------------------------------------
+    isr_lines: list[str] = []
+    for vector in bundle.vectors:
+        if not vector.get("handler"):
+            continue
+        isr_lines.append(
+            f"// TODO: обработчик {vector.get('name')} по адресу {vector.get('handler')} "
+            "не перенесён в v1 — тело см. в IR/native-артефакте."
+        )
+        unsupported.append({"what": f"ISR {vector.get('name')}",
+                            "why": f"обработчик {vector.get('handler')} не перенесён генератором",
+                            "sites": [vector.get("handler")]})
+
+    user_funcs = [f for f in bundle.user_functions if f.get("cluster") == "user"]
+    loop_todo = [
+        "// TODO: тело loop() не восстановлено генератором автоматически.",
+        "// Логика прошивки — в IR-скелете и native.cpp по адресам функций:",
+    ]
+    for func in user_funcs[:20]:
+        loop_todo.append(f"//   {func.get('address')} {func.get('name')}")
+    if len(user_funcs) > 20:
+        loop_todo.append(f"//   … и ещё {len(user_funcs) - 20}")
+
+    status = "PARTIAL"  # v1 никогда не доказывает тело loop(); CANDIDATE зарезервирован.
+
+    if core_present or wrap_without_core:
+        marker = SKETCH_PARTIAL_MARKER if status == "PARTIAL" else SKETCH_CANDIDATE_MARKER
+        lines: list[str] = []
+        lines += header(marker, f"Скетч «{project_name}» (кандидат, проверьте в SimulIDE перед прошивкой)")
+        lines += ["", "#include <Arduino.h>", ""]
+        lines += ["void setup() {"]
+        lines += setup_lines or ["  // TODO: ни один pinMode/Serial.begin не доказан — см. evidence.json"]
+        lines += ["}", "", "void loop() {"]
+        lines += [f"  {line}" if not line.startswith("//") else line for line in loop_todo]
+        lines += ["}"]
+        if isr_lines:
+            lines += [""] + isr_lines
+        ino_code = "\n".join(lines) + "\n"
+    else:
+        problems.append(
+            "Arduino Core не доказан, поэтому `.ino` не сгенерирован. "
+            "Сгенерирован только native.cpp; явная обёртка в скетч доступна "
+            "кнопкой генерации (wrap_without_core).")
+
+    # --- native.cpp: те же доказанные инициализации, без Arduino Core ----------
+    native_lines: list[str] = []
+    native_lines += header(NATIVE_PARTIAL_MARKER,
+                             f"Native C++ «{project_name}» (bare-metal, без Arduino Core)")
+    native_lines += [
+        "",
+        "#include <avr/io.h>",
+        "#include <avr/interrupt.h>",
+        "",
+        "#ifndef F_CPU",
+        f"#define F_CPU {bundle.f_cpu}UL",
+        "#endif",
+        "",
+        "static void reconstructed_init(void)",
+        "{",
+    ]
+    seen_native: set[tuple[Any, ...]] = set()
+    for call in generating:
+        if call.get("api") != "pinMode":
+            continue
+        port, bit, mode = call.get("port"), call.get("bit"), call.get("mode")
+        if not isinstance(port, str) or not isinstance(bit, int):
+            continue
+        key = (port, bit, mode)
+        if key in seen_native:
+            continue
+        seen_native.add(key)
+        masked = f"(1 << {bit})"
+        if mode == "OUTPUT":
+            native_lines.append(f"  DDR{port} |= {masked};  // пин {call.get('pin_label')} OUTPUT")
+        elif mode == "INPUT_PULLUP":
+            native_lines.append(f"  DDR{port} &= ~{masked};  // пин {call.get('pin_label')} INPUT")
+            native_lines.append(f"  PORT{port} |= {masked};  // подтяжка включена")
+        elif mode == "INPUT":
+            native_lines.append(f"  DDR{port} &= ~{masked};  // пин {call.get('pin_label')} INPUT")
+    if not seen_native:
+        native_lines.append("  // TODO: ни один режим пина не доказан — см. evidence.json")
+    native_lines += [
+        "}",
+        "",
+        "int main(void)",
+        "{",
+        "  reconstructed_init();",
+        "  // TODO: основной цикл не восстановлен генератором — см. IR-скелет по адресам функций.",
+        "  for (;;) { }",
+        "  return 0;",
+        "}",
+        "",
+    ]
+    if isr_lines:
+        native_lines += isr_lines + [""]
+
+    return SketchEmitResult(
+        ino_code=ino_code,
+        native_code="\n".join(native_lines),
+        status=status,
+        problems=problems,
+        unsupported=unsupported,
+        used_api=sorted(set(used_api)),
+    )

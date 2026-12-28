@@ -60,6 +60,7 @@ from gui.widgets.dump_mcu_dialog import DumpMcuDialog
 from gui.widgets.firmware_diff_dialog import FirmwareDiffDialog
 from gui.widgets.flash_mcu_dialog import FlashMcuDialog
 from gui.widgets.git_window import GitWindow
+from gui.widgets.debug_monitor_dock import DebugMonitorDockWidget
 from gui.widgets.graph_widget import GraphWidget
 from gui.widgets.help_dialog import HelpDialog
 from gui.widgets.hex_entropy_widget import HexEntropyWidget
@@ -236,6 +237,15 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_cpp_io = self.tools_menu.addAction(
             tr("menu_cpp_io"), lambda: self.action_generate_cpp_io()
         )
+        self.act_m_arduino_evidence = self.tools_menu.addAction(
+            tr("menu_arduino_evidence"), self.action_arduino_evidence)
+        self.act_m_arduino_generate = self.tools_menu.addAction(
+            tr("menu_arduino_generate"), self.action_arduino_generate)
+        self.act_m_arduino_compile = self.tools_menu.addAction(
+            tr("menu_arduino_compile"), self.action_arduino_compile)
+        self.act_m_auto_reconstruct = self.tools_menu.addAction(
+            tr("menu_auto_reconstruct"), self.action_auto_reconstruct)
+        self.tools_menu.addSeparator()
         self.act_m_list_pins = self.tools_menu.addAction(tr("menu_list_pins"), self.action_list_pins)
         self.act_m_reasm = self.tools_menu.addAction(tr("btn_reasm_verify"), self.action_reasm_verify)
         self.act_m_ai = self.tools_menu.addAction(tr("btn_ai_reconstruct"), self.action_ai_reconstruct)
@@ -512,6 +522,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.dock_ai.setObjectName("dock_ai")
         self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_ai)
 
+        self.debug_monitor_widget = DebugMonitorDockWidget(self, theme_name=theme_name)
+        self.dock_debugger = QDockWidget(tr("dock_debugger"), self)
+        self.dock_debugger.setWidget(self.debug_monitor_widget)
+        self.dock_debugger.setObjectName("dock_debugger")
+        self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_debugger)
+        self.dock_debugger.hide()
+
         # Отдельное немодальное окно Git (доступно всегда — с AI и без AI)
         self.git_window = GitWindow(self)
         self.git_widget = self.git_window.git_widget
@@ -563,6 +580,15 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.btn_toggle_ai.clicked.connect(self._toggle_ai_dock)
         toolbar.addWidget(self.btn_toggle_ai)
 
+        self.btn_toggle_debugger = QPushButton("🐛")
+        self.btn_toggle_debugger.setObjectName("dockToggleBtn")
+        self.btn_toggle_debugger.setToolTip(tr("dock_debugger"))
+        self.btn_toggle_debugger.setFixedSize(26, 26)
+        self.btn_toggle_debugger.setCheckable(True)
+        self.btn_toggle_debugger.setChecked(False)
+        self.btn_toggle_debugger.clicked.connect(self._toggle_debugger_dock)
+        toolbar.addWidget(self.btn_toggle_debugger)
+
         self.addToolBarBreak(Qt.ToolBarArea.TopToolBarArea)
         toolbar_pipe = QToolBar("Анализ и сборка")
         toolbar_pipe.setObjectName("toolbar_pipeline")
@@ -591,6 +617,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
         self.dock_terminal.visibilityChanged.connect(self.btn_toggle_terminal.setChecked)
         self.dock_ai.visibilityChanged.connect(self.btn_toggle_ai.setChecked)
+        self.dock_debugger.visibilityChanged.connect(self.btn_toggle_debugger.setChecked)
 
         self.lbl_backend_status = QLabel()
         self.lbl_backend_status.setStyleSheet("padding: 0 8px; font-size: 11px;")
@@ -895,6 +922,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_cpp_from_ir.setText(tr("menu_cpp_from_ir"))
         self.act_m_cpp_exact.setText(tr("menu_cpp_exact"))
         self.act_m_cpp_io.setText(tr("menu_cpp_io"))
+        self.act_m_arduino_evidence.setText(tr("menu_arduino_evidence"))
+        self.act_m_arduino_generate.setText(tr("menu_arduino_generate"))
+        self.act_m_arduino_compile.setText(tr("menu_arduino_compile"))
+        self.act_m_auto_reconstruct.setText(tr("menu_auto_reconstruct"))
+        self.dock_debugger.setWindowTitle(tr("dock_debugger"))
+        self.btn_toggle_debugger.setToolTip(tr("dock_debugger"))
         self.act_m_list_pins.setText(tr("menu_list_pins"))
         self.dock_ai.setWindowTitle(tr("dock_ai"))
         self.btn_toggle_terminal.setToolTip(tr("dock_terminal"))
@@ -952,6 +985,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.ai_dock.apply_theme(theme_name)
         self.dock_terminal.apply_theme(theme_name)
         self.graph_widget.apply_theme(theme_name)
+        if getattr(self, "debug_monitor_widget", None) is not None:
+            self.debug_monitor_widget.apply_theme(theme_name)
 
     def open_settings(self):
         prev_lang = config.get("language")
@@ -2205,6 +2240,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         else:
             self.dock_terminal.show()
             self.dock_terminal.raise_()
+
+    def _toggle_debugger_dock(self):
+        if self.dock_debugger.isVisible():
+            self.dock_debugger.hide()
+        else:
+            self.dock_debugger.show()
+            self.dock_debugger.raise_()
 
     def _toggle_ai_dock(self):
         if self.dock_ai.isVisible():

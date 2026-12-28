@@ -1,0 +1,396 @@
+# core/pipeline.py
+"""Последовательный конвейер реконструкции (реформа R4).
+
+Один вызов проходит этапы в фиксированном порядке и пишет отчёт, где у
+каждого этапа свой вердикт, а не один общий «успех»:
+
+    ir_build → pin_analysis → evidence → generate → build_sketch → verify
+
+Fail-closed дисциплина:
+- ошибка разбора IR останавливает конвейер (дальше честно нечего делать);
+- отсутствие arduino-cli/ядра — `NOT_VERIFIED` с подсказкой доктора, а не
+  выдуманный HEX;
+- без явного SimulIDE-верификатора этап `verify` — `NOT_VERIFIED`:
+  совпадение выбранных каналов не доказывается тем, что файлы существуют;
+- каждый артефакт этапа регистрируется в `ArtifactRegistry`, поэтому
+  правка ASM/скетча позже сделает зависимые вердикты `STALE`.
+
+Qt-независимый: один и тот же конвейер гоняют GUI и headless
+`tools/reconstruct.py`.
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional
+
+from core.analysis.arduino_emitter import emit_sketch
+from core.analysis.arduino_evidence import EvidenceBundle, build_evidence
+from core.analysis.ir_cpp_emitter import emit_cpp
+from core.analysis.ir_listing import render_ir_listing
+from core.analysis.ir_program import IRProgram, build_ir_program
+from core.analysis.pin_usage import PinReport, analyze_pins
+from core.artifacts import (
+    ArtifactRegistry, KIND_ASM, KIND_EVIDENCE, KIND_IR, KIND_SKETCH,
+    KIND_SKETCH_NATIVE, KIND_CPP_IR, KIND_REPORT, KIND_ARDUINO_HEX,
+    VERDICT_BUILD_OK, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
+    sha256_file, sha256_text,
+)
+
+PIPELINE_GENERATOR = "reconstruction_pipeline"
+PIPELINE_GENERATOR_VERSION = "1"
+
+STAGE_OK = "ok"
+STAGE_FAILED = "failed"
+STAGE_NOT_VERIFIED = "not_verified"
+STAGE_SKIPPED = "skipped"
+
+
+@dataclass
+class StageResult:
+    stage: str
+    status: str
+    verdict: str = VERDICT_NOT_VERIFIED
+    detail: str = ""
+    artifact_id: str = ""
+    duration_s: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"stage": self.stage, "status": self.status, "verdict": self.verdict,
+                "detail": self.detail, "artifact_id": self.artifact_id,
+                "duration_s": round(self.duration_s, 4)}
+
+
+@dataclass
+class PipelineOptions:
+    project_name: str = "sketch"
+    board_id: str = ""
+    fqbn: str = ""
+    generate_ir_cpp: bool = True
+    generate_sketch: bool = True
+    wrap_sketch_without_core: bool = False
+    build_sketch: bool = False
+    original_sha256: str = ""
+    signature_matches: list[Any] = field(default_factory=list)
+    trusted_function_names: Mapping[int, str] | None = None
+    # Callable(original_hex, candidate_hex, evidence) -> dict с verdict/detail.
+    simulide_verifier: Optional[Callable[..., dict[str, Any]]] = None
+    original_hex: str | Path | None = None
+
+
+@dataclass
+class PipelineReport:
+    stages: list[StageResult] = field(default_factory=list)
+    verdict: str = VERDICT_NOT_VERIFIED
+    evidence: Optional[dict[str, Any]] = None
+    sketch_status: str = ""
+    sketch_dir: str = ""
+    hex_path: str = ""
+    summary: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "generator": PIPELINE_GENERATOR,
+            "generator_version": PIPELINE_GENERATOR_VERSION,
+            "verdict": self.verdict,
+            "stages": [stage.to_dict() for stage in self.stages],
+            "evidence": self.evidence,
+            "sketch_status": self.sketch_status,
+            "sketch_dir": self.sketch_dir,
+            "hex_path": self.hex_path,
+        }
+
+    def render_text(self) -> str:
+        lines = [f"Конвейер реконструкции: общий вердикт {self.verdict}"]
+        for stage in self.stages:
+            lines.append(f"  [{stage.status}] {stage.stage}: {stage.verdict} — {stage.detail}".rstrip(" —"))
+        if self.summary:
+            lines.append(self.summary)
+        return "\n".join(lines) + "\n"
+
+
+class ReconstructionPipeline:
+    """Последовательные этапы от ASM до проверяемого кандидата."""
+
+    def __init__(
+        self,
+        raw_asm: str,
+        *,
+        mcu_type: str,
+        f_cpu: int,
+        project_dir: str | Path | None = None,
+        registry: ArtifactRegistry | None = None,
+        arduino_compiler: Any = None,
+        options: PipelineOptions | None = None,
+        progress_cb: Optional[Callable[[str], None]] = None,
+    ):
+        self.raw_asm = raw_asm or ""
+        self.mcu_type = mcu_type
+        self.f_cpu = int(f_cpu)
+        self.project_dir = Path(project_dir).resolve() if project_dir else None
+        self.registry = registry or (
+            ArtifactRegistry.load(self.project_dir) if self.project_dir else ArtifactRegistry())
+        self.arduino_compiler = arduino_compiler
+        self.options = options or PipelineOptions()
+        self.progress_cb = progress_cb or (lambda _msg: None)
+        self.program: Optional[IRProgram] = None
+        self.pin_report: Optional[PinReport] = None
+        self.evidence: Optional[EvidenceBundle] = None
+        self.report = PipelineReport()
+
+    # -- инфраструктура ---------------------------------------------------------
+    def _stage(self, stage: str, status: str, verdict: str, detail: str = "",
+               artifact_id: str = "", started: float = 0.0) -> StageResult:
+        result = StageResult(stage=stage, status=status, verdict=verdict, detail=detail,
+                             artifact_id=artifact_id,
+                             duration_s=round(time.monotonic() - started, 4) if started else 0.0)
+        self.report.stages.append(result)
+        self.progress_cb(f"{stage}: {detail or status}")
+        return result
+
+    def _inputs(self) -> dict[str, str]:
+        inputs = {"asm": sha256_text(self.raw_asm), "mcu": self.mcu_type,
+                  "f_cpu": str(self.f_cpu)}
+        if self.options.board_id:
+            inputs["board"] = self.options.board_id
+        return inputs
+
+    def _overall(self) -> str:
+        verdicts = [s.verdict for s in self.report.stages if s.status != STAGE_SKIPPED]
+        if VERDICT_FAIL in verdicts:
+            return VERDICT_FAIL
+        if not verdicts or VERDICT_NOT_VERIFIED in verdicts:
+            return VERDICT_NOT_VERIFIED
+        return VERDICT_PASS
+
+    # -- запуск ---------------------------------------------------------------------
+    def run(self) -> PipelineReport:
+        opts = self.options
+        inputs = self._inputs()
+        original_sha = opts.original_sha256 or (
+            sha256_file(opts.original_hex) if opts.original_hex and Path(opts.original_hex).is_file() else "")
+
+        # 1) IR ------------------------------------------------------------------
+        started = time.monotonic()
+        try:
+            self.program = build_ir_program(
+                self.raw_asm, mcu_type=self.mcu_type, f_cpu=self.f_cpu,
+                function_names=dict(opts.trusted_function_names or {}))
+        except ValueError as exc:
+            self._stage("ir_build", STAGE_FAILED, VERDICT_FAIL, str(exc), started=started)
+            self.report.verdict = VERDICT_FAIL
+            self.report.summary = "Конвейер остановлен: IR не построен, дальнейшие этапы бессмысленны."
+            self._finish();
+            return self.report
+        if self.program is None or not self.program.functions or not self.program.records:
+            self._stage("ir_build", STAGE_FAILED, VERDICT_FAIL,
+                        "ASM не дал ни одной инструкции/функции IR — конвейер остановлен fail-closed.",
+                        started=started)
+            self.report.verdict = VERDICT_FAIL
+            self.report.summary = "Конвейер остановлен: IR пуст, дальнейшие этапы бессмысленны."
+            self._finish()
+            return self.report
+        ir_artifact = self.registry.register_text(
+            KIND_IR, render_ir_listing(self.program, {}),
+            inputs=inputs, generator=PIPELINE_GENERATOR,
+            mcu=self.mcu_type, f_cpu=self.f_cpu, board_id=opts.board_id)
+        self._stage("ir_build", STAGE_OK, VERDICT_BUILD_OK,
+                    f"функций: {len(self.program.functions)}, проблем: {len(self.program.problems)}",
+                    ir_artifact.id, started)
+
+        # 2) Пины ------------------------------------------------------------------
+        started = time.monotonic()
+        try:
+            self.pin_report = analyze_pins(self.program, self.raw_asm, opts.board_id)
+            pin_detail = (f"пинов: {len(self.pin_report.pins)}, неразрешённых: "
+                          f"{len(self.pin_report.unresolved)}, поддерживается: {self.pin_report.supported}")
+            self._stage("pin_analysis", STAGE_OK,
+                        VERDICT_BUILD_OK if self.pin_report.supported else VERDICT_NOT_VERIFIED,
+                        pin_detail, started=started)
+        except Exception as exc:  # pin-анализ обособлен: его отказ не должен хоронить IR
+            self.pin_report = None
+            self._stage("pin_analysis", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED, str(exc), started=started)
+
+        # 3) Evidence ---------------------------------------------------------------
+        started = time.monotonic()
+        self.evidence = build_evidence(
+            self.program, self.raw_asm, mcu_type=self.mcu_type, f_cpu=self.f_cpu,
+            board_id=opts.board_id, firmware_sha256=original_sha,
+            pin_report=self.pin_report,
+            signature_matches=opts.signature_matches,
+            trusted_function_names=opts.trusted_function_names)
+        evidence_text = self.evidence.render_text()
+        evidence_artifact = evidence_id = ""
+        if self.project_dir is not None:
+            sketch_root = self.project_dir / "reconstructed_src" / "sketch" / opts.project_name
+            sketch_root.mkdir(parents=True, exist_ok=True)
+            evidence_path = sketch_root / "evidence.json"
+            evidence_path.write_text(
+                json.dumps(self.evidence.to_dict(), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            evidence_artifact = self.registry.register_file(
+                KIND_EVIDENCE, evidence_path, inputs=inputs, generator=PIPELINE_GENERATOR,
+                mcu=self.mcu_type, f_cpu=self.f_cpu, board_id=opts.board_id)
+            evidence_id = evidence_artifact.id
+            self.report.sketch_dir = str(sketch_root)
+        else:
+            evidence_artifact_obj = self.registry.register_text(
+                KIND_EVIDENCE, evidence_text, inputs=inputs, generator=PIPELINE_GENERATOR,
+                mcu=self.mcu_type, f_cpu=self.f_cpu, board_id=opts.board_id)
+            evidence_id = evidence_artifact_obj.id
+        self.report.evidence = self.evidence.to_dict()
+        self._stage("evidence", STAGE_OK, VERDICT_BUILD_OK,
+                    f"API доказано: {len(self.evidence.generating_api_calls())}, "
+                    f"неподдержанного: {len(self.evidence.unsupported)}, "
+                    f"конфликтов: {len(self.evidence.conflicts)}", evidence_id, started)
+
+        # 4) Генерация ----------------------------------------------------------------
+        started = time.monotonic()
+        generated_ids: list[str] = []
+        if opts.generate_ir_cpp:
+            emitted = emit_cpp(self.program)
+            if emitted.ok:
+                artifact = self.registry.register_text(
+                    KIND_CPP_IR, emitted.code, inputs={**inputs, "evidence": sha256_text(evidence_text)},
+                    generator="ir_cpp_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu, board_id=opts.board_id)
+                generated_ids.append(artifact.id)
+            else:
+                self._stage("generate_ir_cpp", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            f"IR C++ не сгенерирован: {'; '.join(emitted.problems[:3])}", started=started)
+                started = time.monotonic()
+
+        sketch_hex: str | Path | None = None
+        if opts.generate_sketch:
+            sketch = emit_sketch(
+                self.evidence, project_name=opts.project_name, board_id=opts.board_id,
+                fqbn=opts.fqbn, wrap_without_core=opts.wrap_sketch_without_core)
+            self.report.sketch_status = sketch.status
+            if sketch.ino_code is None:
+                self._stage("generate_sketch", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            "; ".join(sketch.problems[:2]) or "скетч не сгенерирован", started=started)
+            else:
+                sketch_id = ""
+                if self.project_dir is not None:
+                    # Каталог скетча обязан называться как главный .ino (arduino-cli);
+                    # evidence.json лежит рядом и сборке не мешает.
+                    ino_dir = Path(self.report.sketch_dir)
+                    ino_dir.mkdir(parents=True, exist_ok=True)
+                    ino_path = ino_dir / f"{opts.project_name}.ino"
+                    native_path = ino_dir / "native.cpp"
+                    ino_path.write_text(sketch.ino_code, encoding="utf-8")
+                    native_path.write_text(sketch.native_code, encoding="utf-8")
+                    ino_artifact = self.registry.register_file(
+                        KIND_SKETCH, ino_path, inputs={**inputs, "evidence": sha256_text(evidence_text)},
+                        generator="arduino_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="partial" if sketch.status == "PARTIAL" else "candidate")
+                    native_artifact = self.registry.register_file(
+                        KIND_SKETCH_NATIVE, native_path, inputs=dict(ino_artifact.inputs),
+                        generator="arduino_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status=ino_artifact.status)
+                    generated_ids += [ino_artifact.id, native_artifact.id]
+                    sketch_id = ino_artifact.id
+                    self.report.sketch_dir = str(ino_dir)
+                else:
+                    artifact = self.registry.register_text(
+                        KIND_SKETCH, sketch.ino_code,
+                        inputs={**inputs, "evidence": sha256_text(evidence_text)},
+                        generator="arduino_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu, board_id=opts.board_id)
+                    generated_ids.append(artifact.id)
+                    sketch_id = artifact.id
+                self._stage("generate_sketch", STAGE_OK, VERDICT_BUILD_OK,
+                            f"статус {sketch.status}; API: {', '.join(sketch.used_api) or '—'}",
+                            sketch_id, started)
+        else:
+            self._stage("generate_sketch", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "генерация скетча отключена опцией", started=started)
+
+        # 5) Сборка скетча ------------------------------------------------------------
+        started = time.monotonic()
+        if not opts.build_sketch:
+            self._stage("build_sketch", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "сборка не запрошена", started=started)
+        elif not self.report.sketch_dir or not Path(self.report.sketch_dir).is_dir():
+            self._stage("build_sketch", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                        "нет каталога скетча для сборки", started=started)
+        else:
+            fqbn = opts.fqbn or ""
+            if not fqbn and opts.board_id:
+                from core.mcu_profiles import board_fqbn
+                fqbn = board_fqbn(opts.board_id) or ""
+            compiler = self.arduino_compiler
+            if compiler is None:
+                from core.arduino_compiler import ArduinoCliCompiler
+                compiler = ArduinoCliCompiler.from_config()
+                self.arduino_compiler = compiler
+            if not fqbn:
+                self._stage("build_sketch", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            "не выбран FQBN платы — сборка невозможна", started=started)
+            elif not compiler.check_tools():
+                self._stage("build_sketch", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            compiler.doctor_hint(fqbn), started=started)
+            else:
+                out_dir = (self.project_dir / "verification" / "arduino" / "output"
+                           if self.project_dir else Path(self.report.sketch_dir) / "build-output")
+                result = compiler.compile_sketch(
+                    self.report.sketch_dir, fqbn, out_dir,
+                    original_sha256=original_sha or None, board_id=opts.board_id)
+                if result.get("success"):
+                    sketch_hex = result.get("hex_path")
+                    self.report.hex_path = str(sketch_hex or "")
+                    artifact = self.registry.register_file(
+                        KIND_ARDUINO_HEX, Path(sketch_hex),
+                        inputs={**inputs, "evidence": sha256_text(evidence_text)},
+                        generator="arduino_cli", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, fqbn=fqbn,
+                        meta={"flash_used": result.get("flash_used")})
+                    self._stage("build_sketch", STAGE_OK, VERDICT_BUILD_OK,
+                                f"HEX собран: {Path(sketch_hex).name}", artifact.id, started)
+                else:
+                    self._stage("build_sketch", STAGE_FAILED, VERDICT_FAIL,
+                                str(result.get("error") or "ошибка сборки")[:400], started=started)
+
+        # 6) SimulIDE-верификация --------------------------------------------------------
+        started = time.monotonic()
+        verifier = opts.simulide_verifier
+        if verifier is None:
+            self._stage("verify_simulide", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                        "верификатор не задан: эквивалентность не доказана", started=started)
+        elif not sketch_hex:
+            self._stage("verify_simulide", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                        "нет HEX кандидата для сравнения", started=started)
+        else:
+            try:
+                outcome = verifier(opts.original_hex, sketch_hex, self.evidence)
+                verdict = str(outcome.get("verdict") or VERDICT_NOT_VERIFIED)
+                status = STAGE_OK if verdict == VERDICT_PASS else (
+                    STAGE_FAILED if verdict == VERDICT_FAIL else STAGE_NOT_VERIFIED)
+                self._stage("verify_simulide", status, verdict,
+                            str(outcome.get("detail") or "")[:400], started=started)
+            except Exception as exc:
+                self._stage("verify_simulide", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            f"верификатор отказал: {exc}", started=started)
+
+        self.report.verdict = self._overall()
+        self._finish()
+        return self.report
+
+    def _finish(self) -> None:
+        if self.project_dir is not None:
+            report_dir = self.project_dir / "verification"
+            report_dir.mkdir(parents=True, exist_ok=True)
+            report_path = report_dir / "reconstruction_report.json"
+            try:
+                report_path.write_text(
+                    json.dumps(self.report.to_dict(), ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8")
+                self.registry.register_file(
+                    KIND_REPORT, report_path, inputs=self._inputs(),
+                    generator=PIPELINE_GENERATOR, mcu=self.mcu_type,
+                    f_cpu=self.f_cpu, board_id=self.options.board_id)
+            except OSError:
+                pass
+            try:
+                self.registry.save()
+            except OSError:
+                pass

@@ -39,6 +39,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "custom_arm_toolchain_dir": "",
     "custom_rizin_path": "",
     "custom_ghidra_dir": "",
+    "custom_arduino_cli_path": "",  # путь к arduino-cli (или каталогу, где он лежит)
+    "arduino_data_dir": "",         # ARDUINO_DIRECTORIES_DATA (пусто — по умолчанию)
+    "arduino_user_dir": "",         # ARDUINO_DIRECTORIES_USER (пусто — по умолчанию)
+    "arduino_libraries": [],        # локальные каталоги библиотек для --libraries
+    "arduino_core_version": "1.8.8",
     "preferred_backend": "auto",  # "auto", "avr", "objdump", "capstone", "rizin", "ghidra"
     "agent_max_steps": 12,
     "agent_mode": "auto",         # "auto", "native_tools", "json_loop"

@@ -351,6 +351,46 @@ class ProjectManager:
             raise RuntimeError(f"{db_path.name} не читается и не скопирован: запись заблокирована.")
         return db.save(db_path)
 
+
+    # -- Реформа R1/R3: скетч и реестр артефактов -------------------------------
+    def get_sketch_dir(self, project_name: str | None = None) -> Path | None:
+        """Каталог скетча `<проект>/reconstructed_src/sketch/<имя>/` (имя = имя .ino)."""
+        if not self.src_dir:
+            return None
+        safe = validate_project_name(project_name) if project_name else (
+            self.current_project_dir.name if self.current_project_dir else "sketch")
+        return self.src_dir / "sketch" / safe
+
+    def save_sketch(self, sketch_name: str, ino_code: str, native_cpp: str | None = None,
+                    evidence: Any = None) -> Path:
+        """Сохраняет `.ino` (+native.cpp/evidence.json) в отдельный каталог скетча.
+
+        Никогда не пишет в общий редактор C++ и не трогает `backup/`.
+        """
+        sketch_dir = self.get_sketch_dir(sketch_name)
+        if sketch_dir is None:
+            raise RuntimeError("Проект не инициализирован.")
+        sketch_dir.mkdir(parents=True, exist_ok=True)
+        safe = validate_project_name(sketch_name)
+        (sketch_dir / f"{safe}.ino").write_text(ino_code, encoding="utf-8")
+        if native_cpp is not None:
+            (sketch_dir / "native.cpp").write_text(native_cpp, encoding="utf-8")
+        if evidence is not None:
+            payload = evidence.to_dict() if hasattr(evidence, "to_dict") else evidence
+            self._atomic_write_json(sketch_dir / "evidence.json", payload)
+        return sketch_dir
+
+    def get_artifact_registry_path(self) -> Path | None:
+        """Путь к `artifacts.json` проекта (реестр реформы R1)."""
+        if not self.current_project_dir:
+            return None
+        return self.current_project_dir / "artifacts.json"
+
+    def get_verification_dir(self) -> Path | None:
+        if not self.current_project_dir:
+            return None
+        return self.current_project_dir / "verification"
+
     @staticmethod
     def _calculate_sha256(file_path: Path) -> str:
         sha256 = hashlib.sha256()
