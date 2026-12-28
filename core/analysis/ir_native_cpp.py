@@ -34,8 +34,10 @@
 Статусы (§8.4): native_ok | native_partial (TODO внутри) | fallback_ir
 (тело не эмитится, только комментарий с причиной). Целиком отказываются:
 ISR и reset-вектор, рекурсия, косвенные вызовы/переходы (исключение —
-покрытые таблицей переходов ijmp/eijmp: тела ветвей лифтятся, диспетчер —
-TODO), доступ по указателю (ld/st X/Y/Z), timed-регистры
+покрытые таблицей переходов ijmp/eijmp: тела ветвей лифтятся,
+inline-таблицы при доказанной границе cpi+brsh/brlo и неизменённом
+индексе диспетчеризируются switch'ом по порядку записей таблицы,
+хелпер __tablejump2__ — TODO), доступ по указателю (ld/st X/Y/Z), timed-регистры
 WDTCSR/CLKPR/SPMCSR, непокрытые инструкции.
 """
 from __future__ import annotations
@@ -854,7 +856,8 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                         data_map: dict[int, str], io_map: dict[int, str],
                         widths: dict[int, int],
                         switch_cases: dict[int, list[int]],
-                        renamed: bool = False) -> tuple[_FnEmit, list[str]]:
+                        renamed: bool = False,
+                        switch_ordered: Optional[dict[int, list[int]]] = None) -> tuple[_FnEmit, list[str]]:
     emit = _FnEmit()
     addr_to_idx = {addr: i for i, (addr, _m, _o) in enumerate(insns)}
 
@@ -940,6 +943,69 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         if renamer is None:
             return "carry" if reg == _CARRY_REG else f"r{reg}"
         return renamer.name_of(("def", i, reg), insns)
+
+    # Доказанная диспетчеризация inline-switch: перед ijmp/eijmp в том же
+    # потоке стоит граница cpi+brsh/brlo (образец не сброшен), индекс дальше
+    # не перезаписывается (кроме lsl), число записей таблицы равно границе.
+    # Тогда дискриминант — версия индекса у границы, ветви — по порядку
+    # записей таблицы; иначе остаётся TODO (хелпер __tablejump2__ не доказывается).
+    switch_dispatch: dict[int, tuple[str, list[int], int]] = {}
+    force_label_addrs: set[int] = set()
+    if switch_ordered:
+        def _range_path_ok(lo: int, i: int, dst: int,
+                           allow_edge: tuple[int, int] = (-1, -1)) -> bool:
+            for j in range(lo, i):
+                if j in call_like or j in edges:
+                    return False
+                if insns[j][1] in ("jmp", "rjmp", "ret"):
+                    return False
+                defs_j, _u = _def_use(insns[j][1], insns[j][2])
+                if dst in defs_j and not (
+                        insns[j][1] == "lsl" and _reg(insns[j][2][0]) == dst):
+                    return False
+            for src, tgt in edges.items():
+                if (src, tgt) == allow_edge:
+                    continue
+                if lo <= tgt <= i and not (lo <= src < i):
+                    return False
+            return True
+
+        for i, (address, mnemonic, _ops) in enumerate(insns):
+            if mnemonic not in ("ijmp", "eijmp"):
+                continue
+            ordered_cases = switch_ordered.get(address)
+            if not ordered_cases:
+                continue
+            for b in range(i - 1, -1, -1):
+                pat = pattern_at[b][0]
+                if pat is None or b in bad_reads:
+                    continue
+                kind, dst, (rhs_kind, bound), _regs = pat
+                if kind != "cmp" or rhs_kind != "imm" or bound != len(ordered_cases):
+                    continue
+                b_mnemonic = insns[b][1]
+                if b_mnemonic in ("brsh", "brcc") and b in edges:
+                    lo = b + 1
+                    if not _range_path_ok(lo, i, dst):
+                        continue
+                    default_addr = insns[edges[b]][0]
+                elif b_mnemonic in ("brlo", "brcs") and b in edges \
+                        and b + 1 < edges[b] <= i:
+                    lo = edges[b]
+                    # default-блок между ветвлением и целью не должен проваливаться в расчёт
+                    if insns[lo - 1][1] not in ("jmp", "rjmp", "ret") \
+                            and not (lo - 1 in edges and not (b < edges[lo - 1] < lo)):
+                        continue
+                    if not _range_path_ok(lo, i, dst, allow_edge=(b, lo)):
+                        continue
+                    default_addr = insns[b + 1][0]
+                else:
+                    continue
+                switch_dispatch[i] = (rn(b, dst), list(ordered_cases), default_addr)
+                force_label_addrs.update(ordered_cases)
+                force_label_addrs.add(default_addr)
+                break
+        internal_target_addrs |= force_label_addrs
 
     def external_entries(lo: int, hi: int, allow_srcs: frozenset = frozenset()) -> bool:
         """Есть ли переходы снаружи [lo,hi) внутрь [lo,hi) (кроме разрешённых)."""
@@ -1277,10 +1343,19 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         elif mnemonic == "cli":
             out.append("cli();")
         elif mnemonic in ("ijmp", "eijmp"):
-            cases = switch_cases.get(address) or []
-            labels = ", ".join(f"L_{_hex(t)}" for t in cases)
-            todo(f"switch по таблице переходов: {len(cases)} ветвей"
-                 f" ({labels}); дискриминант не доказан, диспетчеризация не смоделирована")
+            proof = switch_dispatch.get(i)
+            if proof is not None:
+                disc_name, ordered_cases, default_addr = proof
+                out.append(f"switch ({disc_name}) {{")
+                for case_no, tgt in enumerate(ordered_cases):
+                    out.append(f"case {case_no}: goto L_{_hex(tgt)};")
+                out.append(f"default: goto L_{_hex(default_addr)};")
+                out.append("}")
+            else:
+                cases = switch_cases.get(address) or []
+                labels = ", ".join(f"L_{_hex(t)}" for t in cases)
+                todo(f"switch по таблице переходов: {len(cases)} ветвей"
+                     f" ({labels}); дискриминант не доказан, диспетчеризация не смоделирована")
         elif mnemonic in _TODO_MNEMS or mnemonic in _POINTER_MNEMS or mnemonic in _INDIRECT_MNEMS:
             todo()  # указатели/косвенные — сюда не попадают (gate)
         else:
@@ -1409,17 +1484,20 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         i = lo
         while i < hi:
             labeled = lo_labeled and i == lo
+            # Тела доказанного switch ссылаются goto-метками: не подавлять
+            # метку даже на старте конструкции.
+            force_label = insns[i][0] in force_label_addrs
             matched = match_loop(i, hi, indent)
             if matched is None:
                 matched = match_if(i, hi, indent)
             if matched is not None:
                 lines, nxt = matched
-                if not labeled:
+                if not labeled or force_label:
                     out += label_line(i, indent)
                 out += lines
                 i = nxt
                 continue
-            if not labeled:
+            if not labeled or force_label:
                 out += label_line(i, indent)
             out += [pad(indent) + stmt for stmt in emit_one(i)]
             if renamer is not None:
@@ -1530,7 +1608,10 @@ def lift_program(program: Any) -> NativeLiftResult:
     tables = getattr(program, "tables", None)
     covered_jumps: frozenset = frozenset()
     switch_cases: dict[int, list[int]] = {}
+    switch_ordered: dict[int, list[int]] = {}
     if tables is not None:
+        switch_ordered = {int(k): [int(x) for x in v]
+                          for k, v in getattr(tables, "ordered", {}).items()}
         if hasattr(tables, "covered_jumps"):
             covered_jumps = frozenset(tables.covered_jumps())
         for _site, (jump, cases) in getattr(tables, "sites", {}).items():
@@ -1567,7 +1648,7 @@ def lift_program(program: Any) -> NativeLiftResult:
         # join-переменных на путях конструкций либо линейный goto-режим.
         fn_emit, fn_lines = _lift_function_body(
             program, entry, insns, statuses_by_entry, name_to_entry, data_map, io_map,
-            widths, switch_cases, renamed=True)
+            widths, switch_cases, renamed=True, switch_ordered=switch_ordered)
         emitted[entry] = (fn_emit, fn_lines)
         statuses_by_entry[entry] = STATUS_PARTIAL if fn_emit.partial else STATUS_OK
         sram_addrs |= fn_emit.sram_addrs

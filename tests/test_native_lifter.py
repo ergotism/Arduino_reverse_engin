@@ -648,6 +648,79 @@ def test_carry_mul_kills_c():
     assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
 
 
+# --- switch: доказанная диспетчеризация по таблице переходов ---
+
+def _with_tables(prog, ordered):
+    from types import SimpleNamespace
+
+    flat = sorted({a for v in ordered.values() for a in v})
+    prog.tables = SimpleNamespace(
+        sites={a: (a, flat) for a in ordered}, calls={}, entries={},
+        unresolved={}, words={}, ordered=dict(ordered),
+        covered_jumps=lambda: set(ordered))
+    return prog
+
+
+def test_switch_dispatch_brsh_form():
+    prog = _with_tables(_stub([(0x0100, [
+        ("cpi", ["r24", "0x03"]), ("brsh", ["0x0118"]), ("movw", ["r30", "r24"]),
+        ("lsl", ["r30"]), ("ijmp", []), ("clr", ["r22"]), ("rjmp", ["0x0116"]),
+        ("ser", ["r22"]), ("rjmp", ["0x0116"]), ("ldi", ["r22", "0x05"]),
+        ("rjmp", ["0x0116"]), ("ret", []), ("ldi", ["r24", "0xFF"]), ("ret", []),
+    ])]), {0x0108: [0x010A, 0x010E, 0x0112]})
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "switch (in_r24) {" in code
+    assert "case 0: goto L_0x010A;" in code
+    assert "case 1: goto L_0x010E;" in code
+    assert "case 2: goto L_0x0112;" in code
+    assert "default: goto L_0x0118;" in code
+    assert "дискриминант не доказан" not in code
+    assert "L_0x010A:" in code and "L_0x0112:" in code
+
+
+def test_switch_dispatch_brlo_form():
+    prog = _with_tables(_stub([(0x0100, [
+        ("cpi", ["r24", "0x02"]), ("brlo", ["0x0108"]), ("ldi", ["r24", "0xFF"]),
+        ("rjmp", ["0x0114"]), ("movw", ["r30", "r24"]), ("ijmp", []),
+        ("clr", ["r22"]), ("rjmp", ["0x0114"]), ("ser", ["r22"]), ("rjmp", ["0x0114"]),
+        ("ret", []),
+    ])]), {0x010A: [0x010C, 0x0110]})
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "switch (in_r24) {" in code
+    assert "case 0: goto L_0x010C;" in code
+    assert "default: goto L_0x0104;" in code
+
+
+def test_switch_dispatch_unproven_when_index_clobbered():
+    # индекс перезаписывается между границей и ijmp — дискриминант не доказан
+    prog = _with_tables(_stub([(0x0100, [
+        ("cpi", ["r24", "0x03"]), ("brsh", ["0x0116"]), ("ldi", ["r24", "0x01"]),
+        ("movw", ["r30", "r24"]), ("lsl", ["r30"]), ("ijmp", []),
+        ("clr", ["r22"]), ("rjmp", ["0x0114"]), ("ser", ["r22"]),
+        ("rjmp", ["0x0114"]), ("ldi", ["r22", "0x05"]), ("rjmp", ["0x0114"]),
+        ("ret", []), ("ldi", ["r24", "0xFF"]), ("ret", []),
+    ])]), {0x010A: [0x010C, 0x0110, 0x0114]})
+    result = lift_program(prog)
+    assert "switch (in_r24)" not in result.code
+    assert "дискриминант не доказан" in result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+
+
+def test_switch_dispatch_unproven_when_no_bound():
+    # нет проверки границы — диспетчеризация не доказывается
+    prog = _with_tables(_stub([(0x0100, [
+        ("movw", ["r30", "r24"]), ("lsl", ["r30"]), ("ijmp", []),
+        ("clr", ["r22"]), ("ret", []),
+    ])]), {0x0104: [0x0106]})
+    result = lift_program(prog)
+    assert "switch (" not in result.code
+    assert "дискриминант не доказан" in result.code
+
+
 @pytest.mark.skipif(shutil.which("g++") is None, reason="нет host g++")
 def test_renamed_goto_code_compiles_on_host(tmp_path):
     prog = _stub([
@@ -661,7 +734,17 @@ def test_renamed_goto_code_compiles_on_host(tmp_path):
             ("ldi", ["r24", "0xFF"]), ("ldi", ["r22", "0x01"]), ("add", ["r24", "r22"]),
             ("ldi", ["r25", "0x00"]), ("adc", ["r25", "r1"]), ("ret", []),
         ]),
+        (0x0400, [  # inline-switch с доказанной диспетчеризацией
+            ("cpi", ["r24", "0x03"]), ("brsh", ["0x0418"]), ("movw", ["r30", "r24"]),
+            ("lsl", ["r30"]), ("ijmp", []), ("clr", ["r22"]), ("rjmp", ["0x0416"]),
+            ("ser", ["r22"]), ("rjmp", ["0x0416"]), ("ldi", ["r22", "0x05"]),
+            ("rjmp", ["0x0416"]), ("ret", []), ("ldi", ["r24", "0xFF"]), ("ret", []),
+        ]),
     ])
+    prog.tables = __import__("types").SimpleNamespace(
+        sites={0x0408: (0x0408, [0x040A, 0x040E, 0x0412])}, calls={}, entries={},
+        unresolved={}, words={}, ordered={0x0408: [0x040A, 0x040E, 0x0412]},
+        covered_jumps=lambda: {0x0408})
     code = lift_program(prog).code + "\nint main(void) { return 0; }\n"
     src = tmp_path / "renamed.cpp"
     src.write_text(code, encoding="utf-8")
