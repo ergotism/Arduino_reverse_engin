@@ -178,11 +178,15 @@ def _erased_runs(
     runs: Dict[int, Tuple[int, int]] = {}
     index = 0
     while index < len(instructions):
-        addr, tokens, *_, is_raw = instructions[index]
+        addr, tokens, *_, _is_raw = instructions[index]
         end, size = index, 0
         while end < len(instructions):
-            current, current_tokens, *_, current_raw = instructions[end]
-            if not (current_raw and current == addr + size and all(b == "ff" for b in current_tokens)
+            current, current_tokens, *_rest, _current_raw = instructions[end]
+            # Байты 0xFF распознаются независимо от мнемоники: настоящий avr-objdump
+            # декодирует стёртую flash как «sbc r31, r31» (не raw), и требование
+            # raw оставляло весь промежуток инструкциями — пересборка давала HEX
+            # на всю flash. .fill байты сохраняет побитно, риск только читаемость.
+            if not (current == addr + size and all(b == "ff" for b in current_tokens)
                     and sections.get(current) == sections.get(addr) and (end == index or current not in breaks)):
                 break
             size += len(current_tokens)

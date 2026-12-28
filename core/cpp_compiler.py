@@ -452,9 +452,13 @@ class CppCompiler:
                 stage = "size"
                 flash_size = int(profile.get("flash_size", 0))
                 flash_used = None
+                flash_populated = None
                 if str(profile.get("architecture", "")).lower() == "avr" and flash_size and output_hex.is_file():
                     _image, segments = load_intel_hex(output_hex)
                     flash_used = segments[-1][1] if segments else 0
+                    # Реально записанные байты (без промежутков между сегментами):
+                    # размах адреса и занятость — не одно и то же.
+                    flash_populated = sum(stop - start for start, stop in segments)
                     if flash_used > flash_size:
                         return failure(
                             stage,
@@ -476,6 +480,7 @@ class CppCompiler:
         return {
             "success": True,
             "flash_used": flash_used,
+            "flash_populated": flash_populated,
             "flash_size": flash_size,
             "ram_static_used": ram_static_used,
             "ram_static_end_exclusive": ram_static_end,

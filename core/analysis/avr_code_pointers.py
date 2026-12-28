@@ -18,17 +18,37 @@ _NO_FALL = frozenset({"ret", "reti", "jmp", "rjmp", "ijmp", "eijmp"})
 _FLOW_END = frozenset({"call", "rcall", "icall", "eicall", "ijmp", "eijmp", "jmp", "rjmp", "ret", "reti"})
 _PAIR_GAP = 3  # столько других инструкций может стоять между двумя ldi одного адреса
 _MAX_BOOT_SECTION = 8192  # самая большая загрузочная секция классических AVR
-_BOOT_GAP = 256           # столько 0xFF отделяет загрузчик от программы
+_BOOT_GAP = 256           # столько 0xFF отделяет загрузчик от программы (путь без insns)
+_BOOT_GAP_MIN = 32        # с insns границу доказывает отсутствие переходов через промежуток
 
 
 def application_end(
     flash: Mapping[int, int], code_addresses: Iterable[int], flash_size: int,
+    insns: Optional[Mapping[int, Instruction]] = None,
 ) -> Tuple[int, Optional[int]]:
-    """Конец программы и начало отдельного загрузчика в верхней части flash."""
+    """Конец программы и начало отдельного загрузчика в верхней части flash.
+
+    С ``insns`` граница ищется по пустому (>= 32 байт) промежутку стёртой flash
+    в верхней секции, через который нет ни одного перехода снизу вверх: адреса
+    загрузчика могут попадать в ``code_addresses`` только как корни анализа
+    (косвенные цели), и прежняя проверка по records молча отдавала всю flash
+    «программе» — HEX получался на 100% объёма. Без ``insns`` — прежняя эвристика
+    по records и промежутку > _BOOT_GAP.
+    """
     used = sorted(a for a, v in flash.items() if v != 0xFF)
     if not used:
         return 0, None
     floor = flash_size - _MAX_BOOT_SECTION
+    if insns is not None and flash_size > 0:
+        for previous, address in zip(used, used[1:]):
+            if address >= floor and address - previous > _BOOT_GAP_MIN:
+                crossing = any(
+                    insn.target is not None and insn.target >= address
+                    for addr, insn in insns.items() if addr <= previous
+                )
+                if not crossing:
+                    return previous + 1, address
+        return used[-1] + 1, None
     previous = None
     for address in used:
         if address >= floor and previous is not None and address - previous > _BOOT_GAP:

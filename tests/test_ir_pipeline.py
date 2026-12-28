@@ -14,12 +14,14 @@ from unittest.mock import patch
 import pytest
 from intelhex import IntelHex
 
-from core.analysis.asm_reachability import analyze_asm_reachability
+from core.analysis.asm_reachability import analyze_asm_reachability, parse_flash_byte_map
 from core.analysis.code_tools import extract_cpp_outline
 from core.analysis.ir_cpp_emitter import emit_cpp
 from core.analysis.ir_exact_emitter import emit_exact_cpp, verify_exact
 from core.analysis.ir_listing import render_asm_skeleton, render_ir_listing
 from core.analysis.ir_program import build_ir_program
+from core.analysis.avr_code_pointers import application_end
+from core.analysis.avr_jump_tables import Instruction
 from core.backends.avr_backend import AVRBackend
 from core.cpp_compiler import CppCompiler, stale_build_reason
 from core.toolchain_finder import ToolchainPaths
@@ -547,3 +549,55 @@ def test_gui_exact_cpp_is_checked_in_the_background(tmp_path):
     finally:
         win.close()
         app.processEvents()
+
+
+# --- граница загрузчика: HEX не должен занимать всю flash -----------------------
+
+def _insn(mnemonic, target=None):
+    return Instruction(mnemonic, (), 2, target)
+
+
+def _flash_with_bootloader(app_end=0x0900, boot_start=0x7E00, size=0x8000):
+    flash = {}
+    for address in range(0x000, app_end):
+        flash[address] = 0x00
+    for address in range(app_end, boot_start):
+        flash[address] = 0xFF
+    for address in range(boot_start, size):
+        flash[address] = 0x0C
+    return flash
+
+
+def test_application_end_cuts_bootloader_by_branch_crossing():
+    flash = _flash_with_bootloader()
+    insns = {0x0000: _insn("rjmp", 0x0100), 0x0100: _insn("ret"),
+             0x7E00: _insn("rjmp", 0x7F00), 0x7F00: _insn("ret")}
+    # Адреса загрузчика в records (корни анализа) срезу не мешают.
+    end, boot = application_end(flash, {0x7E00: {}}, 32768, insns=insns)
+    assert (end, boot) == (0x0900, 0x7E00)
+    # А вот реальный call снизу вверх через границу — уже не загрузчик.
+    crossed = dict(insns)
+    crossed[0x0200] = _insn("call", 0x7E00)
+    end, boot = application_end(flash, {}, 32768, insns=crossed)
+    assert boot is None and end == 0x8000
+    # Малый промежуток (128 байт) без пересечения тоже граница.
+    small = _flash_with_bootloader(app_end=0x7D80)
+    end, boot = application_end(small, {}, 32768, insns=insns)
+    assert (end, boot) == (0x7D80, 0x7E00)
+
+
+def test_exact_cpp_excludes_bootloader_from_program():
+    raw_asm = FIXTURE.read_text(encoding="utf-8")
+    flash = parse_flash_byte_map(raw_asm)
+    last = max(a for a, v in flash.items() if v != 0xFF)
+    gap_start = last + 1
+    boot_start = 0x7E00
+    raw_asm += (
+        f"erased flash 0x{gap_start:04X}..0x{boot_start - 1:04X}\n"
+        f"    ret  ; 0x{boot_start:04X}: 08 95\n"
+    )
+    program = build_ir_program(raw_asm, mcu_type="atmega328p", f_cpu=16_000_000)
+    result = emit_exact_cpp(program, raw_asm)
+    assert result.ok, result.problems
+    assert result.bootloader == boot_start
+    assert result.end == gap_start

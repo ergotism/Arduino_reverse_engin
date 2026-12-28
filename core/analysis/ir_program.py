@@ -204,7 +204,7 @@ def _indirect_targets(insns, flash, records, reset: int, table_end: int, flash_s
     Это адреса функций, встречающиеся в данных или в ``ldi``; трамплин ``jmp``
     перед reset заменяется функцией, на которую он ведёт.
     """
-    end = application_end(flash, records, flash_size)[0]
+    end = application_end(flash, records, flash_size, insns=insns)[0]
     data_load, load_refs = data_load_start(insns, table_end, flash_size)
     code = code_region(insns, reset, data_load or end)
     symbolic = set(load_refs) | {c.low_at for c in prologue_returns(code, immediate_constants(code)).values()}

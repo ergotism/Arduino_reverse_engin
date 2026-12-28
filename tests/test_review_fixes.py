@@ -316,6 +316,22 @@ def test_long_erased_flash_is_one_line_with_the_same_bytes():
     assert ".fill" in lines[find_asm_symbol_line(asm, "0x0064") - 1]
 
 
+def test_erased_flash_decoded_as_sbc_still_collapses():
+    # Настоящий avr-objdump декодирует 0xFFFF как «sbc r31, r31» (не raw-data):
+    # промежуток стёртой flash обязан сворачиваться в .fill и с такой мнемоникой,
+    # иначе пересборка даёт HEX на всю flash (100% занятости).
+    words = ["08 95"] + ["ff ff"] * 100 + ["08 95"]
+    dump = "".join(
+        f"{i * 2:4x}:\t{word}       \t{'sbc r31, r31' if word == 'ff ff' else 'ret'}\n"
+        for i, word in enumerate(words))
+    asm = AVRBackend(toolchain=ToolchainPaths()).parse_objdump_to_asm(dump)["asm_text"]
+
+    assert ".fill 200, 1, 0xff" in asm
+    assert "sbc r31, r31" not in asm
+    expected = bytes.fromhex("".join(word.replace(" ", "") for word in words))
+    assert parse_flash_byte_map(asm) == dict(enumerate(expected))
+
+
 def test_round_trip_keeps_erased_gaps(tmp_path):
     backend = AVRBackend()
     if not backend.check_tools()[0]:

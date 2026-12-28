@@ -269,8 +269,18 @@ def emit_exact_cpp(
     exact.check_vectors()
     if exact.problems:
         return ExactResult(None, exact.problems)
-    end, bootloader = application_end(exact.flash, program.records, exact.flash_size)
-    if any(a >= end for a in program.records):
+    end, bootloader = application_end(
+        exact.flash, program.records, exact.flash_size, insns=exact.insns)
+    # Инструкции выше конца программы допустимы только в отсечённом загрузчике:
+    # reachability находит их как корни разбора (косвенные цели), но ни один
+    # переход снизу границу не пересекает. Реальное пересечение (ветвление или
+    # указатель снизу вверх) — честный отказ вместо HEX на всю flash.
+    records_above = any(a >= end for a in program.records)
+    crossed = any(
+        insn.target is not None and insn.target >= end
+        for address, insn in exact.insns.items() if address < end
+    ) or any(target >= end for target in program.indirect_targets.values())
+    if records_above and crossed:
         return ExactResult(None, ["Код программы выходит за её конец: разбор листинга неполон."])
 
     reset = program.reset_address
@@ -375,6 +385,20 @@ def emit_exact_cpp(
         if item.address in labels:
             emit(f"{labels[item.address]}:")
         if item.kind == "data":
+            # Длинный участок стёртой flash — одной строкой .fill, а не сотнями
+            # .byte 0xFF (байты при сборке те же).
+            if exact.flash.get(item.address, 0xFF) == 0xFF:
+                fill = 1
+                while (index + fill < len(items) and items[index + fill].kind == "data"
+                       and items[index + fill].address not in labels
+                       and items[index + fill].address not in anchors
+                       and items[index + fill].address != new_code_at
+                       and exact.flash.get(items[index + fill].address, 0xFF) == 0xFF):
+                    fill += 1
+                if fill >= 32:
+                    emit(f"  .fill {fill}, 1, 0xff", f"{item.address:04X} erased flash")
+                    index += fill
+                    continue
             count = 1
             while (count < 12 and index + count < len(items) and items[index + count].kind == "data"
                    and items[index + count].address not in labels
@@ -401,6 +425,11 @@ def emit_exact_cpp(
             f"// Загрузчик с адреса 0x{bootloader:05X} в код не включён. При прошивке через него он",
             "// остаётся на плате; программатор ISP стирает всю flash, и его надо записать заново.",
         ]
+        excluded = sum(1 for a in program.records if a >= end)
+        if excluded:
+            boot_note.append(
+                f"// Анализ нашёл в загрузочной области {excluded} инструкций (корни разбора, "
+                "не код программы) — они не включены.")
     handlers = ", ".join(v.name for v in program.vectors if v.handler is not None) or "нет"
     lines = [
         "// C++ из IR, точный вариант: исходные инструкции прошивки, тайминги те же.",
