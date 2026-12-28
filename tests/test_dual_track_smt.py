@@ -114,9 +114,13 @@ def test_pseudo_c_marks_statuses():
     lift = lift_program(prog)
     pseudo = build_pseudo_c(prog, lift)
     assert PSEUDO_MARKER in pseudo
-    assert "native_ok ✓" in pseudo
-    assert "fallback_ir ?" in pseudo
-    assert "0x0094: push r1" in pseudo  # тело ISR — ASM-комментарии
+    assert "strict_lift ✓" in pseudo
+    assert "sem_transliteration ?" in pseudo
+    # тела — читаемый C-подобный псевдокод, а не листинг ассемблера
+    assert "ISR(TIMER2_COMPA_vect)" in pseudo
+    assert "ticks" in pseudo
+    assert "pgm_read_byte(&table[arg & 0x03])" in pseudo
+    assert "push r1" not in pseudo
 
 
 # --- S3 SMT ----------------------------------------------------------------------
