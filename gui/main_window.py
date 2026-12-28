@@ -604,6 +604,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         toolbar_pipe.setObjectName("toolbar_pipeline")
         toolbar_pipe.setStyleSheet("QToolButton { padding: 3px 6px; font-size: 11px; }")
         self.addToolBar(toolbar_pipe)
+        self.toolbar_pipeline = toolbar_pipe
 
         # Подписи тулбара короткие, полные тексты — в подсказках и меню:
         # длинные подписи переполняли ряд, и кнопки справа обрезались.
@@ -613,6 +614,14 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_compile.setToolTip(tr("btn_compile_cpp"))
         self.act_t_verify_io = toolbar_pipe.addAction(tr("tbtn_verify_io"), self.action_verify_io)
         self.act_t_verify_io.setToolTip(tr("btn_verify_io"))
+        # Генерация скетчей — сюда же: в ряду «Скелеты и C++» на узких окнах
+        # они обрезались за краем (проверено на 960px).
+        self.act_t_arduino_generate = toolbar_pipe.addAction(
+            tr("tbtn_arduino"), self.action_arduino_generate)
+        self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
+        self.act_t_arduino_semantic = toolbar_pipe.addAction(
+            tr("tbtn_arduino_semantic"), self.action_arduino_generate_semantic)
+        self.act_t_arduino_semantic.setToolTip(tr("menu_arduino_semantic"))
         # Создание скелетов и C++ — отдельный ряд тулбара (страницы скелетов
         # открываются по требованию, кнопки внутри них были недостижимы, а в
         # общем ряду кнопки C++ уезжали за край окна).
@@ -652,6 +661,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_cpp_from_ir,
             self.act_t_cpp_exact,
             self.act_t_cpp_io,
+            self.act_t_arduino_generate,
+            self.act_t_arduino_semantic,
         ])
 
         self.dock_terminal.visibilityChanged.connect(self.btn_toggle_terminal.setChecked)
@@ -964,6 +975,10 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_cpp_from_ir.setText(tr("btn_cpp_from_ir"))
         self.act_t_cpp_exact.setText(tr("btn_cpp_exact"))
         self.act_t_cpp_io.setText(tr("tbtn_cpp_io"))
+        self.act_t_arduino_generate.setText(tr("tbtn_arduino"))
+        self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
+        self.act_t_arduino_semantic.setText(tr("tbtn_arduino_semantic"))
+        self.act_t_arduino_semantic.setToolTip(tr("menu_arduino_semantic"))
         self.act_t_git.setText(tr("btn_open_git"))
 
         self.lbl_tab_asm.setText(tr("tab_asm"))
