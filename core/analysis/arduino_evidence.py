@@ -16,11 +16,15 @@ Qt-независимый модуль.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
 from core.analysis.avr_hardware_defs import get_hardware_defs
+from core.analysis.firmware_diff import _bigrams, _jaccard, _norm_asm_insn
 from core.analysis.ir_program import IRProgram
 from core.analysis.pin_usage import PinReport
 from core.mcu_profiles import ARDUINO_BOARD_PRESETS
@@ -549,6 +553,306 @@ def _detect_attach_wave(events: list[dict[str, Any]], program: IRProgram) -> lis
     return result
 
 
+# --- Компиляторный каталог отпечатков (план §7.1/§7.2) -----------------------
+# Каталог собирают пробы tools/build_arduino_api_catalog.py на закреплённом
+# тулчейне (core/analysis/arduino_catalog.json; в репозиторий попадает
+# осознанным PR после проверки). Здесь — только рантайм-матчинг: точный
+# дайджест -> fingerprint, близость >= 0.80 без точности -> hint. Без каталога
+# детектор молчит: эвристик для pulseIn/shiftOut/shiftIn/SoftwareSerial нет.
+
+_CATALOG_NEAR_JACCARD = 0.80
+_CATALOG_MIN_INSNS = 5
+_PULSEIN_DEFAULT_TIMEOUT = 1_000_000
+_catalog_disk_cache: dict[str, Any] = {}
+
+
+def _index_probe_catalog(
+    catalog: Mapping[str, Any],
+) -> tuple[dict[str, list[tuple[str, str]]], dict[tuple[str, str], list[list[str]]]]:
+    """Индексы каталога: digest -> [(api, symbol)], (api, symbol) -> токены по платам."""
+    by_digest: dict[str, list[tuple[str, str]]] = {}
+    groups: dict[tuple[str, str], list[list[str]]] = {}
+    for entry in catalog.get("entries") or []:
+        if not isinstance(entry, Mapping):
+            continue
+        api, symbol, digest = entry.get("api"), entry.get("symbol"), entry.get("fingerprint")
+        if not api or not symbol or not digest:
+            continue
+        by_digest.setdefault(str(digest), []).append((str(api), str(symbol)))
+        tokens = [str(t) for t in entry.get("tokens") or []]
+        if tokens:
+            groups.setdefault((str(api), str(symbol)), []).append(tokens)
+    return by_digest, groups
+
+
+def _load_probe_catalog(path: Optional[Any] = None) -> dict[str, Any]:
+    """Каталог с диска (кэш по пути); нет файла или битый JSON -> пустой каталог."""
+    catalog_path = Path(path) if path else Path(__file__).with_name("arduino_catalog.json")
+    key = str(catalog_path)
+    if key not in _catalog_disk_cache:
+        try:
+            data = json.loads(catalog_path.read_text(encoding="utf-8"))
+            _catalog_disk_cache[key] = data if isinstance(data, Mapping) else {}
+        except (OSError, ValueError):
+            _catalog_disk_cache[key] = {}
+    return _catalog_disk_cache[key]
+
+
+def _catalog_function_tokens(program: IRProgram, entry: int) -> tuple[list[str], str]:
+    """Токены и дайджест функции ровно тем нормализатором, что строил каталог
+    (firmware_diff._norm_asm_insn + sha256[:20] от join токенов)."""
+    function = program.functions.get(entry)
+    if function is None:
+        return [], ""
+    try:
+        sram_start = get_hardware_defs(program.mcu_type).sram_start or 0x0100
+    except Exception:
+        sram_start = 0x0100
+    tokens: list[str] = []
+    for address in function.addresses:
+        record = program.records.get(address)
+        if not record:
+            continue
+        mnemonic = str(record.get("mnemonic", "")).lower()
+        if not mnemonic:
+            continue
+        operands = ", ".join(str(op) for op in record.get("operands", []))
+        tokens.append(_norm_asm_insn(mnemonic, operands, sram_start=int(sram_start)))
+    digest = hashlib.sha256(
+        "\n".join(tokens).encode("ascii", errors="replace")).hexdigest()[:20]
+    return tokens, digest
+
+
+def _detect_catalog(program: IRProgram, catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Совпадения функций прошивки с пробами: exact -> fingerprint, иначе
+    близость Jaccard биграмм >= 0.80 (и >= 5 инструкций) -> hint."""
+    matches: list[dict[str, Any]] = []
+    by_digest, groups = _index_probe_catalog(catalog)
+    if not by_digest:
+        return matches
+    group_bigrams = {key: [_bigrams(tokens) for tokens in token_sets]
+                     for key, token_sets in groups.items()}
+    for entry in sorted(program.functions):
+        tokens, digest = _catalog_function_tokens(program, entry)
+        entry_hex = _hex(entry)
+        if digest and digest in by_digest:
+            for api, symbol in by_digest[digest]:
+                matches.append({"api": api, "symbol": symbol,
+                                "certainty": CERT_FINGERPRINT,
+                                "entry": entry, "site": entry_hex})
+            continue
+        if len(tokens) < _CATALOG_MIN_INSNS or not group_bigrams:
+            continue
+        token_bigrams = _bigrams(tokens)
+        best_pair: Optional[tuple[str, str]] = None
+        best_jaccard = 0.0
+        for key, counters in group_bigrams.items():
+            for counter in counters:
+                score = _jaccard(token_bigrams, counter)
+                if score > best_jaccard:
+                    best_pair, best_jaccard = key, score
+        if best_pair is not None and best_jaccard >= _CATALOG_NEAR_JACCARD:
+            api, symbol = best_pair
+            matches.append({"api": api, "symbol": symbol, "certainty": CERT_HINT,
+                            "entry": entry, "site": entry_hex,
+                            "jaccard": round(best_jaccard, 4)})
+    return matches
+
+
+def _catalog_call_sites(program: IRProgram) -> list[dict[str, Any]]:
+    """Прямые вызовы с доказанными константами аргументов: линейный проход по
+    функциям (ldi/clr/ser/mov; знания сбрасываются на любом вызове)."""
+    name_to_entry = {str(fn.name): entry for entry, fn in program.functions.items()
+                     if getattr(fn, "name", "")}
+    sites: list[dict[str, Any]] = []
+    for entry in sorted(program.functions):
+        consts: dict[int, int] = {}
+        for address in program.functions[entry].addresses:
+            record = program.records.get(address)
+            if not record:
+                continue
+            mnemonic = str(record.get("mnemonic", "")).lower()
+            ops = [str(op) for op in record.get("operands", [])]
+            if mnemonic == "ldi" and len(ops) == 2:
+                reg, imm = _reg_num(ops[0]), _parse_number(ops[1])
+                if reg is not None and imm is not None:
+                    consts[reg] = imm & 0xFF
+                continue
+            if mnemonic in ("clr", "ser") and ops:
+                reg = _reg_num(ops[0])
+                if reg is not None:
+                    consts[reg] = 0xFF if mnemonic == "ser" else 0
+                continue
+            if mnemonic == "mov" and len(ops) == 2:
+                dst, src = _reg_num(ops[0]), _reg_num(ops[1])
+                if dst is not None:
+                    if src is not None and src in consts:
+                        consts[dst] = consts[src]
+                    else:
+                        consts.pop(dst, None)
+                continue
+            if mnemonic == "movw" and len(ops) == 2:
+                for token in ops:
+                    reg = _reg_num(token)
+                    if reg is not None:
+                        consts.pop(reg, None)
+                        consts.pop(reg + 1, None)
+                continue
+            if mnemonic in ("call", "rcall") and ops:
+                target = _parse_number(ops[0])
+                if target is None:
+                    target = name_to_entry.get(ops[0].strip())
+                if target is not None:
+                    sites.append({"target": target, "site": _hex(address),
+                                  "function": _hex(entry), "regs": dict(consts)})
+                consts.clear()
+                continue
+            if mnemonic in _WRITE_FIRST_OP and ops:
+                reg = _reg_num(ops[0])
+                if reg is not None:
+                    consts.pop(reg, None)
+    return sites
+
+
+def _abi_timeout(regs: Mapping[int, int]) -> Optional[int]:
+    """unsigned long аргумент pulseIn/pulseInLong: пары регистров идут
+    ниспадающе (r24, r22, ...), четырёхбайтный аргумент занимает две младшие
+    пары, младший байт — в младшем регистре младшей пары: r18..r21 = байты
+    0..3. Тем же правилом в ядре 1.8.8 лежит maxloops у countPulseASM
+    (r16..r19 после трёх байтовых аргументов, wiring_pulse.S)."""
+    if not all(reg in regs for reg in (18, 19, 20, 21)):
+        return None
+    return regs[18] | (regs[19] << 8) | (regs[20] << 16) | (regs[21] << 24)
+
+
+def _bit_order_name(value: Optional[int]) -> Optional[str]:
+    return {0: "LSBFIRST", 1: "MSBFIRST"}.get(value)  # type: ignore[arg-type]
+
+
+def _proved_catalog_call(api: str, regs: Mapping[int, int]) -> Optional[dict[str, Any]]:
+    """Доказанные константы аргументов вызова (AVR ABI: r24, r22, r20, r18 —
+    по одному байту на аргумент) или None, если доказать нечего."""
+    if api == "shiftOut":
+        order = _bit_order_name(regs.get(20))
+        if order is None or not all(reg in regs for reg in (24, 22, 18)):
+            return None
+        return {"data_pin": regs[24], "clock_pin": regs[22],
+                "bit_order": order, "value": regs[18]}
+    if api == "shiftIn":
+        order = _bit_order_name(regs.get(20))
+        if order is None or not all(reg in regs for reg in (24, 22)):
+            return None
+        return {"data_pin": regs[24], "clock_pin": regs[22], "bit_order": order}
+    if api in ("pulseIn", "pulseInLong"):
+        pin, value = regs.get(24), regs.get(22)
+        if pin is None or value not in (0, 1):
+            return None
+        timeout = _abi_timeout(regs)
+        if timeout is None:
+            # Таймаут не доказан: у pulseIn неизвестна форма (2 или 3 аргумента),
+            # у pulseInLong он обязателен — в обоих случаях не генерируем.
+            return None
+        fields: dict[str, Any] = {"pin": pin, "value_name": "HIGH" if value else "LOW"}
+        if not (api == "pulseIn" and timeout == _PULSEIN_DEFAULT_TIMEOUT):
+            fields["timeout"] = timeout
+        return fields
+    return None
+
+
+def _append_dedup_call(bundle: "EvidenceBundle", fields: dict[str, Any]) -> None:
+    key_fields = ("data_pin", "clock_pin", "bit_order", "value", "pin", "value_name", "timeout")
+    for existing in bundle.api_calls:
+        if existing.get("api") != fields["api"]:
+            continue
+        if all(existing.get(k) == fields.get(k) for k in key_fields if k in fields):
+            sites = existing.setdefault("sites", [])
+            for site in fields.get("sites", []):
+                if site not in sites:
+                    sites.append(site)
+            return
+    bundle.api_calls.append(fields)
+
+
+def _apply_catalog_matches(bundle: "EvidenceBundle", program: IRProgram,
+                           matches: list[dict[str, Any]], add_library: Any) -> None:
+    """Совпадения каталога -> evidence: точная обёртка + доказанные аргументы
+    вызова генерируются; совпадение только движка (countPulseASM) или близость
+    без точности — fingerprint/hint-присутствие и честный unsupported."""
+    sites_by_target: dict[int, list[dict[str, Any]]] = {}
+    for site in _catalog_call_sites(program):
+        sites_by_target.setdefault(site["target"], []).append(site)
+
+    fingerprint_apis: dict[str, list[dict[str, Any]]] = {}
+    hint_apis: dict[str, list[dict[str, Any]]] = {}
+    for match in matches:
+        target = fingerprint_apis if match["certainty"] == CERT_FINGERPRINT else hint_apis
+        target.setdefault(match["api"], []).append(match)
+
+    generating_symbols = {("pulseIn", "pulseIn"), ("pulseInLong", "pulseInLong"),
+                          ("shiftOut", "shiftOut"), ("shiftIn", "shiftIn")}
+    generated_apis: set[str] = set()
+    unproven: dict[str, str] = {}
+
+    for api, api_matches in sorted(fingerprint_apis.items()):
+        sites = sorted({m["site"] for m in api_matches})
+        if api == "SoftwareSerial":
+            # Класс с объектом у пользователя: имя объекта не выдумываем никогда.
+            add_library("SoftwareSerial", CERT_FINGERPRINT,
+                        "probe_catalog:SoftwareSerial", sites)
+            bundle.unsupported.append({
+                "what": "SoftwareSerial", "wave": "probe_catalog",
+                "why": "методы SoftwareSerial совпали с компиляторными пробами, но имя объекта "
+                       "и вызовы begin/read/write статически не доказаны — генератором не создаются",
+                "sites": sites,
+            })
+            continue
+        wrappers = [m for m in api_matches if (api, m["symbol"]) in generating_symbols]
+        if not wrappers:
+            bundle.api_calls.append({
+                "api": api, "certainty": CERT_FINGERPRINT,
+                "pattern_id": f"probe_catalog:{api_matches[0]['symbol']}", "sites": sites})
+            unproven[api] = (f"{api} распознан по отпечаткам проб, но без точного совпадения "
+                             "обёртки вызов не генерируется")
+            continue
+        for match in wrappers:
+            proved = False
+            for call_site in sites_by_target.get(match["entry"], []):
+                fields = _proved_catalog_call(api, call_site["regs"])
+                if fields is None:
+                    continue
+                proved = True
+                generated_apis.add(api)
+                fields.update({"api": api, "certainty": CERT_FINGERPRINT,
+                               "pattern_id": f"probe_catalog:{match['symbol']}",
+                               "sites": [call_site["site"]]})
+                _append_dedup_call(bundle, fields)
+            if not proved:
+                unproven[api] = (f"{api} распознан точно (отпечаток пробы), но аргументы ни одного "
+                                 "вызова полностью не доказаны — вызов не генерируется")
+        if api not in generated_apis:
+            bundle.api_calls.append({
+                "api": api, "certainty": CERT_FINGERPRINT,
+                "pattern_id": f"probe_catalog:{api_matches[0]['symbol']}", "sites": sites})
+
+    for api, why in sorted(unproven.items()):
+        bundle.unsupported.append({
+            "what": api, "wave": "probe_catalog", "why": why,
+            "sites": sorted({m["site"] for m in fingerprint_apis.get(api, [])})})
+
+    for api, api_matches in sorted(hint_apis.items()):
+        if api in fingerprint_apis:
+            continue
+        sites = sorted({m["site"] for m in api_matches})
+        bundle.api_calls.append({
+            "api": api, "certainty": CERT_HINT,
+            "pattern_id": f"probe_catalog_hint:{api_matches[0]['symbol']}",
+            "jaccard": api_matches[0].get("jaccard"), "sites": sites})
+        bundle.unsupported.append({
+            "what": api, "wave": "probe_catalog",
+            "why": "близкий, но не точный отпечаток пробы (hint): вызовы не генерируются",
+            "sites": sites})
+
+
 @dataclass
 class EvidenceBundle:
     schema: int = EVIDENCE_SCHEMA
@@ -694,6 +998,7 @@ def build_evidence(
     signature_matches: Iterable[Any] | None = None,
     strings: Iterable[str] | None = None,
     trusted_function_names: Mapping[int, str] | None = None,
+    probe_catalog: Any = None,
 ) -> EvidenceBundle:
     """Собирает доказательства из IR/pin/сигнатур/доверенных имён.
 
@@ -978,6 +1283,22 @@ def build_evidence(
                 "sites": servo["sites"],
             })
 
+        # --- Компиляторный каталог (§7.1/§7.2): точный дайджест пробы ->
+        # fingerprint (+ вызов при доказанных аргументах), близость -> hint.
+        # Без каталога (probe_catalog=False или нет файла на диске) — тишина:
+        # эвристических детекторов pulseIn/shiftOut/shiftIn/SoftwareSerial нет.
+        if probe_catalog is False:
+            catalog_data: Mapping[str, Any] = {}
+        elif probe_catalog is None:
+            catalog_data = _load_probe_catalog()
+        elif isinstance(probe_catalog, Mapping):
+            catalog_data = probe_catalog
+        else:
+            catalog_data = _load_probe_catalog(probe_catalog)
+        catalog_matches = _detect_catalog(program, catalog_data)
+        if catalog_matches:
+            _apply_catalog_matches(bundle, program, catalog_matches, add_wave_library)
+
     # --- строки: только подсказки -------------------------------------------------------
     string_hints = [str(s) for s in (strings or []) if str(s).strip()]
     if string_hints:
@@ -987,9 +1308,10 @@ def build_evidence(
     # --- библиотека: каталог волн 2–3 покрыт частично, остальное честно перечислено -----
     bundle.unsupported.append({
         "what": "прочие внешние библиотеки",
-        "why": "каталог отпечатков волн 2–3 покрывает Wire/SPI/EEPROM/Servo/tone/attachInterrupt "
-              "по регистрам; pulseIn/shiftOut/shiftIn/SoftwareSerial требуют компиляторных проб "
-              "на двух платах (docs/new_api_waves_2_3.md) и НЕ детектируются эвристиками",
+        "why": "Wire/SPI/EEPROM/Servo/tone/attachInterrupt — волны 2–3 по регистрам; "
+              "pulseIn/shiftOut/shiftIn/SoftwareSerial — только по компиляторному каталогу "
+              "отпечатков (core/analysis/arduino_catalog.json, docs/new_arduino_api_probes.md): "
+              "без каталога или без точного совпадения вызовы не генерируются",
         "sites": [],
     })
     if pin_report is not None:
