@@ -563,11 +563,11 @@ class PipelineWorker(QThread):
                         "Готовый скетч: SMT по блокам и DREAD — может занять время…")
                     strict_lift = lift_program(program, semantic=False)
                     smt = check_blocks(strict_lift.sidecar, program=program,
-                                       timeout_ms=2000, run_cbmc=False)
+                                       timeout_ms=5000, run_cbmc=False)
                     smt_blocks = smt.as_dict().get("blocks")
                     dread_report = run_dread(program, strict_lift, heur,
                                              smt_blocks=smt_blocks,
-                                             smt_timeout_ms=2000, max_mutants=60)
+                                             smt_timeout_ms=5000, max_mutants=60)
                     src_code = dread_report["merged_code"]
                     src_prov = dict(dread_report.get("provenance") or {})
                 except Exception:
@@ -579,7 +579,10 @@ class PipelineWorker(QThread):
                 if ready.get("code"):
                     ino_code = ready["code"]
                     status = ready["label"]
-                    problems += [str(r) for r in ready.get("reasons", [])]
+                    # причины-ограничения готового скетча (DREAD≠PASS и т.п.) —
+                    # не «проблемы» для диалогового окна: они уже в шапке .ino,
+                    # а статус покажет метку. В problems остаются только
+                    # настоящие проблемы evidence-эмиттера.
             except Exception:
                 pass  # без готового скетча останется evidence-вариант выше
             result.update({

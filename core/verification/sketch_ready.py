@@ -227,6 +227,67 @@ def _fmt_addr_list(addrs: list[int], limit: int = 8) -> str:
     return shown
 
 
+def _short_skip_reason(text: str) -> str:
+    """Категория причины пропуска DREAD-2 (для группировки в шапке)."""
+    t = str(text)
+    if "вызывает другие функции" in t:
+        return "не листовые (вызывают другие функции)"
+    if t.startswith("ширина возврата"):
+        return "ширина возврата вне 1/2"
+    if "TODO" in t:
+        return "TODO в теле"
+    if "нет тела/сигнатуры" in t:
+        return "нет тела в кандидате"
+    if "нет ret" in t:
+        return "нет ret в IR"
+    return t[:48]
+
+
+def _dread_block_reasons(dread_report: Optional[dict]) -> list[str]:
+    """Конкретные гейты, из-за которых DREAD != PASS (для шапки скетча).
+
+    Глобальный вердикт DREAD складывается из трёх гейтов (DREAD-2 все
+    PASS + мутации решены + coverage >= порога); общая фраза
+    «DREAD=NOT_VERIFIED» пользователю не говорит, что именно блокирует,
+    а DREAD-2 в пилоте сравнивает только листовые функции — причины
+    пропуска остальных стоит называть группами.
+    """
+    if not dread_report:
+        return ["DREAD не запускался — VERIFIED недоступен"]
+    verdict = dread_report.get("verdict")
+    d2 = dread_report.get("dread2") or {}
+    d3 = dread_report.get("dread3") or {}
+    parts = [f"DREAD={verdict or 'NOT_VERIFIED'}"]
+    fn_counts: dict[str, int] = {}
+    for f in (d2.get("functions") or {}).values():
+        v = str(f.get("verdict") or "?")
+        fn_counts[v] = fn_counts.get(v, 0) + 1
+    if fn_counts:
+        parts.append("DREAD-2: " + ", ".join(
+            f"{k}={fn_counts[k]}" for k in sorted(fn_counts)))
+    if d3:
+        parts.append(f"DREAD-3 мутанты убито {d3.get('killed', '?')}"
+                     f"/{d3.get('evaluated', '?')} (unknown {d3.get('unknown', '?')})")
+    cov = dread_report.get("coverage_ratio")
+    thr = (dread_report.get("thresholds") or {}).get("coverage")
+    if isinstance(cov, (int, float)):
+        parts.append(f"coverage {cov:.2f}"
+                     + (f" < порога {thr}" if thr and cov < thr else ""))
+    if d2.get("reason"):
+        parts.append(str(d2["reason"])[:110])
+    out = ["; ".join(parts) + " — VERIFIED недоступен"]
+    skipped = d2.get("skipped") or {}
+    if skipped:
+        groups: dict[str, int] = {}
+        for r in skipped.values():
+            key = _short_skip_reason(str(r))
+            groups[key] = groups.get(key, 0) + 1
+        grouped = ", ".join(f"{k} ×{n}" for k, n in
+                             sorted(groups.items(), key=lambda kv: -kv[1]))
+        out.append(f"DREAD-2 не сравнивал функции ({len(skipped)}): {grouped}")
+    return out
+
+
 def _smt_verified_functions(smt_blocks: Optional[list]) -> set[int]:
     """Функции, у которых все не-UNKNOWN блоки SMT-PROVEN и есть хоть один PROVEN."""
     by_entry: dict[int, list[str]] = {}
@@ -401,14 +462,15 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         label = LABEL_VERIFIED
     else:
         label = LABEL_READY
-        if dread_verdict != "PASS":
-            reasons.append(f"DREAD={dread_verdict or 'не запускался'} — VERIFIED недоступен")
         if unverified:
             reasons.append(
                 f"функции без SMT/DREAD-2 закрытия ({len(unverified)}): "
                 + _fmt_addr_list(unverified))
         if smt_refuted:
             reasons.append("есть SMT_REFUTED блоки")
+    if dread_verdict != "PASS":
+        # детали именно тех гейтов, которые держат глобальный вердикт
+        reasons.extend(_dread_block_reasons(dread_report))
 
     notes: list[str] = []
     if host_ok is None:
