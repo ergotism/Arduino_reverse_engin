@@ -58,14 +58,85 @@ SIMPLE_SEQ = [  # 0x0100..0x010E, цель brlo — ret по 0x010E
 
 
 def test_simple_function_lifts_ok_with_proven_branch():
+    # brlo на ret через одно тело — структурируется в if-skip (замкнутый регион)
     prog = _stub([(0x0100, SIMPLE_SEQ)])
     result = lift_program(prog)
     assert _statuses(result)["0x0100"]["status"] == STATUS_OK
     assert "r24 = 0x05;" in result.code
     assert "r22 = (uint8_t)(r22 + r24);" in result.code
-    assert "if (r22 < 0x07) goto L_0x010E;" in result.code
-    assert "L_0x010E:" in result.code
+    assert "if (!(r22 < 0x07)) {" in result.code
+    assert "r22 = 0xFF;" in result.code
+    assert "goto L_0x010E" not in result.code
     assert result.code.count("return;") == 1
+
+
+DO_WHILE_SEQ = [  # тело с 0x0102, обратный brlo на 0x0102
+    ("ldi", ["r24", "0x00"]), ("inc", ["r24"]), ("cpi", ["r24", "0x0A"]),
+    ("brlo", ["0x0102"]), ("ret", []),
+]
+
+WHILE_SEQ = [  # заголовок 0x0102: cpi/brge-exit, тело inc, rjmp назад
+    ("ldi", ["r24", "0x00"]), ("cpi", ["r24", "0x0A"]), ("brge", ["0x010A"]),
+    ("inc", ["r24"]), ("rjmp", ["0x0102"]), ("ret", []),
+]
+
+IF_ELSE_SEQ = [  # cpi/breq -> else(0x0108); then: mov; rjmp join(0x010A); else: clr; join: ret
+    ("cpi", ["r24", "0x00"]), ("breq", ["0x0108"]), ("mov", ["r22", "r24"]),
+    ("rjmp", ["0x010A"]), ("clr", ["r22"]), ("ret", []),
+]
+
+
+def test_do_while_structured():
+    prog = _stub([(0x0100, DO_WHILE_SEQ)])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "do {" in result.code
+    assert "} while (r24 < 0x0A);" in result.code
+    assert "goto L_0x0102" not in result.code
+
+
+def test_while_structured():
+    prog = _stub([(0x0100, WHILE_SEQ)])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    # brge после cpi — знаковый >= (N==V), не беззнаковый
+    assert "while (!((int8_t)r24 >= (int8_t)0x0A)) {" in result.code
+    assert "goto L_0x0102" not in result.code
+    assert "goto L_0x010A" not in result.code  # выход поглощён условием while
+
+
+def test_if_else_structured():
+    prog = _stub([(0x0100, IF_ELSE_SEQ)])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "if (r24 == 0x00) {" in result.code
+    assert "} else {" in result.code
+    assert "r22 = 0x00;" in result.code  # clr в else-рукаве
+
+
+def test_infinite_loop_structured():
+    prog = _stub([(0x0100, [
+        ("inc", ["r24"]), ("rjmp", ["0x0100"]),
+    ])])
+    result = lift_program(prog)
+    assert "for (;;) {" in result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+
+
+def test_unclosed_region_falls_back_to_goto():
+    # Ветвление из тела цикла наружу (на ret) — регион не замкнут: остаётся goto
+    prog = _stub([(0x0100, [
+        ("inc", ["r24"]),                                   # 0x100
+        ("cpi", ["r24", "0x0A"]),                           # 0x102
+        ("breq", ["0x10A"]),                                # 0x104 выход в тело
+        ("brlo", ["0x0100"]),                               # 0x106 обратный
+        ("ret", []),                                        # 0x108
+        ("clr", ["r24"]),                                   # 0x10A
+        ("ret", []),                                        # 0x10C
+    ])])
+    result = lift_program(prog)
+    assert "do {" not in result.code
+    assert "goto L_0x010A;" in result.code
 
 
 def test_lift_is_deterministic():
