@@ -9,14 +9,15 @@
   `wrap_without_core=True` (действие пользователя в GUI), и тогда шапка
   честно предупреждает, что поведение чужого `main` не перенесено.
 - Тело `loop()` генератор за пользователя не придумывает: в v1 там `TODO`
-  со списком адресов функций и указанием IR/native-артефактов. Поэтому
-  статус почти всегда `PARTIAL` — это кандидат для доработки и проверки
-  в SimulIDE, а не «готовый скетч».
+  со списком адресов функций (с native-статусами из §8-лифтера, где доступны)
+  и указанием IR/native-артефактов. Поэтому статус почти всегда `PARTIAL` —
+  это кандидат для доработки и проверки в SimulIDE, а не «готовый скетч».
 - Детерминированность: в теле кода нет временных меток; метки — только
   в манифестах сборки.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
@@ -46,7 +47,11 @@ def _as_bundle(evidence: EvidenceBundle | Mapping[str, Any]) -> EvidenceBundle:
     return evidence if isinstance(evidence, EvidenceBundle) else EvidenceBundle.from_dict(evidence)
 
 
-def _pin_arg(call: Mapping[str, Any]) -> str | None:
+# Число аналоговых входов A0..A{n-1} у штатных variant Arduino для MCU пресетов.
+_ANALOG_INPUT_COUNTS = {"atmega328p": 6, "atmega168p": 6, "atmega2560": 16, "atmega1280": 8}
+
+
+def _pin_arg(call: Mapping[str, Any], mcu: str = "") -> str | None:
     """Аргумент пина для Arduino API: цифровой номер или A<канал>; иначе None."""
     if call.get("api") == "analogRead":
         channel = call.get("channel")
@@ -54,7 +59,17 @@ def _pin_arg(call: Mapping[str, Any]) -> str | None:
             return None
         return f"A{channel}"
     pin = call.get("pin")
-    return str(pin) if isinstance(pin, int) else None
+    if isinstance(pin, int):
+        return str(pin)
+    # Аналоговый пин как цифровой: метка A<N> — валидный макрос там, где
+    # вариант платы его определяет (Uno/Nano — A0..A5, Mega2560 — A0..A15).
+    # Без известного MCU границу не выдумываем — остаётся отказ эмиттера.
+    label = str(call.get("pin_label") or "")
+    match = re.fullmatch(r"A(\d+)", label)
+    if match and int(match.group(1)) < _ANALOG_INPUT_COUNTS.get(mcu.lower(), 0):
+        return label
+    match = re.fullmatch(r"D(\d+)", label)
+    return match.group(1) if match else None
 
 
 def is_sketch_source(code: str) -> bool:
@@ -114,7 +129,7 @@ def emit_sketch(
     for call in generating:
         api = call.get("api")
         if api == "pinMode":
-            arg = _pin_arg(call)
+            arg = _pin_arg(call, mcu)
             mode = call.get("mode") or "INPUT"
             key = ("pinMode", arg, mode)
             if arg is None:
@@ -207,6 +222,21 @@ def emit_sketch(
                 f"  // результат отброшен генератором v1; {call.get('pattern_id', '')} {site}".rstrip())
             used_api.append("shiftIn")
 
+    # Лифтер считаем один раз: статусы нужны и списку loop(), и native-части ниже.
+    lifted = None
+    if program is not None:
+        try:
+            lifted = lift_program(program)
+        except Exception:
+            lifted = None
+    native_status_by_addr: dict[int, str] = {}
+    if lifted is not None:
+        for st in lifted.statuses:
+            try:
+                native_status_by_addr[int(str(st.get("entry")), 16)] = str(st.get("status"))
+            except (TypeError, ValueError):
+                continue
+
     user_funcs = [f for f in bundle.user_functions if f.get("cluster") == "user"]
     loop_todo = [
         "// TODO: тело loop() не восстановлено генератором автоматически.",
@@ -219,10 +249,24 @@ def emit_sketch(
     ]
     if wave_todo:
         loop_todo = wave_todo + loop_todo
-    for func in user_funcs[:20]:
-        loop_todo.append(f"//   {func.get('address')} {func.get('name')}")
-    if len(user_funcs) > 20:
-        loop_todo.append(f"//   … и ещё {len(user_funcs) - 20}")
+    shown = 0
+    for func in user_funcs:
+        if func.get("name") == "__bad_interrupt":  # заглушка векторов — не логика пользователя
+            continue
+        if shown >= 20:
+            break
+        shown += 1
+        suffix = ""
+        try:
+            addr_int = int(str(func.get("address")), 16)
+        except (TypeError, ValueError):
+            addr_int = None
+        if addr_int is not None and addr_int in native_status_by_addr:
+            suffix = f" — {native_status_by_addr[addr_int]} (native.cpp)"
+        loop_todo.append(f"//   {func.get('address')} {func.get('name')}{suffix}")
+    eligible = sum(1 for f in user_funcs if f.get("name") != "__bad_interrupt")
+    if eligible > shown:
+        loop_todo.append(f"//   … и ещё {eligible - shown}")
 
     status = "PARTIAL"  # v1 никогда не доказывает тело loop(); CANDIDATE зарезервирован.
 
@@ -307,14 +351,10 @@ def emit_sketch(
 
     # --- Native C++ lifter (§8): доказуемые функции — телами, остальные —
     # комментариями fallback с причиной; статусы пишем в evidence.
-    if program is not None:
-        try:
-            lifted = lift_program(program)
-        except Exception:
-            lifted = None
-        if lifted is not None:
-            bundle.native_status = lifted.statuses
-            native_lines += [""] + lifted.code.rstrip("\n").splitlines() + [""]
+    # (lifted уже посчитан выше для аннотации loop().)
+    if lifted is not None:
+        bundle.native_status = lifted.statuses
+        native_lines += [""] + lifted.code.rstrip("\n").splitlines() + [""]
 
     return SketchEmitResult(
         ino_code=ino_code,

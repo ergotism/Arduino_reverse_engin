@@ -260,6 +260,36 @@ def test_emitter_only_proven_calls_and_partial_status():
     assert "DDRB" in result.native_code  # D8..D11 на Uno = PB0..PB3
 
 
+def test_emitter_pinmode_analog_label_a0_generated():
+    # A0 как цифровой пин: метка аналогового пина — валидный макрос варианта Uno
+    evidence = _evidence()
+    evidence.api_calls.append({
+        "api": "pinMode", "certainty": CERT_PIN_EXPLORER, "mode": "INPUT_PULLUP",
+        "pin": None, "pin_label": "A0", "port": "C", "bit": 0,
+        "sites": ["0x0100"], "pattern_id": "pin_explorer:DDR-clear",
+    })
+    result = emit_sketch(evidence, project_name="demo", wrap_without_core=True)
+    assert result.ino_code is not None
+    assert "pinMode(A0, INPUT_PULLUP)" in result.ino_code
+    assert not any("A0" in p for p in result.problems)
+
+
+def test_emitter_pinmode_analog_label_unknown_mcu_skipped():
+    # MCU вне известных вариантов Arduino — границу A<N> не выдумываем
+    evidence = _evidence()
+    evidence.mcu = "attiny85"
+    evidence.board_id = ""
+    evidence.api_calls.append({
+        "api": "pinMode", "certainty": CERT_PIN_EXPLORER, "mode": "INPUT_PULLUP",
+        "pin": None, "pin_label": "A0", "port": "C", "bit": 0,
+        "sites": ["0x0100"], "pattern_id": "pin_explorer:DDR-clear",
+    })
+    result = emit_sketch(evidence, project_name="demo", wrap_without_core=True)
+    assert result.ino_code is not None
+    assert "pinMode(A0" not in result.ino_code
+    assert any("A0" in p and "пропущен" in p for p in result.problems)
+
+
 def test_emitter_refuses_ino_without_core_by_default():
     evidence = _evidence()
     result = emit_sketch(evidence, project_name="demo", wrap_without_core=False)
