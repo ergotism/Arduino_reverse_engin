@@ -566,6 +566,11 @@ _PULSEIN_DEFAULT_TIMEOUT = 1_000_000
 _catalog_disk_cache: dict[str, Any] = {}
 
 
+# Контрольная («пустая») проба каталога нужна diff-базе, не детектору её
+# служебные символы (__vectors, __ctors_end…) совпадают с любым скетчем.
+_CATALOG_CONTROL_APIS = frozenset({"__empty__"})
+
+
 def _index_probe_catalog(
     catalog: Mapping[str, Any],
 ) -> tuple[dict[str, list[tuple[str, str]]], dict[tuple[str, str], list[list[str]]]]:
@@ -576,7 +581,7 @@ def _index_probe_catalog(
         if not isinstance(entry, Mapping):
             continue
         api, symbol, digest = entry.get("api"), entry.get("symbol"), entry.get("fingerprint")
-        if not api or not symbol or not digest:
+        if not api or not symbol or not digest or str(api) in _CATALOG_CONTROL_APIS:
             continue
         by_digest.setdefault(str(digest), []).append((str(api), str(symbol)))
         tokens = [str(t) for t in entry.get("tokens") or []]
@@ -632,11 +637,18 @@ def _detect_catalog(program: IRProgram, catalog: Mapping[str, Any]) -> list[dict
         return matches
     group_bigrams = {key: [_bigrams(tokens) for tokens in token_sets]
                      for key, token_sets in groups.items()}
+    seen: set[tuple[str, str, int]] = set()
     for entry in sorted(program.functions):
         tokens, digest = _catalog_function_tokens(program, entry)
         entry_hex = _hex(entry)
-        if digest and digest in by_digest:
+        # Минимум инструкций — и для точного совпадения: однострочный
+        # SoftwareSerial::flush() == ["ret"] коллидирует с любой пустой функцией.
+        if digest and digest in by_digest and len(tokens) >= _CATALOG_MIN_INSNS:
             for api, symbol in by_digest[digest]:
+                key = (api, symbol, entry)
+                if key in seen:
+                    continue
+                seen.add(key)
                 matches.append({"api": api, "symbol": symbol,
                                 "certainty": CERT_FINGERPRINT,
                                 "entry": entry, "site": entry_hex})

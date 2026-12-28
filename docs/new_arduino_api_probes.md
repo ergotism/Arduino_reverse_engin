@@ -125,5 +125,7 @@ uno + mega2560) и опубликован артефактом `arduino-api-cata
 - [x] Детектор каталога (exact → fingerprint, Jaccard → hint) + генерация
       доказанных вызовов pulseIn/pulseInLong/shiftOut/shiftIn в emitter
 - [x] Негативные контроли на фикстурах (`tests/test_api_catalog_detector.py`)
-- [ ] `core/analysis/arduino_catalog.json` в репозитории — скачать
-      CI-артефакт и закоммитить отдельным PR (шаг выше)
+- [x] `core/analysis/arduino_catalog.json` в репозитории (артефакт run
+      52325773243 закоммичен; детектор при этом игнорирует контрольную пробу
+      `__empty__` и тривиальные однострочные функции — `flush()==ret`
+      коллидировал бы с любой пустой функцией)
