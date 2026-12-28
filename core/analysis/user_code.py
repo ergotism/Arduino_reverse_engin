@@ -10,8 +10,11 @@ Print, Stream, WString, wiring), библиотеки и загрузчик: л�
 - точка входа: reset -> main() ядра -> init(); setup(); for(;;) loop();
   (монолитный main без Arduino-паттерна считается пользовательским);
 - «кластер объекта скетча»: непрерывный интервал функций вокруг
-  setup/loop до ближайшего сильного якоря ядра (в сборке Arduino объект
-  скетча (.ino.cpp.o) линкуется одним блоком перед библиотеками и ядром);
+  setup/loop до ближайшего якоря (сильная сигнатура / icall / vtable),
+  с лимитом длины расширения (в сборке Arduino объект скетча
+  (.ino.cpp.o) линкуется одним блоком перед библиотеками и ядром;
+  достижимость из setup/loop сама по себе не даёт «пользовательскости» —
+  иначе тела библиотек снова заполнят скетч);
 - сильные сигнатуры ядра по регистрам периферии (UART/TWI/SPI/EEPROM/ADC),
   flash-таблицам портов (port_to_mode/output/input_PGM — uint16-адреса
   DDR/PORT/PIN), паттернам millis/micros, ISR TIMER0_OVF;
@@ -153,34 +156,57 @@ def _detect_entries(program: Any, cls: CodeClassification) -> None:
     if reset is None:
         reset = _try_int(getattr(program, "reset_address", None))
     cls.reset_addr = reset
-    if reset is None or reset not in functions:
-        return
     candidates: list[int] = []
-    for _site, tgt in _call_sites(program, reset):
-        if tgt in functions and tgt != reset and tgt not in candidates:
+    if reset is not None and reset in functions:
+        for _site, tgt in _call_sites(program, reset):
+            if tgt in functions and tgt != reset and tgt not in candidates:
+                candidates.append(tgt)
+    elif reset is not None:
+        # reset — только stub в векторе: цель берём из рекорда по адресу reset
+        rec = _record(program, int(reset))
+        tgt = _target_of(rec)
+        if tgt in functions:
             candidates.append(tgt)
     # Arduino-паттерн: голова бесконечного цикла main — инструкция call loop().
     for cand in candidates:
-        head = _rewind_target(program, cand)
-        if head is None:
+        found = _arduino_main_pattern(program, cand, functions)
+        if found is not None:
+            cls.main_addr = cand
+            cls.setup_addr, cls.loop_addr = found
+            return
+    # Фолбэк: паттерн main ищем по всем функциям (reset мог вызывать
+    # сначала CRT-хелперы, и кандидат промахнулся).
+    for cand in sorted(functions):
+        if cand == reset:
             continue
-        sites = _call_sites(program, cand)
-        loop_at_head = [t for (s, t) in sites if s == head and t in functions]
-        if not loop_at_head:
-            continue
-        pre = [t for (s, t) in sites if s < head and t in functions and t != loop_at_head[0]]
-        if not pre:
-            continue  # монолитный main: вызовов до цикла нет — не Arduino-паттерн
-        cls.main_addr = cand
-        cls.loop_addr = loop_at_head[0]
-        cls.setup_addr = pre[-1]  # ближайший к циклу вызов перед ним — setup()
-        return
+        found = _arduino_main_pattern(program, cand, functions)
+        if found is not None:
+            cls.main_addr = cand
+            cls.setup_addr, cls.loop_addr = found
+            return
     # Монолитный main (bare-metal / фикстуры): первая же цель reset.
     if candidates:
         cls.main_addr = candidates[0]
         cls.setup_addr = candidates[0]
         cls.loop_addr = candidates[0]
         cls.monolithic_main = True
+
+
+def _arduino_main_pattern(program: Any, cand: int,
+                          functions: dict) -> Optional[tuple[int, int]]:
+    """(setup, loop), если cand — main() ядра Arduino, иначе None."""
+    head = _rewind_target(program, cand)
+    if head is None:
+        return None
+    sites = _call_sites(program, cand)
+    loop_at_head = [t for (s, t) in sites if s == head and t in functions]
+    if not loop_at_head:
+        return None
+    pre = [t for (s, t) in sites
+           if s < head and t in functions and t != loop_at_head[0]]
+    if not pre:
+        return None  # монолитный main: вызовов до цикла нет
+    return (pre[-1], loop_at_head[0])  # ближайший к циклу вызов — setup()
 
 
 def _bfs(roots: list[int], edges: dict[int, set[int]]) -> set[int]:
@@ -202,6 +228,7 @@ class _FnSignals:
     write_regs: set[str] = field(default_factory=set)
     mnemonics: set[str] = field(default_factory=set)
     port_table: Optional[str] = None                       # DDR/PORT/PIN
+    immediates: set[int] = field(default_factory=set)      # ldi-константы (адреса в ctor)
 
 
 def _defs_for(program: Any):
@@ -339,6 +366,10 @@ def _signals(program: Any, defs: Any, reg_sets: dict[str, set[int]]) -> dict[int
             ops = [str(o).strip() for o in (rec.get("operands") or [])]
             seq.append((int(addr), mn, ops))
             sig.mnemonics.add(mn)
+            if mn == "ldi" and len(ops) >= 2:
+                v = _try_int(ops[1])
+                if v is not None:
+                    sig.immediates.add(v & 0xFF)
             # (имя регистра, peripheral, направление)
             accesses: list[tuple[str, str, str]] = []
             for eff in rec.get("memory_effects") or []:
@@ -472,6 +503,44 @@ def _api_name(entry: int, sig: _FnSignals, is_isr: bool,
     return None
 
 
+def _uart_register_addrs(defs: Any) -> dict[int, set[int]]:
+    """{idx: {data-адреса регистров UART idx}} по справочнику МК."""
+    out: dict[int, set[int]] = {}
+    if defs is None:
+        return out
+    offset = int(getattr(defs, "io_mem_offset", 0x20) or 0)
+    wanted = {}
+    for idx in range(4):
+        for nm in (f"UCSR{idx}A", f"UCSR{idx}B", f"UCSR{idx}C",
+                   f"UBRR{idx}L", f"UBRR{idx}H", f"UDR{idx}"):
+            wanted[nm] = idx
+    for addr, info in (getattr(defs, "mem_regs", None) or {}).items():
+        if info.name in wanted:
+            out.setdefault(wanted[info.name], set()).add(int(addr))
+    for addr, info in (getattr(defs, "io_regs", None) or {}).items():
+        if info.name in wanted:
+            out.setdefault(wanted[info.name], set()).add(int(addr) + offset)
+    return out
+
+
+def _uart_ctor_index(sig: _FnSignals, uart_addrs: dict[int, set[int]]) -> Optional[int]:
+    """Конструктор HardwareSerialN хранит адреса регистров UART в полях объекта.
+
+    Методы класса при этом дёргают регистры через указатели (прямых
+    обращений к SFR нет) — ctor по ldi-константам адресов единственный
+    надёжный маркер объекта SerialN.
+    """
+    for idx, addrs in sorted(uart_addrs.items()):
+        if all(a <= 0xFF for a in addrs):
+            if len(sig.immediates & addrs) >= 3:
+                return idx
+        else:
+            # адреса >0xFF: ldi несёт младший байт; требуем больше совпадений
+            if len(sig.immediates & {a & 0xFF for a in addrs}) >= 4:
+                return idx
+    return None
+
+
 def classify_program(program: Any) -> CodeClassification:
     """Разделить функции программы на user/core/library/unreachable."""
     cls = CodeClassification()
@@ -502,8 +571,6 @@ def classify_program(program: Any) -> CodeClassification:
     reach_app = _bfs([r for r in (cls.reset_addr, cls.main_addr) if r is not None]
                      + sorted(vector_handlers), full)
     user_roots = [r for r in (cls.setup_addr, cls.loop_addr) if r is not None]
-    reach_user = _bfs(user_roots, direct) if (user_roots and not cls.monolithic_main) \
-        else _bfs(user_roots, full)
 
     defs = _defs_for(program)
     reg_sets = _port_register_sets(defs)
@@ -525,6 +592,7 @@ def classify_program(program: Any) -> CodeClassification:
                 break
 
     # --- сильные сигнатуры ядра -------------------------------------------
+    uart_addrs = _uart_register_addrs(defs)
     strong: dict[int, str] = {}
     for entry in entries:
         fn = functions[entry]
@@ -539,6 +607,11 @@ def classify_program(program: Any) -> CodeClassification:
                              else "вызов из main() ядра (initVariant/serialEventRun/…)")
         elif vec.upper() in ("TIMER0_OVF", "TIM0_OVF"):
             strong[entry] = f"ISR {vec} — millis-таймер ядра"
+        elif vec and re.match(r"(USART|UART)\d+_(RX|UDRE|TX)", vec.upper()):
+            strong[entry] = f"ISR {vec} — HardwareSerial ядра"
+        elif _uart_ctor_index(sig, uart_addrs) is not None:
+            strong[entry] = (f"ctor HardwareSerial{_uart_ctor_index(sig, uart_addrs)} "
+                             "(сохраняет указатели на регистры UART)")
         elif sig.port_table:
             strong[entry] = f"таблица портов {sig.port_table} (wiring_digital ядра)"
         elif any(g in _STRONG_GROUPS or re.fullmatch(r"uart\d+", g or "")
@@ -573,68 +646,96 @@ def classify_program(program: Any) -> CodeClassification:
         cls.names[init_addr] = "init"
 
     # --- кластер объекта скетча --------------------------------------------
-    in_interval: set[int] = set()
+    # span = функции между setup и loop (внутренность объекта скетча —
+    # защищена всегда). expanded = расширение за span до первого якоря
+    # (сильная сигнатура / icall / vtable) с лимитом длины: без лимита
+    # расширение «съедало» библиотеки и целые объектные файлы ядра
+    # (Print/WString без прямых сигнатур), давая тысячи лишних строк.
+    icall_set = {e for e in entries
+                 if signals[e].mnemonics & {"icall", "eicall"}}
+    expand_anchors = set(strong) | icall_set | vtable
+    span: set[int] = set()
+    expanded: set[int] = set()
     if user_roots:
-        lo_i = min(entries.index(r) for r in user_roots if r in entries)
-        hi_i = max(entries.index(r) for r in user_roots if r in entries)
-        in_interval.update(entries[lo_i:hi_i + 1])
+        root_idx = [entries.index(r) for r in user_roots if r in entries]
+        lo_i, hi_i = min(root_idx), max(root_idx)
+        span.update(entries[lo_i:hi_i + 1])
+        expanded.update(span)
+        cap = max(32, 2 * (hi_i - lo_i + 1) + 8)
+        taken = 0
         i = lo_i
-        while i - 1 >= 0 and entries[i - 1] not in strong \
+        while i - 1 >= 0 and taken < cap \
+                and entries[i - 1] not in expand_anchors \
                 and entries[i - 1] != cls.reset_addr:
             i -= 1
-            in_interval.add(entries[i])
+            taken += 1
+            expanded.add(entries[i])
+        taken = 0
         i = hi_i
-        while i + 1 < len(entries) and entries[i + 1] not in strong \
+        while i + 1 < len(entries) and taken < cap \
+                and entries[i + 1] not in expand_anchors \
                 and entries[i + 1] != cls.main_addr:
             i += 1
-            in_interval.add(entries[i])
-        in_interval.update(r for r in user_roots if r in entry_set)
+            taken += 1
+            expanded.add(entries[i])
+        expanded.update(r for r in user_roots if r in entry_set)
 
     # --- кластерное соседство ядра (второй проход) --------------------------
+    # Якоря кластера: сильные сигнатуры + icall + члены vtable. Окно из
+    # объектного файла ядра (Print.o, WString.o...) набито якорями даже
+    # там, где у конкретной функции прямых сигнатур нет.
+    anchors_all = set(strong) | icall_set | vtable
     idx_of = {e: i for i, e in enumerate(entries)}
     cluster_core: set[int] = set()
     for entry in entries:
-        if entry in strong or entry in in_interval or entry in user_roots:
+        if entry in strong or entry in span or entry in user_roots:
             continue
+        if entry in vector_handlers:
+            continue  # ISR — собственная точка входа, не «сосед по кластеру»
         i = idx_of[entry]
-        window = entries[max(0, i - 4): i + 5]
-        hits = sum(1 for w in window if w in strong)
+        window = entries[max(0, i - 5): i + 6]
+        hits = sum(1 for w in window if w in anchors_all)
         if window and hits / len(window) >= 0.55:
             cluster_core.add(entry)
 
     # --- итоговая классификация ---------------------------------------------
+    # Пользовательский код = корни + span + ограниченное расширение кластера
+    # объекта скетча. Всё остальное — ядро/библиотеки: достижимость из
+    # setup/loop сама по себе «пользовательскости» не даёт (иначе тела
+    # библиотек и классов ядра снова заполнят скетч).
     for entry in entries:
         fn = functions[entry]
         if entry == cls.reset_addr:
             cls.core[entry] = strong.get(entry, "reset (CRT-код avr-libc)")
             continue
-        if entry in user_roots or entry in in_interval:
+        if entry in user_roots or entry in span:
             cls.user.add(entry)
             continue
         if entry in strong:
             cls.core[entry] = strong[entry]
             continue
-        if entry not in reach_app and entry not in vector_handlers:
+        if entry not in expanded and entry not in reach_app \
+                and entry not in vector_handlers:
             cls.unreachable.add(entry)
+            continue
+        if entry in cluster_core:
+            cls.core[entry] = "кластер ядра Arduino (соседство с сигнатурными функциями)"
+            continue
+        if entry in expanded:
+            cls.user.add(entry)
             continue
         if signals[entry].port_table or cls.names.get(entry) in (
                 "pinMode", "digitalWrite", "digitalRead", "millis", "micros"):
             cls.core[entry] = "Arduino API ядра"
             continue
-        if entry in reach_user:
-            cls.user.add(entry)
+        if entry in vtable or entry in icall_set:
+            cls.library[entry] = ("C++-метод класса (vtable/icall) вне объекта "
+                                  "скетча — библиотека/ядро")
             continue
-        if entry in cluster_core:
-            cls.core[entry] = "кластер ядра Arduino (соседство с сигнатурными функциями)"
-            continue
-        if entry in vtable:
-            cls.library[entry] = "метод C++-класса из vtable вне объекта скетча (библиотека/ядро)"
-            continue
-        # Достижимо (в т.ч. виртуально), но не входит в пользовательский
-        # граф: внутренности библиотек, C++-классов ядра (Print/Stream/
-        # WString) и служебные помощники.
-        cls.library[entry] = ("вспомогательная/библиотечная функция "
-                              "(не вызывается напрямую из setup/loop)")
+        # Достижимо из приложения, но вне объекта скетча: библиотеки,
+        # C++-классы ядра (Print/Stream/WString), avr-libc и служебные хелперы.
+        cls.library[entry] = ("вне объекта скетча (библиотека/ядро); "
+                              "вызывается из пользовательского кода, тело не перенесено")
     return cls
 
 

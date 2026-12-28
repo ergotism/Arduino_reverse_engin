@@ -223,6 +223,49 @@ def test_heuristic_excludes_reset_on_fixture():
     assert heur.as_dict()["user_code"]["monolithic_main"] is True
 
 
+def test_icall_stops_cluster_expansion():
+    # Функция с виртуальным вызовом (C++-класс) — якорь: расширение кластера
+    # обрывается на ней, и следующие функции уже не «пользовательские».
+    prog = _synthetic_program()
+    prog.functions[0x0380] = _fn(0x0380, [0x0380, 0x0382], callees={0x0390})
+    prog.functions[0x0390] = _fn(0x0390, [0x0390])
+    prog.records[0x0380] = _rec("icall", ["r30"])
+    prog.records[0x0382] = _rec("ret")
+    prog.records[0x0390] = _rec("ret")
+    prog.functions[0x0340].callees.add(0x0380)  # loop вызывает её — достижима
+    cls = classify_program(prog)
+    assert 0x0380 not in cls.user
+    assert 0x0390 not in cls.user
+    assert 0x0380 in cls.library
+    assert 0x0360 in cls.user  # ISR перед якорем — ещё пользовательский кластер
+
+
+def test_uart_ctor_recognized_by_register_pointers():
+    # ctor HardwareSerial0 хранит адреса UCSR0A/UCSR0B/UDR0 в полях объекта:
+    # методы класса потом дёргают регистры через указатели, прямых
+    # обращений к SFR нет — маркер только в ctor.
+    prog = _synthetic_program()
+    prog.functions[0x0580] = _fn(0x0580, [0x0580, 0x0582, 0x0584, 0x0586])
+    prog.records[0x0580] = _rec("ldi", ["r24", "0xC0"])
+    prog.records[0x0582] = _rec("ldi", ["r24", "0xC2"])
+    prog.records[0x0584] = _rec("ldi", ["r24", "0xC6"])
+    prog.records[0x0586] = _rec("ret")
+    cls = classify_program(prog)
+    assert "ctor HardwareSerial0" in cls.core.get(0x0580, "")
+
+
+def test_library_callable_outside_cluster_stays_library():
+    # Библиотечная функция, которую setup вызывает напрямую, не становится
+    # пользовательской только из-за достижимости — нужен кластер объекта.
+    prog = _synthetic_program()
+    prog.functions[0x0780] = _fn(0x0780, [0x0780])
+    prog.records[0x0780] = _rec("ret")
+    prog.functions[0x0300].callees.add(0x0780)
+    cls = classify_program(prog)
+    assert 0x0780 not in cls.user
+    assert 0x0780 in cls.excluded  # библиотека или кластер ядра — тело не в скетче
+
+
 def test_heuristic_full_code_keeps_everything():
     prog = build_ir_program(FIXTURE.read_text(encoding="utf-8"),
                             mcu_type="atmega328p", f_cpu=16_000_000)
