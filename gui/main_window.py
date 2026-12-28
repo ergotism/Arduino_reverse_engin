@@ -538,17 +538,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.git_widget.file_restored.connect(self._on_git_file_restored)
         self.git_widget.request_save_before_commit.connect(self._save_all_editors_for_git)
 
-        toolbar = QToolBar("Файл и МК")
+        toolbar = QToolBar("МК и панели")
         toolbar.setObjectName("toolbar_main")
         toolbar.setStyleSheet("QToolButton { padding: 3px 6px; font-size: 11px; }")
         self.addToolBar(toolbar)
 
-        self.act_t_new = toolbar.addAction(tr("btn_new_project"), self.action_new_project)
-        self.act_t_open_proj = toolbar.addAction(tr("btn_open_project"), self.action_open_project)
-        self.act_t_open_hex = toolbar.addAction(tr("btn_open_hex"), self.action_open_hex)
-        self.act_t_dump = toolbar.addAction(tr("btn_dump_mcu"), self.action_dump_mcu)
-        self.act_t_flash = toolbar.addAction(tr("btn_flash_mcu"), self.action_flash_mcu)
-        toolbar.addSeparator()
+        # Файловые действия на тулбар не дублируем — они живут в меню «Файл»;
+        # здесь только модель МК, git и свёртка доков (терминал/отладчик/анализ).
 
         self.mcu_selector = QComboBox()
         self.mcu_selector.setToolTip("Целевой профиль МК / ЭБУ")
@@ -563,7 +559,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         toolbar.addWidget(self.mcu_selector)
         toolbar.addSeparator()
         self.act_t_git = toolbar.addAction(tr("btn_open_git"), self.action_open_git_window)
-        self.act_t_settings = toolbar.addAction(tr("btn_settings"), self.open_settings)
 
         self.btn_toggle_terminal = QPushButton("⌨")
         self.btn_toggle_terminal.setObjectName("dockToggleBtn")
@@ -626,11 +621,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             tr("btn_cpp_io"), self.action_generate_cpp_io)
         self.act_t_cpp_io.setToolTip(tr("tip_cpp_io"))
         self._pipeline_actions.extend([
-            self.act_t_new,
-            self.act_t_open_proj,
-            self.act_t_open_hex,
-            self.act_t_dump,
-            self.act_t_flash,
             self.act_t_disasm,
             self.act_t_static,
             self.act_t_reasm,
@@ -936,11 +926,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_settings.setText(tr("menu_settings"))
         self.act_m_help.setText(tr("menu_help"))
 
-        self.act_t_new.setText(tr("btn_new_project"))
-        self.act_t_open_proj.setText(tr("btn_open_project"))
-        self.act_t_open_hex.setText(tr("btn_open_hex"))
-        self.act_t_dump.setText(tr("btn_dump_mcu"))
-        self.act_t_flash.setText(tr("btn_flash_mcu"))
         self.act_t_disasm.setText(tr("btn_disasm_verify"))
         self.act_t_static.setText(tr("btn_static_analyze"))
         self.act_t_reasm.setText(tr("btn_reasm_verify"))
@@ -954,7 +939,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_cpp_exact.setText(tr("btn_cpp_exact"))
         self.act_t_cpp_io.setText(tr("btn_cpp_io"))
         self.act_t_git.setText(tr("btn_open_git"))
-        self.act_t_settings.setText(tr("btn_settings"))
 
         self.lbl_tab_asm.setText(tr("tab_asm"))
         self.btn_save_asm.setText(tr("btn_save_asm"))

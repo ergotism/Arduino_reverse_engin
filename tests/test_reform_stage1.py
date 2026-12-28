@@ -454,6 +454,15 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_cpp_io is not None
         assert win.act_m_build_ir_skeleton is not None
         assert win.arduino_overview is not None  # карта кода скетчей
+        # верхняя панель: только модель МК, git и свёртка доков (без дублей меню «Файл»)
+        assert win.mcu_selector is not None
+        assert win.act_t_git is not None
+        assert win.btn_toggle_terminal is not None
+        assert win.btn_toggle_debugger is not None
+        assert win.btn_toggle_ai is not None
+        for removed in ("act_t_new", "act_t_open_proj", "act_t_open_hex",
+                        "act_t_dump", "act_t_flash", "act_t_settings"):
+            assert not hasattr(win, removed), removed
         # виджеты пула скрыты до первого открытия: иначе Strings/Hex висят
         # в (0,0) поверх menu bar и перехватывают клики/фокус
         for key in ("asm", "cpp", "arduino", "asm_skeleton", "ir_skeleton",

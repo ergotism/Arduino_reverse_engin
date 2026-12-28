@@ -416,8 +416,7 @@ def _open_new_project(win) -> Path:
 
 def test_project_switching_is_disabled_while_a_task_runs(window):
     window._set_pipeline_enabled(False)
-    for action in (window.act_m_new, window.act_m_open_proj, window.act_m_open_hex,
-                   window.act_t_new, window.act_t_open_proj, window.act_t_open_hex):
+    for action in (window.act_m_new, window.act_m_open_proj, window.act_m_open_hex):
         assert not action.isEnabled()
     window._set_pipeline_enabled(True)
     assert window.act_m_new.isEnabled()
