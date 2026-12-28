@@ -381,12 +381,7 @@ class IrTabsMixin:
         self._open_pages.pop(key, None)
         self.main_tabs.addTab(widget, title)
         # placeholder больше не нужен, когда есть реальная страница
-        for ph in list(self._page_placeholders):
-            j = self.main_tabs.indexOf(ph)
-            if j >= 0:
-                self.main_tabs.removeTab(j)
-                ph.deleteLater()
-            self._page_placeholders.remove(ph)
+        self._drop_start_placeholders()
         self._open_pages[key] = self.main_tabs.indexOf(widget)
         self._resync_page_indices()
         if tip:
@@ -426,7 +421,8 @@ class IrTabsMixin:
             e.get("tab_index", -1) >= 0 for e in getattr(self, "_doc_editors", []))
         has_placeholder = any(
             self.main_tabs.indexOf(w) >= 0 for w in self._page_placeholders)
-        if not has_real and not has_placeholder:
+        # Пока проект открыт, стартовая вкладка не возвращается (остаётся граф).
+        if not has_real and not has_placeholder and self._project_root() is None:
             ph = self._make_page_placeholder()
             self._page_placeholders.append(ph)
             self.main_tabs.addTab(ph, tr("tab_start"))
@@ -1018,9 +1014,25 @@ class IrTabsMixin:
             if int(e.get("tab_index", -1)) > index:
                 e["tab_index"] -= 1
 
+    def _drop_start_placeholders(self) -> None:
+        """Закрыть стартовую вкладку(и): она нужна только до открытия проекта
+        (и до первой открытой страницы)."""
+        if not hasattr(self, "main_tabs"):
+            return
+        for ph in list(getattr(self, "_page_placeholders", [])):
+            j = self.main_tabs.indexOf(ph)
+            if j >= 0:
+                self.main_tabs.removeTab(j)
+                ph.deleteLater()
+            self._page_placeholders.remove(ph)
+        self._resync_page_indices()
+
     def _refresh_project_files(self) -> None:
         """Перестроить дерево файлов проекта (dock слева); вызывается при открытии/смене проекта.
-        Также подгружает заметки (при смене проекта) и обновляет офлайн-документацию."""
+        Также подгружает заметки (при смене проекта) и обновляет офлайн-документацию.
+        При открытом проекте стартовая вкладка закрыта."""
+        if self._project_root() is not None:
+            self._drop_start_placeholders()
         self._load_notes_from_disk()
         self._ensure_project_docs()
         dock = getattr(self, "dock_files", None)

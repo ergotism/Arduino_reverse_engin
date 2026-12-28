@@ -644,6 +644,9 @@ def test_gui_file_driven_tabs_asm_strings_notes(tmp_path):
 
         win.current_project_dir = proj
         win._refresh_project_files()
+        # стартовая вкладка закрыта при открытом проекте (осталась только вкладка графа)
+        assert win.main_tabs.count() == 1
+        assert all(win.main_tabs.indexOf(w) < 0 for w in win._page_placeholders)
         # refresh подгрузил заметки и сгенерировал офлайн-документацию
         assert "MARKER_NOTES" in win.notes_editor.toPlainText()
         assert (proj / "docs" / "index.html").is_file()
