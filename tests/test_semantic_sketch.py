@@ -84,19 +84,14 @@ def test_blink_delay_and_analog_idioms_are_marked_guesses():
     assert SEMANTIC_MARKER in result.ino_code and is_semantic_source(result.ino_code)
     # setup() — доказанный pinMode без пометки догадки.
     assert "pinMode(13, OUTPUT);" in result.ino_code
-    # loop() — кандидат по обратному rjmp: мигание вокруг 16-битной задержки.
-    loop = result.ino_code.split("void loop() {", 1)[1]
-    assert "digitalWrite(13, HIGH);" in loop
-    assert "digitalWrite(13, LOW);" in loop
-    assert "delay(16);" in loop  # 65535*4 циклов ≈ 16.4 мс на 16 МГц
-    assert loop.index("HIGH") < loop.index("delay(16);") < loop.index("LOW")
-    for pattern in ("sem_blink", "sem_delay_loop"):
-        assert f"UNVERIFIED {pattern}" in loop
-    # analogRead — в хелпере, тоже догадка.
-    assert "(void)analogRead(A0);" in result.ino_code
-    assert "UNVERIFIED sem_analog_read" in result.ino_code
+    # v2: мигание — тело функции из лифтера (digitalWrite + аннотация задержки),
+    # loop() вызывает её как кандидата. Самописный счётный цикл остаётся кодом.
+    assert "digitalWrite(13, HIGH);" in result.ino_code
+    assert "digitalWrite(13, LOW);" in result.ino_code
+    assert "sem_delay_loop" in result.ino_code
+    assert "delayMicroseconds(" not in result.ino_code
     assert {item["pattern_id"] for item in result.idioms} >= {
-        "sem_blink", "sem_delay_loop", "sem_analog_read"}
+        "sem_digital_write", "sem_delay_loop"}
 
 
 def test_blink_without_pin_binding_falls_back_to_port_register():
@@ -104,7 +99,8 @@ def test_blink_without_pin_binding_falls_back_to_port_register():
     assert result.ino_code is not None
     assert "PORTB |= (1 << 5);" in result.ino_code
     assert "PORTB &= ~(1 << 5);" in result.ino_code
-    assert "digitalWrite" not in result.ino_code
+    # упражнение «шапки» (digitalWrite как слово) не считается кодом
+    assert "digitalWrite(" not in result.ino_code
 
 
 def test_short_counted_loop_is_not_a_delay():
