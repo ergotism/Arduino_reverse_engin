@@ -24,8 +24,10 @@
 
 Статусы (§8.4): native_ok | native_partial (TODO внутри) | fallback_ir
 (тело не эмитится, только комментарий с причиной). Целиком отказываются:
-ISR и reset-вектор, рекурсия, косвенные вызовы/переходы, доступ по указателю
-(ld/st X/Y/Z), timed-регистры WDTCSR/CLKPR/SPMCSR, непокрытые инструкции.
+ISR и reset-вектор, рекурсия, косвенные вызовы/переходы (исключение —
+покрытые таблицей переходов ijmp/eijmp: тела ветвей лифтятся, диспетчер —
+TODO), доступ по указателю (ld/st X/Y/Z), timed-регистры
+WDTCSR/CLKPR/SPMCSR, непокрытые инструкции.
 """
 from __future__ import annotations
 
@@ -61,7 +63,7 @@ _KNOWN_MNEMS = _TODO_MNEMS | _POINTER_MNEMS | _INDIRECT_MNEMS | _BRANCH_MNEMS | 
     "com", "cp", "cpi", "dec", "eor", "eori", "in", "inc", "jmp", "ldi",
     "lds", "lsl", "lsr", "mov", "movw", "mul", "muls", "mulsu", "neg", "nop",
     "or", "ori", "out", "pop", "push", "rcall", "ret", "rjmp", "sbi", "sbiw",
-    "sbr", "sei", "sts", "sub", "subi", "swap", "tst",
+    "sbr", "sei", "ser", "sts", "sub", "subi", "swap", "tst",
 })
 # Пишущие флаги SREG (сброс образца cp/cpi/tst; сами cp/cpi/tst ставят образец).
 _FLAG_WRITERS = frozenset({
@@ -198,7 +200,8 @@ def _sfr_name(mnemonic: str, ops: list[str], data_map: dict[int, str],
 
 
 def _classify(program: Any, entry: int, insns: list, data_map: dict[int, str],
-              io_map: dict[int, str], recursive: set[int]) -> Optional[str]:
+              io_map: dict[int, str], recursive: set[int],
+              covered_jumps: frozenset = frozenset()) -> Optional[str]:
     """Причина fallback_ir или None, если функция лифтится (ok/partial)."""
     function = program.functions[entry]
     if getattr(function, "is_isr", False):
@@ -208,6 +211,8 @@ def _classify(program: Any, entry: int, insns: list, data_map: dict[int, str],
     if entry in recursive:
         return "рекурсия"
     for _addr, mnemonic, ops in insns:
+        if mnemonic in ("ijmp", "eijmp") and _addr in covered_jumps:
+            continue  # switch-таблица с известными ветвями: диспетчер — TODO при эмиссии
         if mnemonic in _INDIRECT_MNEMS:
             return f"косвенный вызов/переход ({mnemonic}) без доказанных целей"
         if mnemonic in _POINTER_MNEMS:
@@ -522,7 +527,8 @@ def _return_width(insns: list, edges: dict[int, int], call_like: set[int]) -> in
 def _lift_function_body(program: Any, entry: int, insns: list,
                         statuses: dict[int, str], name_to_entry: dict[str, int],
                         data_map: dict[int, str], io_map: dict[int, str],
-                        widths: dict[int, int]) -> tuple[_FnEmit, list[str]]:
+                        widths: dict[int, int],
+                        switch_cases: dict[int, list[int]]) -> tuple[_FnEmit, list[str]]:
     emit = _FnEmit()
     addr_to_idx = {addr: i for i, (addr, _m, _o) in enumerate(insns)}
 
@@ -538,6 +544,15 @@ def _lift_function_body(program: Any, entry: int, insns: list,
     # Внутренние рёбра графа потока управления (индекс -> индекс).
     edges, call_like = _function_edges(insns, name_to_entry, program)
     internal_target_addrs = {insns[ti][0] for ti in edges.values()}
+    # Ветви switch-таблиц: метки тел + рёбра для проверок замкнутости.
+    extra_edges: list[tuple[int, int]] = []
+    for i, (address, mnemonic, _ops) in enumerate(insns):
+        if mnemonic in ("ijmp", "eijmp"):
+            for target in switch_cases.get(address, []):
+                ti = addr_to_idx.get(target)
+                if ti is not None:
+                    extra_edges.append((i, ti))
+                    internal_target_addrs.add(target)
 
     # Образец флагов на каждой инструкции (линейная симуляция в адресном
     # порядке): сброс на метках и вызовах, перезапись операндов гасит образец.
@@ -580,7 +595,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
 
     def external_entries(lo: int, hi: int, allow_srcs: frozenset = frozenset()) -> bool:
         """Есть ли переходы снаружи [lo,hi) внутрь [lo,hi) (кроме разрешённых)."""
-        for src, tgt in edges.items():
+        for src, tgt in (*edges.items(), *extra_edges):
             if lo <= src < hi or src in allow_srcs:
                 continue
             if lo <= tgt < hi:
@@ -589,7 +604,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
 
     def external_exits(lo: int, hi: int) -> bool:
         """Есть ли переходы из [lo,hi) наружу (ret не в счёт — выход из функции)."""
-        for src, tgt in edges.items():
+        for src, tgt in (*edges.items(), *extra_edges):
             if lo <= src < hi and not (lo <= tgt < hi):
                 return True
         return False
@@ -805,6 +820,11 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             out.append("sei();")
         elif mnemonic == "cli":
             out.append("cli();")
+        elif mnemonic in ("ijmp", "eijmp"):
+            cases = switch_cases.get(address) or []
+            labels = ", ".join(f"L_{_hex(t)}" for t in cases)
+            todo(f"switch по таблице переходов: {len(cases)} ветвей"
+                 f" ({labels}); дискриминант не доказан, диспетчеризация не смоделирована")
         elif mnemonic in _TODO_MNEMS or mnemonic in _POINTER_MNEMS or mnemonic in _INDIRECT_MNEMS:
             todo()  # указатели/косвенные — сюда не попадают (gate)
         else:
@@ -991,9 +1011,24 @@ def lift_program(program: Any) -> NativeLiftResult:
     insns_by_entry = {entry: _insns_of(program, entry) for entry in sorted(program.functions)}
     recursive = _recursive_entries(_call_graph(program, insns_by_entry, name_to_entry))
 
+    tables = getattr(program, "tables", None)
+    covered_jumps: frozenset = frozenset()
+    switch_cases: dict[int, list[int]] = {}
+    if tables is not None:
+        if hasattr(tables, "covered_jumps"):
+            covered_jumps = frozenset(tables.covered_jumps())
+        for _site, (jump, cases) in getattr(tables, "sites", {}).items():
+            switch_cases.setdefault(jump, []).extend(cases)
+        entries_map = getattr(tables, "entries", {})
+        for _site, (table_start, targets) in getattr(tables, "calls", {}).items():
+            jump = entries_map.get(table_start)
+            if jump is not None:
+                switch_cases.setdefault(jump, []).extend(targets)
+
     reasons: dict[int, Optional[str]] = {}
     for entry, insns in insns_by_entry.items():
-        reasons[entry] = _classify(program, entry, insns, data_map, io_map, recursive)
+        reasons[entry] = _classify(program, entry, insns, data_map, io_map, recursive,
+                                   covered_jumps)
     statuses_by_entry = {
         entry: (STATUS_FALLBACK if reason else STATUS_OK) for entry, reason in reasons.items()
     }
@@ -1014,7 +1049,7 @@ def lift_program(program: Any) -> NativeLiftResult:
             continue
         fn_emit, fn_lines = _lift_function_body(
             program, entry, insns, statuses_by_entry, name_to_entry, data_map, io_map,
-            widths)
+            widths, switch_cases)
         emitted[entry] = (fn_emit, fn_lines)
         statuses_by_entry[entry] = STATUS_PARTIAL if fn_emit.partial else STATUS_OK
         sram_addrs |= fn_emit.sram_addrs
