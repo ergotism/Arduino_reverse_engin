@@ -445,6 +445,14 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.debug_monitor_widget is not None
         assert win.btn_arduino_generate is not None
         assert win.dock_files is not None
+        # кнопки создания скелетов/C++ на тулбаре «Анализ и сборка»
+        assert win.act_t_build_asm_skeleton is not None
+        assert win.act_t_build_ir_skeleton is not None
+        assert win.act_t_rizin_skeleton is not None
+        assert win.act_t_cpp_from_ir is not None
+        assert win.act_t_cpp_exact is not None
+        assert win.act_t_cpp_io is not None
+        assert win.act_m_build_ir_skeleton is not None
     finally:
         win.close()
         app.processEvents()
@@ -502,7 +510,7 @@ def test_gui_main_tabs_native_toggle_simavr_and_files(tmp_path):
         assert win.act_m_verify_io.isEnabled()
         assert win.act_t_verify_io.isEnabled()
 
-        # дерево файлов: native.cpp — во вкладку Arduino (native), json — документом
+        # дерево файлов: native.cpp — собственная файловая вкладка, json — документом
         proj = tmp_path / "proj"
         sketch_dir = proj / "reconstructed_src" / "sketch" / "demo"
         sketch_dir.mkdir(parents=True)
@@ -511,10 +519,12 @@ def test_gui_main_tabs_native_toggle_simavr_and_files(tmp_path):
         win.current_project_dir = proj
         win._refresh_project_files()
         assert win.dock_files.tree.topLevelItemCount() >= 1
+        cnt_native0 = win.main_tabs.count()
         win._open_project_file(str(sketch_dir / "native.cpp"))
-        assert win.main_tabs.currentIndex() == win._page_index(MAIN_TAB_ARDUINO) >= 0
-        assert win._arduino_source_kind == "native"
-        assert "from disk native" in win.arduino_editor.toPlainText()
+        assert win.main_tabs.count() == cnt_native0 + 1
+        native_entry = next(e for e in win._doc_editors if e["path"].endswith("native.cpp"))
+        assert "from disk native" in native_entry["editor"].toPlainText()
+        assert win.main_tabs.currentIndex() == native_entry["tab_index"]
 
         before = win.main_tabs.count()
         win._open_project_file(str(sketch_dir / "evidence.json"))
@@ -522,15 +532,73 @@ def test_gui_main_tabs_native_toggle_simavr_and_files(tmp_path):
         doc_idx = win.main_tabs.currentIndex()
         win._on_main_tab_close(doc_idx)
         assert win.main_tabs.count() == before
-        # страницы теперь закрываются крестиком (раньше фиксированные — нет)
-        win._on_main_tab_close(win._page_index(MAIN_TAB_ARDUINO))
-        assert win._page_index(MAIN_TAB_ARDUINO) == -1
+        # файловая вкладка native.cpp закрывается отдельно от инструментальных страниц
+        win._on_main_tab_close(native_entry["tab_index"])
+        assert win.main_tabs.count() == before - 1
+        assert all(not e["path"].endswith("native.cpp") for e in win._doc_editors)
     finally:
         win.close()
         app.processEvents()
 
 
 # --- v2: файловые артефакты проекта и читаемый граф ---------------------------------------------
+
+def test_layered_layout_wraps_wide_layer_vertically():
+    from core.analysis.call_graph import (
+        GraphData, GraphEdge, GraphNode, layout_layered_graph,
+    )
+
+    gd = GraphData(kind="call", title="wide")
+    gd.nodes["root"] = GraphNode(node_id="root", title="root", role="entry")
+    for i in range(40):
+        nid = f"f{i}"
+        gd.nodes[nid] = GraphNode(node_id=nid, title=f"f{i}")
+        gd.edges.append(GraphEdge(src="root", dst=nid, kind="call"))
+    layout_layered_graph(gd)
+    ys = {round(gd.nodes[f"f{i}"].y, 1) for i in range(40)}
+    assert len(ys) > 1  # широкий слой перенесён под-рядами вниз, а не вширь
+    by_y: dict = {}
+    for i in range(40):
+        nd = gd.nodes[f"f{i}"]
+        by_y.setdefault(round(nd.y, 1), []).append(nd.x + nd.width / 2.0)
+    for centers in by_y.values():
+        assert max(centers) - min(centers) <= 1500.0
+
+
+def test_graph_edge_paths_are_orthogonal():
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:
+        pytest.skip(f"QtWidgets недоступен в этой среде: {exc}")
+    from core.analysis.call_graph import GraphData, GraphEdge, GraphNode
+    from gui.widgets.graph_widget import GraphWidget
+
+    app = QApplication.instance() or QApplication([])
+    gd = GraphData(kind="call", title="ortho")
+    gd.nodes["a"] = GraphNode(node_id="a", title="a", role="entry", x=0.0, y=0.0, height=52.0)
+    gd.nodes["b"] = GraphNode(node_id="b", title="b", x=260.0, y=140.0, height=52.0)
+    gd.nodes["c"] = GraphNode(node_id="c", title="c", x=10.0, y=280.0, height=52.0)
+    gw = GraphWidget(theme_name="dark")
+    gw._current_graph = gd
+    gw._back_lanes = {}
+
+    def points_of(path):
+        pts = []
+        for i in range(path.elementCount()):
+            el = path.elementAt(i)
+            pts.append((el.x, el.y))
+        return pts
+
+    for src, dst, back in (("a", "b", False), ("b", "c", False), ("c", "a", True), ("b", "b", False)):
+        path, _tip, _angle = gw._edge_path(gd.nodes[src], gd.nodes[dst], back)
+        pts = points_of(path)
+        assert len(pts) >= 3
+        for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+            assert abs(x1 - x2) < 0.01 or abs(y1 - y2) < 0.01, (src, dst, pts)
+    gw.close()
+    app.processEvents()
+
 
 def test_project_manager_artifact_dirs_and_notes(tmp_path):
     from core.project_manager import ProjectManager
@@ -570,10 +638,32 @@ def test_gui_file_driven_tabs_asm_strings_notes(tmp_path):
         assert "MARKER_NOTES" in win.notes_editor.toPlainText()
         assert (proj / "docs" / "index.html").is_file()
 
-        # .asm → страница ASM с текстом файла
+        # .asm → собственная файловая вкладка (рабочий asm_editor не затирается)
         win._open_project_file(str(proj / "disasm" / "listing.asm"))
-        assert win.main_tabs.currentIndex() == win._page_index("asm") >= 0
-        assert "MARKER_ASM" in win.asm_editor.toPlainText()
+        asm_entry = next(e for e in win._doc_editors if e["path"].endswith("listing.asm"))
+        assert "MARKER_ASM" in asm_entry["editor"].toPlainText()
+        assert win.main_tabs.currentIndex() == asm_entry["tab_index"]
+        assert "MARKER_ASM" not in win.asm_editor.toPlainText()
+
+        # несколько cpp/ino одновременно: каждый файл — своя вкладка, правки независимы
+        (proj / "disasm" / "a.cpp").write_text("// A\n", encoding="utf-8")
+        (proj / "disasm" / "b.cpp").write_text("// B\n", encoding="utf-8")
+        (proj / "disasm" / "sketchy.ino").write_text("// SKETCH\n", encoding="utf-8")
+        cnt_multi0 = win.main_tabs.count()
+        win._open_project_file(str(proj / "disasm" / "a.cpp"))
+        win._open_project_file(str(proj / "disasm" / "b.cpp"))
+        win._open_project_file(str(proj / "disasm" / "sketchy.ino"))
+        assert win.main_tabs.count() == cnt_multi0 + 3
+        e_a = next(e for e in win._doc_editors if e["path"].endswith("a.cpp"))
+        e_b = next(e for e in win._doc_editors if e["path"].endswith("b.cpp"))
+        assert e_a["editor"] is not e_b["editor"]
+        e_a["editor"].setPlainText("// A edited\n")
+        win._save_file_tab(e_a["editor"], proj / "disasm" / "a.cpp")
+        assert (proj / "disasm" / "a.cpp").read_text(encoding="utf-8") == "// A edited\n"
+        assert (proj / "disasm" / "b.cpp").read_text(encoding="utf-8") == "// B\n"
+        # повторное открытие того же файла не плодит вторую вкладку
+        win._open_project_file(str(proj / "disasm" / "b.cpp"))
+        assert win.main_tabs.count() == cnt_multi0 + 3
 
         # граф — постоянная вкладка: присутствует всегда, открывается активацией
         assert win.ensure_main_page("graph") == win._page_index("graph") >= 0

@@ -825,9 +825,11 @@ class IrTabsMixin:
             return None
 
     def _open_project_file(self, path_str: str) -> None:
-        """Открыть файл из дерева проекта страницей по его типу (v2):
-        asm→ASM, hex→HEX, cpp→C++/скелет по имени, ino/native.cpp→Arduino,
-        strings.txt→строки, notes.md→заметки,
+        """Открыть файл из дерева проекта (v2+):
+        исходники (asm/cpp/c/h/ino, включая native.cpp и скелеты) — собственная
+        редактируемая вкладка-файл: несколько файлов одного типа открыты
+        одновременно, каждый в своей вкладке (не затирают рабочие редакторы
+        инструментов); hex→страница HEX, strings.txt→строки, notes.md→заметки,
         прочее→read-only документ-вкладка. Граф файлом не открывается —
         это постоянная вкладка окна."""
         path = Path(path_str)
@@ -835,54 +837,15 @@ class IrTabsMixin:
             return
         name = path.name.lower()
         suffix = path.suffix.lower()
-        if name == "native.cpp":
-            text = self._read_project_text(path)
-            if text is None:
-                return
-            self._arduino_texts["native"] = text
-            self._show_arduino_source("native")
-            self._show_arduino_tab()
-            return
-        if suffix == ".ino":
-            text = self._read_project_text(path)
-            if text is None:
-                return
-            self._arduino_texts["ino"] = text
-            self._show_arduino_source("ino")
-            self._show_arduino_tab()
-            return
         if name == "notes.md":
             self._load_notes_from_disk(force=True)
             self.ensure_main_page("notes")
             return
-        if suffix in (".s", ".asm", ".lst"):
-            text = self._read_project_text(path)
-            if text is None:
-                return
-            self.asm_editor.setPlainText(text)
-            self._asm_file_path = str(path)
-            self.ensure_main_page("asm")
-            self.statusBar().showMessage(f"ASM: {path.name}")
+        if suffix in (".s", ".asm", ".lst", ".cpp", ".c", ".h", ".hpp", ".ino"):
+            self._open_file_tab(path)
             return
         if suffix == ".hex":
             self._open_hex_project_file(path)
-            return
-        if suffix == ".cpp" or suffix in (".c", ".h", ".hpp"):
-            text = self._read_project_text(path)
-            if text is None:
-                return
-            stem = path.stem.lower()
-            if "ir" in stem and "skeleton" in stem:
-                self.ir_skeleton_editor.setPlainText(text)
-                self.ensure_main_page("ir_skeleton")
-            elif "asm" in stem and "skeleton" in stem:
-                self.asm_skeleton_editor.setPlainText(text)
-                self.ensure_main_page("asm_skeleton")
-            else:
-                self.cpp_editor.setPlainText(text)
-                self._refresh_cpp_outline()
-                self.ensure_main_page("cpp")
-            self.statusBar().showMessage(f"C++: {path.name}")
             return
         if name == "strings.txt":
             text = self._read_project_text(path)
@@ -911,6 +874,72 @@ class IrTabsMixin:
             if widget is not None and hasattr(widget, "set_inspector"):
                 widget.set_inspector(inspector)
         self.statusBar().showMessage(f"HEX: {path.name}")
+
+    def _save_file_tab(self, editor, path: Path) -> None:
+        """Сохранить редактируемую файловую вкладку обратно в её файл проекта."""
+        try:
+            path.write_text(editor.toPlainText(), encoding="utf-8")
+        except OSError as exc:
+            QMessageBox.warning(self, "Сохранение файла", f"{path.name}: {exc}")
+            return
+        self.statusBar().showMessage(f"Сохранено: {path}")
+        self._refresh_project_files()
+
+    def _open_file_tab(self, path: Path) -> None:
+        """Исходный файл проекта — собственная редактируемая вкладка с кнопкой
+        «Сохранить» в свой файл. Несколько файлов одного типа (cpp, ino, asm…)
+        открываются одновременно в разных вкладках и не затирают друг друга
+        и рабочие редакторы инструментов (cpp_editor/asm_editor/Arduino)."""
+        key = str(path.resolve())
+        for idx in range(self.main_tabs.count()):
+            w = self.main_tabs.widget(idx)
+            if w is not None and w.property("doc_path") == key:
+                self.main_tabs.setCurrentIndex(idx)
+                return
+        try:
+            if path.stat().st_size > 5_000_000:
+                QMessageBox.warning(self, "Файл слишком большой",
+                                    f"{path.name}: больше 5 МБ — не открывается.")
+                return
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            QMessageBox.warning(self, "Открытие файла", f"{path.name}: {exc}")
+            return
+        theme_name = getattr(self, "_doc_theme_name", "dark")
+        suffix = path.suffix.lower()
+        is_asm = suffix in (".asm", ".s", ".lst")
+        editor = CodeEditor(theme_name=theme_name,
+                            comment_prefix=";" if is_asm else "//")
+        editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        editor.setPlainText(text)
+        if is_asm:
+            AsmHighlighter(editor.document(), theme_name=theme_name)
+        else:
+            CppHighlighter(editor.document(), theme_name=theme_name)
+        header = QWidget()
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(4, 2, 4, 2)
+        header_layout.setSpacing(4)
+        name_label = QLabel(path.name)
+        name_label.setToolTip(str(path))
+        header_layout.addWidget(name_label)
+        header_layout.addStretch()
+        save_btn = QPushButton(tr("btn_save_file"))
+        save_btn.clicked.connect(
+            lambda _=False, e=editor, p=path: self._save_file_tab(e, p))
+        header_layout.addWidget(save_btn)
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 0, 0, 0)
+        page_layout.setSpacing(0)
+        page_layout.addWidget(header)
+        page_layout.addWidget(editor)
+        page.setProperty("doc_path", key)
+        idx = self.main_tabs.addTab(page, path.name)
+        self._doc_editors.append(
+            {"editor": editor, "tab_index": idx, "path": key, "editable": True})
+        self.main_tabs.setCurrentIndex(idx)
+        self.statusBar().showMessage(f"Файл: {path.name}")
 
     def _open_document_tab(self, path: Path) -> None:
         """Документ из дерева — read-only вкладка следом за открытыми страницами."""
