@@ -39,13 +39,14 @@ from core.analysis.pseudo_c import build_pseudo_c
 from core.artifacts import (
     ArtifactRegistry, KIND_ASM, KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
     KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR, KIND_MERGED_CPP,
-    KIND_PSEUDO_C, KIND_SKETCH, KIND_SMT_REPORT,
+    KIND_PSEUDO_C, KIND_SKETCH, KIND_SKETCH_READY, KIND_SMT_REPORT,
     KIND_SKETCH_NATIVE, KIND_SKETCH_SEMANTIC, KIND_CPP_IR, KIND_REPORT, KIND_ARDUINO_HEX,
     VERDICT_BUILD_OK, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
     sha256_file, sha256_text,
 )
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
+from core.verification.sketch_ready import LABEL_NOT_READY, LABEL_VERIFIED, build_ready_sketch
 
 PIPELINE_GENERATOR = "reconstruction_pipeline"
 PIPELINE_GENERATOR_VERSION = "1"
@@ -95,6 +96,8 @@ class PipelineOptions:
     run_dread: bool = True
     dread_coverage_threshold: float = 0.8
     dread_max_mutants: int = 200
+    # S5: готовый скетч из merged-тел с меткой SKETCH_READY/VERIFIED.
+    make_ready_sketch: bool = True
     wrap_sketch_without_core: bool = False
     build_sketch: bool = False
     original_sha256: str = ""
@@ -116,6 +119,7 @@ class PipelineReport:
     dual_track: dict[str, Any] = field(default_factory=dict)
     smt: dict[str, Any] = field(default_factory=dict)
     dread: dict[str, Any] = field(default_factory=dict)
+    sketch: dict[str, Any] = field(default_factory=dict)
     sketch_dir: str = ""
     hex_path: str = ""
     summary: str = ""
@@ -133,6 +137,7 @@ class PipelineReport:
             "dual_track": self.dual_track,
             "smt": self.smt,
             "dread": self.dread,
+            "sketch": self.sketch,
             "sketch_dir": self.sketch_dir,
             "hex_path": self.hex_path,
         }
@@ -505,6 +510,8 @@ class ReconstructionPipeline:
                             f"SMT не выполнился: {exc}", started=started)
 
         # 4e) S4: DREAD — лестница замен, эмуляция+сравнение, мутации ----------------
+        _merged_code: str | None = None
+        _merged_prov: dict = {}
         started = time.monotonic()
         if not opts.run_dread:
             self._stage("dread", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
@@ -520,6 +527,8 @@ class ReconstructionPipeline:
                     smt_timeout_ms=opts.smt_timeout_ms,
                     coverage_threshold=opts.dread_coverage_threshold,
                     max_mutants=opts.dread_max_mutants)
+                _merged_code = _dread["merged_code"]
+                _merged_prov = dict(_dread.get("provenance") or {})
                 self.report.dread = {k: v for k, v in _dread.items() if k != "merged_code"}
                 self.report.dread["merged_code_sha256"] = sha256_text(_dread["merged_code"])
                 dread_id = ""
@@ -568,6 +577,58 @@ class ReconstructionPipeline:
             except Exception as exc:
                 self._stage("dread", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
                             f"DREAD не выполнился: {exc}", started=started)
+
+        # 4f) S5: готовый скетч из merged-тел с меткой готовности -------------------
+        started = time.monotonic()
+        if not opts.make_ready_sketch:
+            self._stage("sketch_ready", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "готовый скетч отключён опцией", started=started)
+        elif opts.mode == "strict":
+            self._stage("sketch_ready", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "режим strict: merged-тел нет, скетч не собирается", started=started)
+        else:
+            try:
+                if _merged_code is None:
+                    _heur2 = build_heuristic_cpp(self.program, f_cpu=self.f_cpu)
+                    _src_code, _src_prov = _heur2.code, dict(_heur2.provenance)
+                else:
+                    _src_code, _src_prov = _merged_code, _merged_prov
+                _sketch = build_ready_sketch(
+                    self.program, _src_code, _src_prov,
+                    dread_report=(self.report.dread or None),
+                    smt_blocks=(self.report.smt or {}).get("blocks"))
+                self.report.sketch = {k: v for k, v in _sketch.items() if k != "code"}
+                self.report.sketch["code_sha256"] = sha256_text(_sketch["code"])
+                sketch_id = ""
+                if _sketch["code"]:
+                    if self.report.sketch_dir:
+                        sketch_path = Path(self.report.sketch_dir) / "ready_sketch.cpp"
+                        sketch_path.write_text(_sketch["code"], encoding="utf-8")
+                        sketch_id = self.registry.register_file(
+                            KIND_SKETCH_READY, sketch_path, inputs=dual_inputs,
+                            generator="sketch_ready", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id,
+                            status=("verified" if _sketch["label"] == LABEL_VERIFIED
+                                    else "unverified")).id
+                    else:
+                        sketch_id = self.registry.register_text(
+                            KIND_SKETCH_READY, _sketch["code"], inputs=dual_inputs,
+                            generator="sketch_ready", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id,
+                            status=("verified" if _sketch["label"] == LABEL_VERIFIED
+                                    else "unverified")).id
+                _sdetail = (f"{_sketch['label']}: setup={_sketch['reset']} "
+                            f"loop={_sketch['main']} ISR={','.join(_sketch['isrs']) or '—'}; "
+                            + "; ".join(_sketch["reasons"][:2]))
+                if _sketch["label"] == LABEL_VERIFIED:
+                    self._stage("sketch_ready", STAGE_OK, VERDICT_PASS, _sdetail, sketch_id, started)
+                elif _sketch["label"] == LABEL_NOT_READY:
+                    self._stage("sketch_ready", STAGE_FAILED, VERDICT_FAIL, _sdetail, sketch_id, started)
+                else:
+                    self._stage("sketch_ready", STAGE_OK, VERDICT_BUILD_OK, _sdetail, sketch_id, started)
+            except Exception as exc:
+                self._stage("sketch_ready", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            f"готовый скетч не собрался: {exc}", started=started)
 
         # 5) Сборка скетча ------------------------------------------------------------
         started = time.monotonic()

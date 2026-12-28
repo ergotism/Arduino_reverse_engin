@@ -29,6 +29,7 @@ from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pseudo_c import build_pseudo_c
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
+from core.verification.sketch_ready import build_ready_sketch
 from core.i18n import tr
 from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.widgets.code_editor import CodeEditor, FindReplaceBar
@@ -755,10 +756,18 @@ class IrTabsMixin:
         self.merged_cpp_editor.setPlainText(report["merged_code"])
         d2 = report.get("dread2") or {}
         d3 = report.get("dread3") or {}
+        sketch_note = ""
+        try:
+            sketch = build_ready_sketch(program, report["merged_code"],
+                                        report.get("provenance") or {}, report,
+                                        check_host=False)
+            sketch_note = f" · скетч {sketch['label']}"
+        except Exception:
+            sketch_note = " · скетч: не собран"
         self.lbl_merged_cpp.setText(
             f"DREAD {report['verdict']}: сравнено {d2.get('compared', 0)}, "
             f"покрытие {report.get('coverage_ratio')}, "
-            f"мутантов {d3.get('killed', 0)}/{d3.get('evaluated', 0)}")
+            f"мутантов {d3.get('killed', 0)}/{d3.get('evaluated', 0)}{sketch_note}")
         self.ensure_main_page(MERGED_CPP_TAB)
         self.statusBar().showMessage(tr("tab_merged_cpp"))
 
