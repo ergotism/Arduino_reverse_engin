@@ -336,6 +336,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.btn_save_asm = QPushButton(tr("btn_save_asm"))
         self.btn_save_asm.setStyleSheet("padding: 1px 6px; font-size: 11px;")
         self.btn_save_asm.clicked.connect(self.action_save_asm)
+        # Перегенерация стадии ASM: повторный дизассемблер оригинала (если есть
+        # HEX в проекте) или перерендер текущего листинга + запись в disasm/.
+        self.btn_regen_asm = QPushButton(tr("btn_regen_stage"))
+        self.btn_regen_asm.setStyleSheet("padding: 1px 6px; font-size: 11px;")
+        self.btn_regen_asm.setToolTip(tr("tip_regen_stage"))
+        self.btn_regen_asm.clicked.connect(
+            lambda _=False: self.action_regenerate_stage("asm"))
         asm_header.addWidget(self.btn_nav_back)
         asm_header.addWidget(self.btn_nav_fwd)
         asm_header.addWidget(self.lbl_tab_asm, 1)
@@ -343,6 +350,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         asm_header.addWidget(self.btn_asm_goto)
         asm_header.addWidget(self.btn_asm_export)
         asm_header.addWidget(self.btn_save_asm)
+        asm_header.addWidget(self.btn_regen_asm)
         asm_lay.addLayout(asm_header)
 
         asm_header2 = QGridLayout()
@@ -630,6 +638,10 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_pseudo_c = self.toolbar_generate.addAction(
             tr("btn_pseudo_c_track"), self.action_show_pseudo_c_track)
         self.act_t_pseudo_c.setToolTip(tr("tip_pseudo_c_track"))
+        # Пересборка папок проекта: все стадии подряд + перезапись их файлов.
+        self.act_t_rebuild_project_folders = self.toolbar_generate.addAction(
+            tr("btn_rebuild_project_folders"), self.action_rebuild_project_folders)
+        self.act_t_rebuild_project_folders.setToolTip(tr("tip_rebuild_project_folders"))
         self._pipeline_actions.extend([
             self.act_t_disasm,
             self.act_t_static,
@@ -644,6 +656,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_cpp_strict,
             self.act_t_cpp_heuristic,
             self.act_t_pseudo_c,
+            self.act_t_rebuild_project_folders,
         ])
 
         self.dock_terminal.visibilityChanged.connect(self.btn_toggle_terminal.setChecked)
@@ -961,10 +974,14 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_cpp_heuristic.setToolTip(tr("tip_cpp_heuristic_track"))
         self.act_t_pseudo_c.setText(tr("btn_pseudo_c_track"))
         self.act_t_pseudo_c.setToolTip(tr("tip_pseudo_c_track"))
+        self.act_t_rebuild_project_folders.setText(tr("btn_rebuild_project_folders"))
+        self.act_t_rebuild_project_folders.setToolTip(tr("tip_rebuild_project_folders"))
         self.act_t_git.setText(tr("btn_open_git"))
 
         self.lbl_tab_asm.setText(tr("tab_asm"))
         self.btn_save_asm.setText(tr("btn_save_asm"))
+        self.btn_regen_asm.setText(tr("btn_regen_stage"))
+        self.btn_regen_asm.setToolTip(tr("tip_regen_stage"))
         self.btn_asm_export.setText(tr("btn_export_renamed_asm"))
         self.chk_overlay.setText(tr("btn_overlay_annotations"))
         self.chk_substitute.setText(tr("chk_substitute_operands"))
