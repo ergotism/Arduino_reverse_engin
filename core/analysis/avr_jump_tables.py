@@ -239,6 +239,7 @@ class JumpTables:
     entries: Dict[int, int] = field(default_factory=dict)      # начало __tablejump2__ -> его ijmp/eijmp
     unresolved: Dict[int, int] = field(default_factory=dict)   # переход или вызов без целей -> ijmp
     words: Dict[int, int] = field(default_factory=dict)        # запись таблицы во flash -> цель
+    ordered: Dict[int, List[int]] = field(default_factory=dict)  # ijmp inline-таблицы -> цели по индексам (с дубликатами)
 
     def edges(self) -> Dict[int, List[int]]:
         """Дополнительные цели инструкций для анализа достижимости."""
@@ -275,7 +276,12 @@ def find_jump_tables(insns: Mapping[int, Instruction], flash: Mapping[int, int])
     for address, insn in insns.items():
         if insn.mnemonic in ("ijmp", "eijmp") and address not in shared:
             start = table_jump_before(insns, address)  # таблица, развёрнутая прямо в функции
+            before = set(tables.words)
             targets = [] if start is None else switch_targets(insns, flash, start, tables.words)
             if targets:
                 tables.sites[address] = (address, targets)
+                # Цели по порядку следования записей таблицы (индекс -> ветвь,
+                # дубликаты сохранены) — для доказательства диспетчеризации.
+                tables.ordered[address] = [tables.words[k]
+                                           for k in sorted(set(tables.words) - before)]
     return tables
