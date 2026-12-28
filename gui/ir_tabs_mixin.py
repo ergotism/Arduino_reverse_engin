@@ -140,6 +140,12 @@ class IrTabsMixin:
         placeholder = self._make_page_placeholder()
         self._page_placeholders.append(placeholder)
         self.main_tabs.addTab(placeholder, tr("tab_start"))
+        # Граф — единственная постоянная вкладка (как до v2): всегда присутствует
+        # и не закрывается; файлом проекта он не является.
+        _gw, _gt, _gtip = self._page_specs["graph"]
+        _gidx = self.main_tabs.addTab(_gw, _gt)
+        self.main_tabs.tabBar().setTabButton(
+            _gidx, QTabBar.ButtonPosition.RightSide, None)
         # Каждая открытая страница закрывается крестиком (стартовой — нет).
         self.main_tabs.setTabsClosable(True)
         self.main_tabs.tabBar().setTabButton(
@@ -151,9 +157,7 @@ class IrTabsMixin:
         self._pipeline_actions.extend([self.btn_cpp_from_ir, self.btn_cpp_exact, self.btn_cpp_io])
         self._clear_skeletons()
         # Производные артефакты сразу пишутся файлами проекта (v2):
-        # граф — graphs/<kind>.json, строки — strings.txt.
-        if hasattr(graph_widget, "graph_data_changed"):
-            graph_widget.graph_data_changed.connect(self._on_graph_data_changed)
+        # строки — strings.txt (граф файлом не является — постоянная вкладка).
         if hasattr(strings_widget, "strings_changed"):
             strings_widget.strings_changed.connect(self._on_strings_changed)
         return self.main_tabs
@@ -174,21 +178,6 @@ class IrTabsMixin:
             return True
         except OSError:
             return False
-
-    def _on_graph_data_changed(self, gd) -> None:
-        """GraphData отрисован холстом → сохранить JSON в graphs/<kind>.json."""
-        root = self._project_root()
-        if root is None or gd is None or not getattr(gd, "nodes", None):
-            return
-        try:
-            import json as _json
-            text = _json.dumps(gd.to_dict(), ensure_ascii=False, indent=1)
-        except Exception:
-            return
-        kind = str(getattr(gd, "kind", "call") or "call")
-        target = root / "graphs" / f"{kind}.json"
-        if self._write_if_changed(target, text):
-            self._refresh_project_files()
 
     def _on_strings_changed(self, text: str) -> None:
         """Список строк обновился → файл strings.txt проекта."""
@@ -244,7 +233,6 @@ class IrTabsMixin:
             ("Ассемблер", "disasm", (".s", ".asm", ".lst")),
             ("HEX прошивки", "backup", (".hex",)),
             ("Реконструированный C++ и скетчи", "reconstructed_src", (".cpp", ".ino", ".h")),
-            ("Графы (JSON, интерактивный холст)", "graphs", (".json", ".dot")),
             ("Документация", "docs", (".html", ".md")),
         ]
         project_name = root.name
@@ -288,9 +276,9 @@ class IrTabsMixin:
             "• *.hex — HEX и энтропия\n"
             "• *.cpp — C++ (точные / ASM-скелет / IR-скелет — по имени файла)\n"
             "• *.ino — скетч Arduino\n"
-            "• *.json (граф) — интерактивный граф (холст, не PNG)\n"
             "• strings.txt — строки прошивки\n"
-            "• notes.md — заметки проекта"
+            "• notes.md — заметки проекта\n\n"
+            "Граф вызовов/CFG — постоянная вкладка рядом (не закрывается)."
         )
         label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         label.setWordWrap(True)
@@ -316,8 +304,26 @@ class IrTabsMixin:
         editor.textChanged.connect(self._notes_save_timer.start)
         return page
 
+    def _graph_index(self) -> int:
+        """Индекс постоянной вкладки графа, -1 если её вдруг нет."""
+        spec = self._page_specs.get("graph")
+        if spec is None:
+            return -1
+        return self.main_tabs.indexOf(spec[0])
+
+    def _hide_graph_close_button(self) -> None:
+        """У постоянной вкладки графа кнопки закрытия нет (индексы плавают
+        из-за placeholder, поэтому прячем заново после структурных изменений)."""
+        idx = self._graph_index()
+        if idx >= 0:
+            self.main_tabs.tabBar().setTabButton(
+                idx, QTabBar.ButtonPosition.RightSide, None)
+
     def _page_index(self, key: str) -> int:
-        """Индекс открытой страницы по ключу, -1 если она не открыта."""
+        """Индекс открытой страницы по ключу, -1 если она не открыта.
+        Граф — постоянная вкладка вне _open_pages."""
+        if key == "graph":
+            return self._graph_index()
         return self._open_pages.get(key, -1)
 
     def _resync_page_indices(self) -> None:
@@ -339,13 +345,22 @@ class IrTabsMixin:
                         found = j
                         break
             entry["tab_index"] = found
+        self._hide_graph_close_button()
 
     def ensure_main_page(self, key: str) -> int:
         """Открывает (если не открыта) страницу типа key и делает её активной.
-        Placeholder-вкладка при этом убирается (она видна только без страниц)."""
+        Placeholder-вкладка при этом убирается (она видна только без страниц).
+        Граф — исключение: постоянная вкладка, её просто активируют."""
         spec = self._page_specs.get(key)
         if spec is None:
             return -1
+        if key == "graph":
+            idx = self._graph_index()
+            if idx < 0:  # страховка: вернуть постоянную вкладку на место
+                idx = self.main_tabs.addTab(spec[0], spec[1])
+                self._hide_graph_close_button()
+            self.main_tabs.setCurrentIndex(idx)
+            return idx
         widget, title, tip = spec
         idx = self.main_tabs.indexOf(widget)
         if idx >= 0:
@@ -380,7 +395,10 @@ class IrTabsMixin:
 
     def _on_main_tab_close(self, index: int) -> None:
         """Закрытие вкладки по крестику: страница возвращается в пул (не уничтожается,
-        removeTab сам reparent'ит виджет); документы уничтожаются."""
+        removeTab сам reparent'ит виджет); документы уничтожаются.
+        Вкладка графа постоянная — закрытие игнорируется."""
+        if index == self._graph_index():
+            return
         for entry in list(getattr(self, "_doc_editors", [])):
             if entry.get("tab_index") == index:
                 self._close_doc_tab(entry)
@@ -415,6 +433,9 @@ class IrTabsMixin:
     def _retranslate_right_tabs(self) -> None:
         for key, idx in list(getattr(self, "_open_pages", {}).items()):
             self.main_tabs.setTabText(idx, tr("tab_" + key) if key != "asm_skeleton" else tr("tab_asm_skeleton"))
+        gidx = self._graph_index()
+        if gidx >= 0:
+            self.main_tabs.setTabText(gidx, tr("tab_graph"))
         self.btn_arduino_evidence.setText(tr("btn_arduino_evidence"))
         self.btn_arduino_generate.setText(tr("btn_arduino_generate"))
         self.btn_arduino_compile.setText(tr("btn_arduino_compile"))
@@ -806,8 +827,9 @@ class IrTabsMixin:
     def _open_project_file(self, path_str: str) -> None:
         """Открыть файл из дерева проекта страницей по его типу (v2):
         asm→ASM, hex→HEX, cpp→C++/скелет по имени, ino/native.cpp→Arduino,
-        graph JSON→интерактивный холст, strings.txt→строки,
-        notes.md→заметки, прочее→read-only документ-вкладка."""
+        strings.txt→строки, notes.md→заметки,
+        прочее→read-only документ-вкладка. Граф файлом не открывается —
+        это постоянная вкладка окна."""
         path = Path(path_str)
         if not path.is_file():
             return
@@ -870,37 +892,7 @@ class IrTabsMixin:
                 self.strings_widget.load_strings_text(text)
             self.ensure_main_page("strings")
             return
-        if suffix == ".json" and self._looks_like_graph_json(path):
-            self._open_graph_project_file(path)
-            return
         self._open_document_tab(path)
-
-    def _looks_like_graph_json(self, path: Path) -> bool:
-        """JSON выглядит как GraphData («nodes» + «edges»), а не evidence/project."""
-        try:
-            head = path.read_text(encoding="utf-8", errors="replace")[:4096]
-        except OSError:
-            return False
-        return '"nodes"' in head and '"edges"' in head
-
-    def _open_graph_project_file(self, path: Path) -> None:
-        """Файл графа → интерактивный холст (не PNG): позиции из JSON."""
-        import json as _json
-
-        from core.analysis.call_graph import GraphData
-
-        try:
-            data = _json.loads(path.read_text(encoding="utf-8", errors="replace"))
-            gd = GraphData.from_dict(data)
-        except Exception as exc:
-            QMessageBox.warning(self, "Файл графа", f"{path.name}: {exc}")
-            return
-        self._graph_file_path = str(path)
-        self.ensure_main_page("graph")
-        widget = getattr(self, "graph_widget", None)
-        if widget is not None and hasattr(widget, "load_graph_data"):
-            widget.load_graph_data(gd)
-        self.statusBar().showMessage(f"Граф: {path.name}")
 
     def _open_hex_project_file(self, path: Path) -> None:
         """HEX-файл → страница HEX: инспектор бинарника по этому файлу."""

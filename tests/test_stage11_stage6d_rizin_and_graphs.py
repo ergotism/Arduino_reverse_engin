@@ -385,8 +385,7 @@ def test_call_graph_cfg_and_layout():
             assert a.x + a.width <= b.x
     rows = sorted(by_y.items())
     for (_y_a, row_a), (y_b, _row_b) in zip(rows, rows[1:]):
-        # v2: под-ряды широкого слоя идут с шагом 0.6*v_gap (=52.8 при v_gap=88)
-        assert y_b >= max(n.y + n.height for n in row_a) + 52
+        assert y_b >= max(n.y + n.height for n in row_a) + 88
 
     sub = filter_call_graph_neighborhood(cg, "0x0010", depth=1)
     assert set(sub.nodes.keys()) == {"0x0000", "0x0010", "0x0028", "0x0040"}
@@ -501,7 +500,7 @@ def test_gui_xrefs_graph_and_mainwindow(tmp_path: Path):
         config.save()
 
         win = MainWindow(toolchain=ToolchainPaths(), workspace_dir=tmp_path / "ws")
-        assert win.main_tabs.count() == 1  # v2: только placeholder, страницы — по требованию
+        assert win.main_tabs.count() == 2  # v2: placeholder + постоянная вкладка графа
         assert win.ai_dock.tabs.count() == 4
         assert win.minimumSizeHint().width() <= 960
         assert win.dock_ai.minimumSizeHint().width() <= 340
