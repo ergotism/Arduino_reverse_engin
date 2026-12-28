@@ -402,7 +402,8 @@ class GraphWidget(QWidget):
         sub_font = QFont("Consolas", 9)
         body_font = QFont("Consolas", 9)
 
-        # 1) Рёбра
+        # 1) Рёбра (обратные — по отдельным дорожкам справа, см. _edge_path)
+        self._back_lanes: dict[str, int] = {}
         for ed in gd.edges:
             u = gd.nodes.get(ed.src)
             v = gd.nodes.get(ed.dst)
@@ -478,30 +479,77 @@ class GraphWidget(QWidget):
             pen.setStyle(Qt.PenStyle.DashLine)
         return pen
 
-    @staticmethod
-    def _edge_path(u: GraphNode, v: GraphNode, is_back: bool) -> Tuple[QPainterPath, QPointF, float]:
+    def _next_back_lane(self, src_id: str) -> int:
+        lanes = getattr(self, "_back_lanes", None)
+        if lanes is None:
+            lanes = self._back_lanes = {}
+        lane = lanes.get(src_id, 0)
+        lanes[src_id] = lane + 1
+        return lane
+
+    def _edge_channel_y(self, u: GraphNode, v: GraphNode) -> float:
+        """Y канала между рядами для горизонтального участка прямого ребра:
+        ближайший к середине отрезка зазор между рядами узлов (там горизонтальная
+        линия не проходит сквозь блоки)."""
+        y0 = u.y + u.height
+        y1 = v.y
+        mid = (y0 + y1) / 2.0
+        bands = sorted({
+            (round(n.y, 1), round(n.y + n.height, 1))
+            for n in self._current_graph.nodes.values()
+        })
+        gaps = []
+        for (_t0, b0), (t1, _b1) in zip(bands, bands[1:]):
+            if t1 > b0 and b0 >= y0 - 1.0 and t1 <= y1 + 1.0:
+                gaps.append((b0 + t1) / 2.0)
+        if not gaps:
+            return mid
+        return min(gaps, key=lambda c: abs(c - mid))
+
+    def _edge_path(self, u: GraphNode, v: GraphNode, is_back: bool) -> Tuple[QPainterPath, QPointF, float]:
+        """Маршрутизация под прямым углом (90°): прямые рёбра идут вниз от
+        источника, горизонтально в канале между рядами и вниз в цель — связи
+        не проходят сквозь блоки и не пересекаются лишними кривыми; обратные
+        рёбра и self-loop — ортогональными дорожками справа (каждое своё
+        смещение по src, чтобы не слипались)."""
         path = QPainterPath()
-        if not is_back:
-            p0 = QPointF(u.x + u.width / 2.0, u.y + u.height)
-            p3 = QPointF(v.x + v.width / 2.0, v.y)
-            dy = max(24.0, (p3.y() - p0.y()) * 0.5)
-            c1 = QPointF(p0.x(), p0.y() + dy)
-            c2 = QPointF(p3.x(), p3.y() - dy)
+        if u.node_id == v.node_id:  # self-loop справа от узла
+            lane = self._next_back_lane(u.node_id)
+            rx = u.x + u.width + 26.0 + lane * 20.0
+            p0 = QPointF(u.x + u.width, u.y + u.height * 0.3)
+            p3 = QPointF(v.x + v.width, v.y + v.height * 0.7)
             path.moveTo(p0)
-            path.cubicTo(c1, c2, p3)
-            angle = math.atan2(p3.y() - c2.y(), p3.x() - c2.x())
-            return path, p3, angle
-        # Обратное ребро — обходная дуга справа
-        p0 = QPointF(u.x + u.width, u.y + u.height * 0.5)
-        p3 = QPointF(v.x + v.width, v.y + v.height * 0.5)
-        bump = max(36.0, abs(p0.y() - p3.y()) * 0.25)
-        rx = max(p0.x(), p3.x()) + bump
-        c1 = QPointF(rx, p0.y())
-        c2 = QPointF(rx, p3.y())
+            path.lineTo(QPointF(rx, p0.y()))
+            path.lineTo(QPointF(rx, p3.y()))
+            path.lineTo(p3)
+            return path, p3, math.pi  # стрелка смотрит влево, в узел
+        if is_back or v.y < u.y:  # вверх/обратно — дорожка справа
+            lane = self._next_back_lane(u.node_id)
+            rx = max(u.x + u.width, v.x + v.width) + 30.0 + lane * 20.0
+            p0 = QPointF(u.x + u.width, u.y + u.height * 0.5)
+            p3 = QPointF(v.x + v.width, v.y + v.height * 0.5)
+            path.moveTo(p0)
+            path.lineTo(QPointF(rx, p0.y()))
+            path.lineTo(QPointF(rx, p3.y()))
+            path.lineTo(p3)
+            return path, p3, math.pi
+        p0 = QPointF(u.x + u.width / 2.0, u.y + u.height)
+        if v.y > u.y + 4.0:  # цель ниже: канал между рядами
+            p3 = QPointF(v.x + v.width / 2.0, v.y)
+            cy = self._edge_channel_y(u, v)
+            path.moveTo(p0)
+            path.lineTo(QPointF(p0.x(), cy))
+            path.lineTo(QPointF(p3.x(), cy))
+            path.lineTo(p3)
+            return path, p3, math.pi / 2.0  # вход в цель строго сверху вниз
+        # Тот же ряд: обход снизу, вход в цель снизу
+        below_y = max(u.y + u.height, v.y + v.height) + 28.0
+        p3 = QPointF(v.x + v.width / 2.0, v.y + v.height)
         path.moveTo(p0)
-        path.cubicTo(c1, c2, p3)
-        angle = math.atan2(p3.y() - c2.y(), p3.x() - c2.x())
-        return path, p3, angle
+        path.lineTo(QPointF(p0.x(), below_y))
+        path.lineTo(QPointF(p3.x(), below_y))
+        path.lineTo(p3)
+        return path, p3, -math.pi / 2.0
 
     def focus_selected(self) -> None:
         if not self._selected_node_id or self._current_graph.kind != "call":

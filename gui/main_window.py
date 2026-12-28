@@ -49,7 +49,7 @@ from core.toolchain_finder import ToolchainFinder, ToolchainPaths
 from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.asm_view_mixin import AsmViewMixin
 from gui.icons import create_app_icon
-from gui.ir_tabs_mixin import IrTabsMixin
+from gui.ir_tabs_mixin import ASM_SKELETON_TAB, IR_SKELETON_TAB, IrTabsMixin
 from gui.widgets.project_files import ProjectFilesDock
 from gui.pin_list_mixin import PinListMixin
 from gui.pipeline_worker import PipelineWorker
@@ -228,6 +228,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         )
         self.act_m_build_skeletons = self.tools_menu.addAction(
             tr("menu_build_skeletons"), lambda: self.action_build_skeletons()
+        )
+        self.act_m_build_ir_skeleton = self.tools_menu.addAction(
+            tr("act_ir_skeleton"), lambda: self.action_build_skeletons(IR_SKELETON_TAB)
         )
         self.act_m_cpp_from_ir = self.tools_menu.addAction(
             tr("menu_cpp_from_ir"), lambda: self.action_generate_cpp_from_ir()
@@ -601,6 +604,27 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_ai = toolbar_pipe.addAction(tr("btn_ai_reconstruct"), self.action_ai_reconstruct)
         self.act_t_compile = toolbar_pipe.addAction(tr("btn_compile_cpp"), self.action_compile_cpp)
         self.act_t_verify_io = toolbar_pipe.addAction(tr("btn_verify_io"), self.action_verify_io)
+        # Создание скелетов и C++ — всегда видимые кнопки (страницы скелетов
+        # открываются по требованию, кнопки внутри них были недостижимы).
+        toolbar_pipe.addSeparator()
+        self.act_t_build_asm_skeleton = toolbar_pipe.addAction(
+            tr("act_asm_skeleton"), lambda: self.action_build_skeletons(ASM_SKELETON_TAB))
+        self.act_t_build_asm_skeleton.setToolTip(tr("tip_asm_skeleton"))
+        self.act_t_build_ir_skeleton = toolbar_pipe.addAction(
+            tr("act_ir_skeleton"), lambda: self.action_build_skeletons(IR_SKELETON_TAB))
+        self.act_t_build_ir_skeleton.setToolTip(tr("tip_ir_skeleton"))
+        self.act_t_rizin_skeleton = toolbar_pipe.addAction(
+            tr("act_rizin_skeleton"), self.action_rizin_import)
+        self.act_t_rizin_skeleton.setToolTip(tr("tip_rizin_skeleton"))
+        self.act_t_cpp_from_ir = toolbar_pipe.addAction(
+            tr("btn_cpp_from_ir"), self.action_generate_cpp_from_ir)
+        self.act_t_cpp_from_ir.setToolTip(tr("tip_cpp_from_ir"))
+        self.act_t_cpp_exact = toolbar_pipe.addAction(
+            tr("btn_cpp_exact"), self.action_generate_cpp_exact)
+        self.act_t_cpp_exact.setToolTip(tr("tip_cpp_exact"))
+        self.act_t_cpp_io = toolbar_pipe.addAction(
+            tr("btn_cpp_io"), self.action_generate_cpp_io)
+        self.act_t_cpp_io.setToolTip(tr("tip_cpp_io"))
         self._pipeline_actions.extend([
             self.act_t_new,
             self.act_t_open_proj,
@@ -613,6 +637,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_ai,
             self.act_t_compile,
             self.act_t_verify_io,
+            self.act_t_build_asm_skeleton,
+            self.act_t_build_ir_skeleton,
+            self.act_t_rizin_skeleton,
+            self.act_t_cpp_from_ir,
+            self.act_t_cpp_exact,
+            self.act_t_cpp_io,
         ])
 
         self.dock_terminal.visibilityChanged.connect(self.btn_toggle_terminal.setChecked)
@@ -917,6 +947,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_ai.setText(tr("btn_ai_reconstruct"))
         self.act_t_compile.setText(tr("btn_compile_cpp"))
         self.act_t_verify_io.setText(tr("btn_verify_io"))
+        self.act_t_build_asm_skeleton.setText(tr("act_asm_skeleton"))
+        self.act_t_build_ir_skeleton.setText(tr("act_ir_skeleton"))
+        self.act_t_rizin_skeleton.setText(tr("act_rizin_skeleton"))
+        self.act_t_cpp_from_ir.setText(tr("btn_cpp_from_ir"))
+        self.act_t_cpp_exact.setText(tr("btn_cpp_exact"))
+        self.act_t_cpp_io.setText(tr("btn_cpp_io"))
         self.act_t_git.setText(tr("btn_open_git"))
         self.act_t_settings.setText(tr("btn_settings"))
 
@@ -932,6 +968,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.btn_save_cpp.setText(tr("btn_save_cpp"))
         self._retranslate_right_tabs()
         self.act_m_build_skeletons.setText(tr("menu_build_skeletons"))
+        self.act_m_build_ir_skeleton.setText(tr("act_ir_skeleton"))
         self.act_m_cpp_from_ir.setText(tr("menu_cpp_from_ir"))
         self.act_m_cpp_exact.setText(tr("menu_cpp_exact"))
         self.act_m_cpp_io.setText(tr("menu_cpp_io"))

@@ -614,7 +614,7 @@ def layout_layered_graph(
             succs_map[ed.src].append(ed.dst)
             preds_map[ed.dst].append(ed.src)
 
-    for _ in range(2):
+    for _ in range(4):  # больше проходов барицентрической сортировки — меньше пересечений
         for r in range(1, max_layer + 1):
             prev_pos = {nid: i for i, nid in enumerate(layers_map[r - 1])}
             layers_map[r].sort(
@@ -636,25 +636,31 @@ def layout_layered_graph(
                 )
             )
 
-    # 3) Координаты (x, y), центрируем каждый слой по горизонтали
+    # 3) Координаты (x, y): слои сверху вниз; широкий слой переносится
+    # под-слоями змейкой вниз (иначе граф растягивается в километры по
+    # горизонтали и читать его целиком невозможно — пользователь смотрит
+    # вниз, не вбок).
+    max_row_w = 1500.0
     cur_y = 24.0
     for r in range(max_layer + 1):
         row = layers_map[r]
         if not row:
             continue
-        row_h = 0.0
         for nid in row:
             nd = graph.nodes[nid]
             nd.width = node_w
             nd.height = node_h_base + len(nd.body_lines) * line_h
-            row_h = max(row_h, nd.height)
-        total_w = len(row) * node_w + (len(row) - 1) * h_gap
-        cur_x = -total_w / 2.0
-        for nid in row:
-            nd = graph.nodes[nid]
-            nd.x = cur_x
-            nd.y = cur_y
-            cur_x += node_w + h_gap
-        cur_y += row_h + v_gap
+        per_row = max(1, int((max_row_w + h_gap) // (node_w + h_gap)))
+        for start in range(0, len(row), per_row):
+            chunk = row[start:start + per_row]
+            chunk_h = max(graph.nodes[nid].height for nid in chunk)
+            total_w = len(chunk) * node_w + (len(chunk) - 1) * h_gap
+            cur_x = -total_w / 2.0
+            for nid in chunk:
+                nd = graph.nodes[nid]
+                nd.x = cur_x
+                nd.y = cur_y
+                cur_x += node_w + h_gap
+            cur_y += chunk_h + v_gap * 0.6
 
     return graph
