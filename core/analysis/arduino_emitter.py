@@ -177,6 +177,33 @@ def emit_sketch(
             proven_loop_lines.append(
                 f"  SPI.transfer(0x{call['value']:02X});  // {call.get('pattern_id', '')} {site}".rstrip())
             used_api.append("SPI.transfer")
+        elif api == "pulseIn" and isinstance(call.get("pin"), int) \
+                and call.get("value_name") in ("HIGH", "LOW"):
+            args = f"{call['pin']}, {call['value_name']}"
+            if isinstance(call.get("timeout"), int):
+                args += f", {call['timeout']}"
+            proven_loop_lines.append(
+                f"  pulseIn({args});  // {call.get('pattern_id', '')} {site}".rstrip())
+            used_api.append("pulseIn")
+        elif api == "pulseInLong" and isinstance(call.get("pin"), int) \
+                and call.get("value_name") in ("HIGH", "LOW") \
+                and isinstance(call.get("timeout"), int):
+            proven_loop_lines.append(
+                f"  pulseInLong({call['pin']}, {call['value_name']}, {call['timeout']});"
+                f"  // {call.get('pattern_id', '')} {site}".rstrip())
+            used_api.append("pulseInLong")
+        elif api == "shiftOut" and call.get("bit_order") in ("MSBFIRST", "LSBFIRST") \
+                and all(isinstance(call.get(k), int) for k in ("data_pin", "clock_pin", "value")):
+            proven_loop_lines.append(
+                f"  shiftOut({call['data_pin']}, {call['clock_pin']}, {call['bit_order']},"
+                f" 0x{call['value']:02X});  // {call.get('pattern_id', '')} {site}".rstrip())
+            used_api.append("shiftOut")
+        elif api == "shiftIn" and call.get("bit_order") in ("MSBFIRST", "LSBFIRST") \
+                and all(isinstance(call.get(k), int) for k in ("data_pin", "clock_pin")):
+            proven_loop_lines.append(
+                f"  (void)shiftIn({call['data_pin']}, {call['clock_pin']}, {call['bit_order']});"
+                f"  // результат отброшен генератором v1; {call.get('pattern_id', '')} {site}".rstrip())
+            used_api.append("shiftIn")
 
     user_funcs = [f for f in bundle.user_functions if f.get("cluster") == "user"]
     loop_todo = [

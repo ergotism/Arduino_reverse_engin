@@ -69,3 +69,5 @@ pulseIn/shiftOut не выдумываются, render полей.
   `pinMode` по DDR в волне 1 (certainty `pattern`).
 - Транзакции Wire/SPI с переменными данными, Servo-объекты и tone-аргументы
   остаются TODO: генератор v1 честно не выдумывает то, что не доказано.
+
+> Дополнение (пробы): инструмент снятия отпечатков — `tools/build_arduino_api_catalog.py` + CI workflow; рецепт и статус — в `docs/new_arduino_api_probes.md`.
