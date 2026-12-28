@@ -150,6 +150,9 @@ def test_parse_nm_plain_finds_all_and_drops_duplicates():
 def test_probe_sketches_cover_plan_apis():
     for api in ("pulseIn", "pulseInLong", "shiftOut", "shiftIn", "SoftwareSerial", "__empty__"):
         assert api in catalog_tool.PROBE_SKETCHES
-    assert "pulseIn(7, HIGH)" in catalog_tool.PROBE_SKETCHES["pulseIn"]["source"]
-    assert "shiftOut(8, 9, MSBFIRST, 0xA5)" in catalog_tool.PROBE_SKETCHES["shiftOut"]["source"]
+    # Вызовы — через volatile-указатели: ядро собирается с -flto, иначе
+    # малые функции инлайнятся в loop() и символа в ELF нет (доказано CI).
+    assert "pulse_in_fn(7, HIGH, 1000000UL)" in catalog_tool.PROBE_SKETCHES["pulseIn"]["source"]
+    assert "shift_out_fn(8, 9, MSBFIRST, 0xA5)" in catalog_tool.PROBE_SKETCHES["shiftOut"]["source"]
+    assert "ss.*begin_fn" in catalog_tool.PROBE_SKETCHES["SoftwareSerial"]["source"]
     assert catalog_tool.PROBE_SKETCHES["SoftwareSerial"]["symbol_substring"] == "SoftwareSerial"

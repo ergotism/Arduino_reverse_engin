@@ -52,31 +52,39 @@ CORE_VERSION = "1.8.8"
 
 # Минимальные probe-скетчи: один API — один скетч (план §7.1 п.1).
 PROBE_SKETCHES: dict[str, dict] = {
+    # Ядро arduino:avr собирается с -flto: одиночный вызов малой функции
+    # инлайнится в loop(), и символа в ELF нет (подтверждено CI-прогоном).
+    # Вызов через volatile-указатель на функцию инлайнинг запрещает, тело
+    # функции при этом остаётся ровно тем, что компилятор строит для ядра.
     "pulseIn": {
         "source": (
+            "static unsigned long (*volatile pulse_in_fn)(uint8_t, uint8_t, unsigned long) = pulseIn;\n"
             "void setup() { pinMode(7, INPUT); }\n"
-            "void loop() { unsigned long w = pulseIn(7, HIGH); (void)w; }\n"
+            "void loop() { unsigned long w = pulse_in_fn(7, HIGH, 1000000UL); (void)w; }\n"
         ),
         "symbols": ["pulseIn", "countPulseASM"],
     },
     "pulseInLong": {
         "source": (
+            "static unsigned long (*volatile pulse_in_long_fn)(uint8_t, uint8_t, unsigned long) = pulseInLong;\n"
             "void setup() { pinMode(7, INPUT); }\n"
-            "void loop() { unsigned long w = pulseInLong(7, HIGH, 100000UL); (void)w; }\n"
+            "void loop() { unsigned long w = pulse_in_long_fn(7, HIGH, 100000UL); (void)w; }\n"
         ),
         "symbols": ["pulseInLong"],
     },
     "shiftOut": {
         "source": (
+            "static void (*volatile shift_out_fn)(uint8_t, uint8_t, uint8_t, uint8_t) = shiftOut;\n"
             "void setup() { pinMode(8, OUTPUT); pinMode(9, OUTPUT); }\n"
-            "void loop() { shiftOut(8, 9, MSBFIRST, 0xA5); }\n"
+            "void loop() { shift_out_fn(8, 9, MSBFIRST, 0xA5); }\n"
         ),
         "symbols": ["shiftOut"],
     },
     "shiftIn": {
         "source": (
+            "static uint8_t (*volatile shift_in_fn)(uint8_t, uint8_t, uint8_t) = shiftIn;\n"
             "void setup() { pinMode(10, INPUT); pinMode(9, OUTPUT); }\n"
-            "void loop() { uint8_t v = shiftIn(10, 9, LSBFIRST); (void)v; }\n"
+            "void loop() { uint8_t v = shift_in_fn(10, 9, LSBFIRST); (void)v; }\n"
         ),
         "symbols": ["shiftIn"],
     },
@@ -84,8 +92,13 @@ PROBE_SKETCHES: dict[str, dict] = {
         "source": (
             "#include <SoftwareSerial.h>\n"
             "SoftwareSerial ss(10, 11);\n"
-            "void setup() { ss.begin(9600); }\n"
-            "void loop() { if (ss.available()) { int c = ss.read(); ss.write(c); } }\n"
+            "static void (SoftwareSerial::*volatile begin_fn)(long) = &SoftwareSerial::begin;\n"
+            "static int (SoftwareSerial::*volatile read_fn)() = &SoftwareSerial::read;\n"
+            "static int (SoftwareSerial::*volatile available_fn)() = &SoftwareSerial::available;\n"
+            "static size_t (SoftwareSerial::*volatile write_fn)(uint8_t) =\n"
+            "    static_cast<size_t (SoftwareSerial::*)(uint8_t)>(&SoftwareSerial::write);\n"
+            "void setup() { (ss.*begin_fn)(9600); }\n"
+            "void loop() { if ((ss.*available_fn)()) { int c = (ss.*read_fn)(); (void)(ss.*write_fn)((uint8_t)c); } }\n"
         ),
         # C++-методы: символы мангленные, отбираем все с подстрокой класса.
         "symbols": [],
