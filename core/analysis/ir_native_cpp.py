@@ -4,15 +4,15 @@
 покрытие наращивается по фикстурам, а не обещается для произвольной прошивки.
 
 Модель (fail-closed):
-- регистры r0..r31 → локальные `uint8_t rN` у структурированных функций;
-  чтения доказываются must-defined анализом (ABI-входные r18..r25 на входе
-  заданы, caller-saved после вызова — нет, r1 — нулевой регистр ABI),
-  недоказанное чтение — TODO `native_partial`. Если структурированная
-  эмиссия содержит `goto L_…`, тело переэмитируется в goto-режиме с
-  именованными живыми интервалами: версии `v_0xADDR_rN` от определений,
-  `in_rN` на ABI-входе, join-переменные `j_0xADDR_rN` на стыках блоков с
-  копиями на концах предшественников (только для живых на входе блока
-  регистров);
+- регистры лифтятся в именованные живые интервалы (SSA-подобно): версия от
+  инструкции-определения — `v_0xADDR_rN`, ABI-вход — `in_rN` (r18..r25, r1),
+  на стыке блоков с разными входящими версиями — join-переменная
+  `j_0xADDR_rN` с копиями на концах предшественников (только для регистров,
+  живых на входе блока; в конструкциях копии ставятся на путях,
+  реализующих поглощённые рёбра, — конец тела цикла, рукава if, после
+  конструкции на пути выхода). Чтения доказываются must-defined анализом
+  (ABI-входные r18..r25 на входе заданы, caller-saved после вызова — нет,
+  r1 — нулевой регистр ABI), недоказанное чтение — TODO `native_partial`;
 - возвращаемые значения по AVR ABI (r24 / r24:r25 / r24,r25,r22,r23) — при
   доказанной записи на всех `ret` (must-defined без входного множества);
 - поток управления: структурирование одно-входных регионов с одним обратным
@@ -233,7 +233,7 @@ def _classify(program: Any, entry: int, insns: list, data_map: dict[int, str],
 
 # Образец флагов: (kind, dst, rhs, regs) — kind "cmp" (cp/cpi) или "tst";
 # rhs = ("reg", n) | ("imm", value); имена операндов резолвятся при печати
-# (rN-модель или версия переименования — см. _branch_condition).
+# (имя резолвится при печати — см. _branch_condition).
 _Pattern = tuple[str, int, tuple[str, int], frozenset]
 
 
@@ -282,7 +282,7 @@ def _branch_condition(mnemonic: str, ops: list[str], pattern: Optional[_Pattern]
                       resolve: Any = None) -> tuple[str, Optional[str]]:
     """(режим, c-выражение): режим goto | always | never | todo.
 
-    resolve(reg) -> имя переменной (по умолчанию rN-модель)."""
+    resolve(reg) -> имя переменной (по умолчанию `rN`)."""
     if pattern is None:
         return "todo", None
     if resolve is None:
@@ -732,6 +732,30 @@ def _build_renamer(insns: list, edges: dict[int, int], call_like: set[int],
         if not changed:
             break
 
+    # Прунинг транзиентных join: join создаётся итеративно, когда версии
+    # предшественников ещё не сошлись; если по сходимости все входящие
+    # версии одинаковы, join не нужен — заменяем её этой версией и пересчитываем.
+    pruned = True
+    while pruned:
+        pruned = False
+        for bi in sorted(reachable):
+            for r in range(32):
+                if in_ver[bi][r] != ("join", blocks[bi][0], r):
+                    continue
+                cands: list[Optional[tuple]] = []
+                if bi == 0:
+                    cands.append(entry_vid(r))
+                for p in preds[bi]:
+                    if p in reachable:
+                        cands.append((out_ver[p] or none_dict)[r])
+                if len(set(cands)) == 1:
+                    in_ver[bi][r] = cands[0] if cands else None
+                    sticky_joins.discard((bi, r))
+                    pruned = True
+        if pruned:
+            for bi in sorted(reachable):
+                out_ver[bi] = walk(bi, in_ver[bi])
+
     for bi in sorted(reachable):
         walk(bi, in_ver[bi], record=renamer.before)
 
@@ -837,7 +861,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 bad_reads.add(i)
     own_width = widths.get(entry, 0)
 
-    # Именованные живые интервалы (goto-режим): версии вместо rN; rn — имя
+    # Именованные живые интервалы: версии вместо rN; rn — имя
     # версии, действующей перед инструкцией i, dn — создаваемой инструкцией i.
     renamer: Optional[_Renamer] = None
     if renamed and insns:
@@ -1126,6 +1150,22 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             return [f"{pad(max(indent - 2, 0))}L_{_hex(addr)}:"]
         return []
 
+    # Копии join-переменных для рёбер, поглощённых конструкциями: ставятся
+    # на путях, реализующих эти рёбра (конец тела цикла, рукава if, после
+    # конструкции на пути выхода). Рёбра emit_one-инструкций обслуживаются
+    # хуками в emit_one/emit_range.
+    def taken_at(src: int, tgt: int, indent: int) -> list[str]:
+        if renamer is None:
+            return []
+        return [pad(indent) + stmt
+                for stmt in renamer.taken_copies.get((src, tgt), [])]
+
+    def fall_at(src: int, indent: int) -> list[str]:
+        if renamer is None:
+            return []
+        return [pad(indent) + stmt
+                for stmt in renamer.fall_copies.get(src, [])]
+
     def match_loop(s: int, hi: int, indent: int) -> Optional[tuple[list[str], int]]:
         # do-while: обратное условное ветвление на s изнутри замкнутого тела
         for k in range(s, hi):
@@ -1135,7 +1175,9 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                     continue
                 if region_closed(s, k + 1):
                     body = emit_range(s, k, indent + 4, lo_labeled=True)
+                    body += taken_at(k, s, indent + 4)  # обратное ребро — конец тела
                     lines = [pad(indent) + "do {"] + body + [pad(indent) + f"}} while ({expr});"]
+                    lines += fall_at(k, indent)  # выход из цикла — после конструкции
                     return lines, k + 1
         # while: образец и условный выход в первых инструкциях, безусловный
         # обратный переход на s в конце тела; образец должен ставиться внутри цикла
@@ -1157,8 +1199,11 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                         # тело = преамбула с образцом [s,b) + тело после ветвления;
                         # само ветвление поглощено условием while
                         body = (emit_range(s, b, indent + 4, lo_labeled=True)
+                                + fall_at(b, indent + 4)  # fallthrough ветвления — внутрь тела
                                 + emit_range(b + 1, m1, indent + 4))
+                        body += taken_at(m1, s, indent + 4)  # обратное ребро — конец тела
                         lines = [pad(indent) + f"while (!({expr})) {{"] + body + [pad(indent) + "}"]
+                        lines += taken_at(b, exit_idx, indent)  # выход — после цикла
                         return lines, exit_idx
                     break
         # бесконечный цикл: безусловный обратный переход, выходов кроме ret нет
@@ -1166,6 +1211,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             if insns[k][1] in ("rjmp", "jmp") and edges.get(k) == s:
                 if not external_entries(s, k + 1) and not external_exits(s, k + 1):
                     body = emit_range(s, k, indent + 4, lo_labeled=True)
+                    body += taken_at(k, s, indent + 4)  # обратное ребро — конец тела
                     lines = [pad(indent) + "for (;;) {"] + body + [pad(indent) + "}"]
                     return lines, k + 1
                 break
@@ -1188,16 +1234,26 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                     break
                 if (region_closed(i + 1, k)
                         and region_closed(t_idx, j_idx, allow_srcs=frozenset({i}))):
-                    then_lines = emit_range(t_idx, j_idx, indent + 4, lo_labeled=True)
-                    else_lines = emit_range(i + 1, k, indent + 4)
+                    # взятый рукав начинается taken-копиями, fallthrough-рукав —
+                    # своими; переход в конце fallthrough-рукава — его taken-копии
+                    then_lines = (taken_at(i, t_idx, indent + 4)
+                                  + emit_range(t_idx, j_idx, indent + 4, lo_labeled=True))
+                    else_lines = (fall_at(i, indent + 4)
+                                  + emit_range(i + 1, k, indent + 4)
+                                  + taken_at(k, j_idx, indent + 4))
                     lines = ([pad(indent) + f"if ({expr}) {{" ] + then_lines
                              + [pad(indent) + "} else {"] + else_lines + [pad(indent) + "}"])
                     return lines, j_idx
                 break
         # if-skip: ветвление прыгает на join через тело
         if region_closed(i + 1, t_idx):
-            body = emit_range(i + 1, t_idx, indent + 4)
-            lines = [pad(indent) + f"if (!({expr})) {{"] + body + [pad(indent) + "}"]
+            body = fall_at(i, indent + 4) + emit_range(i + 1, t_idx, indent + 4)
+            lines = [pad(indent) + f"if (!({expr})) {{"] + body
+            taken = taken_at(i, t_idx, indent + 4)
+            if taken:
+                # taken-путь минует тело: его копии — в else-рукаве
+                lines += [pad(indent) + "} else {"] + taken
+            lines += [pad(indent) + "}"]
             return lines, t_idx
         return None
 
@@ -1206,10 +1262,8 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         i = lo
         while i < hi:
             labeled = lo_labeled and i == lo
-            # Именованные интервалы — только goto-режим: структурирование там
-            # не пытаемся (копии join-переменных требуют линейной эмиссии).
-            matched = None if renamer is not None else match_loop(i, hi, indent)
-            if matched is None and renamer is None:
+            matched = match_loop(i, hi, indent)
+            if matched is None:
                 matched = match_if(i, hi, indent)
             if matched is not None:
                 lines, nxt = matched
@@ -1361,15 +1415,11 @@ def lift_program(program: Any) -> NativeLiftResult:
     for entry, insns in insns_by_entry.items():
         if reasons[entry] is not None:
             continue
+        # Именованные живые интервалы — всегда: структурирование с копиями
+        # join-переменных на путях конструкций либо линейный goto-режим.
         fn_emit, fn_lines = _lift_function_body(
             program, entry, insns, statuses_by_entry, name_to_entry, data_map, io_map,
-            widths, switch_cases)
-        if any("goto L_0x" in line for line in fn_lines):
-            # Структурирование не покрыло функцию без goto: переэмиссия в
-            # goto-режиме с именованными живыми интервалами (SSA-версии).
-            fn_emit, fn_lines = _lift_function_body(
-                program, entry, insns, statuses_by_entry, name_to_entry, data_map,
-                io_map, widths, switch_cases, renamed=True)
+            widths, switch_cases, renamed=True)
         emitted[entry] = (fn_emit, fn_lines)
         statuses_by_entry[entry] = STATUS_PARTIAL if fn_emit.partial else STATUS_OK
         sram_addrs |= fn_emit.sram_addrs
