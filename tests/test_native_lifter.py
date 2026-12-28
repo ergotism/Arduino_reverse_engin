@@ -64,14 +64,14 @@ def test_simple_function_lifts_ok_with_proven_branch():
     prog = _stub([(0x0100, SIMPLE_SEQ)])
     result = lift_program(prog)
     assert _statuses(result)["0x0100"]["status"] == STATUS_OK
-    assert "r24 = 0x05;" in result.code
-    assert "r22 = (uint8_t)(r22 + r24);" in result.code
-    assert "if (!(r22 < 0x07)) {" in result.code
-    assert "r22 = 0xFF;" in result.code
+    assert "v_0x0100_r24 = 0x05;" in result.code
+    assert "v_0x0104_r22 = (uint8_t)(v_0x0102_r22 + v_0x0100_r24);" in result.code
+    assert "if (!(v_0x0106_r22 < 0x07)) {" in result.code
+    assert "v_0x010C_r22 = 0xFF;" in result.code
     assert "goto L_0x010E" not in result.code
     # r24 записан (ldi) на всех путях к ret → доказанный возврат uint8_t
     assert "static uint8_t fn_0x0100(void)" in result.code
-    assert "return r24;" in result.code
+    assert "return v_0x0100_r24;" in result.code
 
 
 DO_WHILE_SEQ = [  # тело с 0x0102, обратный brlo на 0x0102
@@ -95,27 +95,34 @@ def test_do_while_structured():
     result = lift_program(prog)
     assert _statuses(result)["0x0100"]["status"] == STATUS_OK
     assert "do {" in result.code
-    assert "} while (r24 < 0x0A);" in result.code
+    assert "} while (v_0x0102_r24 < 0x0A);" in result.code
     assert "goto L_0x0102" not in result.code
+    # заголовок — join: копия с преамбулы, тело читает join, копия на обратном ребре
+    assert "j_0x0102_r24 = v_0x0100_r24;" in result.code
+    assert "v_0x0102_r24 = (uint8_t)(j_0x0102_r24 + 1);" in result.code
+    assert "j_0x0102_r24 = v_0x0102_r24;" in result.code
 
 
 def test_while_structured():
     prog = _stub([(0x0100, WHILE_SEQ)])
     result = lift_program(prog)
     assert _statuses(result)["0x0100"]["status"] == STATUS_OK
-    # brge после cpi — знаковый >= (N==V), не беззнаковый
-    assert "while (!((int8_t)r24 >= (int8_t)0x0A)) {" in result.code
+    # brge после cpi — знаковый >= (N==V), не беззнаковый; заголовок — join
+    assert "while (!((int8_t)j_0x0102_r24 >= (int8_t)0x0A)) {" in result.code
     assert "goto L_0x0102" not in result.code
     assert "goto L_0x010A" not in result.code  # выход поглощён условием while
+    assert "j_0x0102_r24 = v_0x0100_r24;" in result.code   # вход в цикл
+    assert "j_0x0102_r24 = v_0x0106_r24;" in result.code   # обратное ребро в конце тела
+    assert "return j_0x0102_r24;" in result.code           # выход читает join
 
 
 def test_if_else_structured():
     prog = _stub([(0x0100, IF_ELSE_SEQ)])
     result = lift_program(prog)
     assert _statuses(result)["0x0100"]["status"] == STATUS_OK
-    assert "if (r24 == 0x00) {" in result.code
+    assert "if (in_r24 == 0x00) {" in result.code
     assert "} else {" in result.code
-    assert "r22 = 0x00;" in result.code  # clr в else-рукаве
+    assert "v_0x0108_r22 = 0x00;" in result.code  # clr в taken-рукаве (C++ then)
 
 
 def test_infinite_loop_structured():
@@ -125,6 +132,10 @@ def test_infinite_loop_structured():
     result = lift_program(prog)
     assert "for (;;) {" in result.code
     assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    # петля на вход: join в блоке 0, входная копия и копия на обратном ребре
+    assert "j_0x0100_r24 = in_r24;" in result.code
+    assert "v_0x0100_r24 = (uint8_t)(j_0x0100_r24 + 1);" in result.code
+    assert "j_0x0100_r24 = v_0x0100_r24;" in result.code
 
 
 def test_unclosed_region_falls_back_to_goto():
@@ -217,10 +228,10 @@ def test_push_pop_stack_and_static_sram_globals():
     ])])
     result = lift_program(prog)
     assert _statuses(result)["0x0100"]["status"] == STATUS_OK
-    assert "__native_push(r24);" in result.code
-    assert "r22 = __native_pop();" in result.code
+    assert "__native_push(v_0x0100_r24);" in result.code
+    assert "v_0x0108_r22 = __native_pop();" in result.code
     assert "static uint8_t __sram_0x0100;" in result.code
-    assert "__sram_0x0101 = r24;" in result.code
+    assert "__sram_0x0101 = v_0x0104_r24;" in result.code
 
 
 def test_named_sfr_io_assignment():
@@ -229,8 +240,8 @@ def test_named_sfr_io_assignment():
         ("out", [portb, "r24"]), ("in", ["r24", portb]), ("ret", []),
     ])])
     result = lift_program(prog)
-    assert "PORTB = r24;" in result.code
-    assert "r24 = PORTB;" in result.code
+    assert "PORTB = in_r24;" in result.code
+    assert "v_0x0102_r24 = PORTB;" in result.code
     assert _statuses(result)["0x0100"]["status"] == STATUS_OK
 
 
@@ -275,10 +286,10 @@ def test_return_widths_two_and_four_bytes():
     by_entry = _statuses(result)
     assert by_entry["0x0100"]["return_width"] == 2
     assert "static uint16_t fn_0x0100(void)" in result.code
-    assert "return (uint16_t)((r25 << 8) | r24);" in result.code
+    assert "return (uint16_t)((v_0x0102_r25 << 8) | v_0x0100_r24);" in result.code
     assert by_entry["0x0200"]["return_width"] == 4
     assert "static uint32_t fn_0x0200(void)" in result.code
-    assert "((uint32_t)r23 << 24)" in result.code
+    assert "((uint32_t)v_0x0206_r23 << 24)" in result.code
 
 
 def test_mixed_rets_mean_void_return():
@@ -326,7 +337,7 @@ def test_call_receives_two_byte_return():
     ])
     result = lift_program(prog)
     assert "{ uint16_t _t = fn_0x0200();" in result.code
-    assert "r25 = (uint8_t)(_t >> 8); r24 = (uint8_t)_t;" in result.code
+    assert "v_0x0100_r25 = (uint8_t)(_t >> 8); v_0x0100_r24 = (uint8_t)_t;" in result.code
 
 
 def test_tail_call_truncates_wider_return():
@@ -385,7 +396,7 @@ def test_empty_program_lifts_to_header_only():
     assert "функций нет" in result.code
 
 
-# --- именованные живые интервалы (goto-режим) ---
+# --- именованные живые интервалы ---
 
 # Цикл с break: регион незамкнут -> goto-режим и версии вместо rN.
 GOTO_LOOP_SEQ = [
@@ -485,15 +496,59 @@ def test_goto_mode_call_capture_defines_version():
     assert _statuses(result)["0x0100"]["return_width"] == 1
 
 
-def test_structured_function_keeps_register_model():
-    # Полностью структурируемая функция остаётся на rN-модели (переименование
-    # — только goto-режим; структурированные тела — следующий шаг).
+def test_structured_functions_use_named_versions():
+    # Структурированные тела — на именованных версиях, как и goto-режим:
+    # rN-объявлений больше нет нигде.
     prog = _stub([(0x0100, SIMPLE_SEQ)])
     result = lift_program(prog)
-    assert "uint8_t r24 = 0;" in result.code
-    assert "v_0x" not in result.code
-    assert "j_0x" not in result.code
-    assert "in_r24" not in result.code
+    assert "uint8_t r24 = 0;" not in result.code
+    assert "uint8_t v_0x0100_r24 = 0;" in result.code
+
+
+def test_structured_if_skip_join_uses_else_copies():
+    # if-skip: версии r24 на taken- и fallthrough-путях разные -> join на
+    # стыке; taken-копии — в else-рукаве, fallthrough-копии — в конце тела.
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0x01"]),    # 0x100
+        ("cpi", ["r24", "0x01"]),    # 0x102
+        ("breq", ["0x010A"]),        # 0x104 -> join
+        ("ldi", ["r24", "0x02"]),    # 0x106
+        ("nop", []),                 # 0x108
+        ("inc", ["r24"]),            # 0x10A join-блок
+        ("ret", []),                 # 0x10C
+    ])])
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "uint8_t j_0x010A_r24 = 0;" in code
+    assert "j_0x010A_r24 = v_0x0106_r24;" in code   # конец тела (fallthrough)
+    assert "j_0x010A_r24 = v_0x0100_r24;" in code   # taken-путь (else-рукав)
+    assert "} else {" in code
+    assert "v_0x010A_r24 = (uint8_t)(j_0x010A_r24 + 1);" in code
+    assert "return v_0x010A_r24;" in code
+    assert _statuses(result)["0x0100"]["return_width"] == 1
+
+
+def test_structured_if_else_join_copies():
+    # if-else: join r22 на стыке рукавов — копии в конце обоих рукавов.
+    prog = _stub([(0x0100, [
+        ("cpi", ["r24", "0x00"]),    # 0x100
+        ("breq", ["0x0108"]),        # 0x102 -> taken-рукав (clr)
+        ("ldi", ["r22", "0x01"]),    # 0x104 fallthrough-рукав
+        ("rjmp", ["0x010A"]),        # 0x106 -> join
+        ("clr", ["r22"]),            # 0x108 taken-рукав, fallthrough в join
+        ("mov", ["r24", "r22"]),     # 0x10A join-блок
+        ("ret", []),                 # 0x10C
+    ])])
+    result = lift_program(prog)
+    code = result.code
+    assert _statuses(result)["0x0100"]["status"] == STATUS_OK
+    assert "uint8_t j_0x010A_r22 = 0;" in code
+    assert "j_0x010A_r22 = v_0x0108_r22;" in code   # конец taken-рукава
+    assert "j_0x010A_r22 = v_0x0104_r22;" in code   # конец fallthrough-рукава
+    assert "v_0x010A_r24 = j_0x010A_r22;" in code
+    assert "return v_0x010A_r24;" in code
+    assert _statuses(result)["0x0100"]["return_width"] == 1
 
 
 @pytest.mark.skipif(shutil.which("g++") is None, reason="нет host g++")
