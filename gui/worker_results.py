@@ -646,8 +646,9 @@ class WorkerResultsMixin:
         elif w_type == "arduino_generate":
             code = str(res.get("ino_code") or "")
             if code:
-                self.arduino_editor.setPlainText(code)
+                self._set_arduino_texts(code, str(res.get("native_code") or ""))
                 self._show_arduino_tab()
+            self._refresh_project_files()
             problems = res.get("problems") or []
             self.statusBar().showMessage(
                 f"{tr('status_arduino_generated')} Статус: {res.get('status', '')}")
@@ -670,8 +671,9 @@ class WorkerResultsMixin:
         elif w_type == "auto_reconstruct":
             code = str(res.get("ino_code") or "")
             if code:
-                self.arduino_editor.setPlainText(code)
+                self._set_arduino_texts(code)
                 self._show_arduino_tab()
+            self._refresh_project_files()
             text = str(res.get("text") or "")
             self.statusBar().showMessage(f"Конвейер реконструкции: {res.get('verdict', '')}")
             QMessageBox.information(

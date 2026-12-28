@@ -17,6 +17,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from gui.ir_tabs_mixin import MAIN_TAB_HEX
 from core.ai.ai_orchestrator import AIOrchestrator
 from core.ai.firmware_agent import FirmwareAgent, ProposedChange, apply_proposed_changes
 from core.ai.prompts import get_arch_cpp_guidelines
@@ -314,7 +315,7 @@ def test_gui_stage4_widgets_and_mainwindow_integration(tmp_path: Path):
         config.save()
 
         win = MainWindow(toolchain=ToolchainPaths(), workspace_dir=tmp_path / "ws")
-        assert win.left_tabs.count() == 4
+        assert win.main_tabs.count() == 8
         assert win.ai_dock.tabs.count() == 4
         assert win.git_window is not None
 
@@ -329,7 +330,7 @@ def test_gui_stage4_widgets_and_mainwindow_integration(tmp_path: Path):
         assert win.binary_inspector is not None
         assert win.strings_widget.tree.topLevelItemCount() >= 2
         win.strings_widget.string_selected.emit(0x0010)
-        assert win.left_tabs.currentIndex() == 2
+        assert win.main_tabs.currentIndex() == MAIN_TAB_HEX
 
         win.asm_editor.setPlainText("; test asm\nnop\n")
         win.cpp_editor.setPlainText("int main(void) { return 0; }\n")
