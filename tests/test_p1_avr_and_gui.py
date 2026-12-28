@@ -330,7 +330,7 @@ def test_gui_themes_highlighters_and_live_i18n(tmp_path: Path):
 
         win = MainWindow(toolchain=ToolchainPaths(), workspace_dir=tmp_path / "ws")
         assert win.dock_terminal.baud_combo.currentText() == "57600"
-        assert "Дизассемблировать" in win.act_t_disasm.text()
+        assert "Дизассемблировать" in win.act_t_disasm.toolTip()  # подпись тулбара короткая, полный текст — в подсказке
         assert win.act_t_reasm is not None
         assert win.btn_toggle_terminal.objectName() == "dockToggleBtn"
 
@@ -339,7 +339,7 @@ def test_gui_themes_highlighters_and_live_i18n(tmp_path: Path):
         win.apply_theme()
         win.retranslate_ui()
         assert "Disasm" in win.act_t_disasm.text()
-        assert "Reassemble" in win.act_t_reasm.text()
+        assert "Reassemble" in win.act_t_reasm.toolTip()
         assert win.ai_dock.v1_group.title() == "Verification #1: Bit-Exact ASM"
         assert "#FFFFFF" in win.asm_editor.styleSheet()
 
