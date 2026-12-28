@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from gui.ir_tabs_mixin import MAIN_TAB_ASM, MAIN_TAB_GRAPH
 from core.analysis.analysis_db import AnalysisDB, FunctionRecord, normalize_address
 from core.analysis.call_graph import (
     GraphNode,
@@ -499,7 +500,7 @@ def test_gui_xrefs_graph_and_mainwindow(tmp_path: Path):
         config.save()
 
         win = MainWindow(toolchain=ToolchainPaths(), workspace_dir=tmp_path / "ws")
-        assert win.left_tabs.count() == 4
+        assert win.main_tabs.count() == 8
         assert win.ai_dock.tabs.count() == 4
         assert win.minimumSizeHint().width() <= 960
         assert win.dock_ai.minimumSizeHint().width() <= 340
@@ -542,13 +543,13 @@ def test_gui_xrefs_graph_and_mainwindow(tmp_path: Path):
         assert "@ None" not in win.cpp_editor.toPlainText()
 
         # Активация Xref возвращает на вкладку ASM (0)
-        win.left_tabs.setCurrentWidget(win.graph_widget)
+        win.main_tabs.setCurrentIndex(MAIN_TAB_GRAPH)
         win.ai_dock.xref_activated.emit("0x0028")
-        assert win.left_tabs.currentIndex() == 0
+        assert win.main_tabs.currentIndex() == MAIN_TAB_ASM
 
         config.set("language", "en")
         win.retranslate_ui()
-        assert "Graph" in win.left_tabs.tabText(3)
+        assert "Graph" in win.main_tabs.tabText(MAIN_TAB_GRAPH)
         config.set("theme", "light")
         win.apply_theme()
 

@@ -436,12 +436,75 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
     app = QApplication.instance() or QApplication([])
     win = MainWindow(workspace_dir=tmp_path)
     try:
-        assert win.right_tabs.count() == 4
+        assert win.main_tabs.count() == 8
         assert win.arduino_editor is not None
         assert win.act_m_arduino_generate is not None
         assert win.act_m_auto_reconstruct is not None
         assert win.debug_monitor_widget is not None
         assert win.btn_arduino_generate is not None
+        assert win.dock_files is not None
+    finally:
+        win.close()
+        app.processEvents()
+
+
+def test_gui_main_tabs_native_toggle_simavr_and_files(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:
+        pytest.skip(f"QtWidgets недоступен в этой среде: {exc}")
+    from gui.ir_tabs_mixin import MAIN_TAB_ARDUINO
+    from gui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        # единая панель вкладок: 8 фиксированных страниц, старт с ASM
+        assert win.main_tabs.count() == 8
+        assert win.main_tabs.currentIndex() == 0
+
+        # тумблер .ino/native.cpp сохраняет правки при переключении
+        win._set_arduino_texts("// ino", "// native")
+        assert win.arduino_editor.toPlainText() == "// ino"
+        win._show_arduino_source("native")
+        assert win.arduino_editor.toPlainText() == "// native"
+        win.arduino_editor.setPlainText("// native edited")
+        win._show_arduino_source("ino")
+        assert win.arduino_editor.toPlainText() == "// ino"
+        win._show_arduino_source("native")
+        assert win.arduino_editor.toPlainText() == "// native edited"
+
+        # simavr-кнопки отключены без simavr и включены с ним
+        win.toolchain.simavr = None
+        win._refresh_simavr_actions()
+        assert not win.act_m_verify_io.isEnabled()
+        assert not win.act_t_verify_io.isEnabled()
+        win.toolchain.simavr = tmp_path / "simavr"
+        win._refresh_simavr_actions()
+        assert win.act_m_verify_io.isEnabled()
+        assert win.act_t_verify_io.isEnabled()
+
+        # дерево файлов: native.cpp — во вкладку Arduino (native), json — документом
+        proj = tmp_path / "proj"
+        sketch_dir = proj / "reconstructed_src" / "sketch" / "demo"
+        sketch_dir.mkdir(parents=True)
+        (sketch_dir / "native.cpp").write_text("// from disk native\n", encoding="utf-8")
+        (sketch_dir / "evidence.json").write_text('{"k": 1}\n', encoding="utf-8")
+        win.current_project_dir = proj
+        win._refresh_project_files()
+        assert win.dock_files.tree.topLevelItemCount() >= 1
+        win._open_project_file(str(sketch_dir / "native.cpp"))
+        assert win.main_tabs.currentIndex() == MAIN_TAB_ARDUINO
+        assert win._arduino_source_kind == "native"
+        assert "from disk native" in win.arduino_editor.toPlainText()
+
+        win._open_project_file(str(sketch_dir / "evidence.json"))
+        assert win.main_tabs.count() == 9
+        win._on_main_tab_close(8)
+        assert win.main_tabs.count() == 8
+        win._on_main_tab_close(0)  # фиксированные страницы не закрываются
+        assert win.main_tabs.count() == 8
     finally:
         win.close()
         app.processEvents()

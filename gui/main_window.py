@@ -19,7 +19,7 @@ from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDockWidget, QFileDialog, QGridLayout, QHBoxLayout,
     QInputDialog, QLabel, QMainWindow, QMessageBox, QPushButton,
-    QSizePolicy, QSplitter, QTabWidget, QToolBar, QVBoxLayout, QWidget,
+    QSizePolicy, QToolBar, QVBoxLayout, QWidget,
 )
 
 from core.ai.ai_orchestrator import AIOrchestrator
@@ -49,7 +49,12 @@ from core.toolchain_finder import ToolchainFinder, ToolchainPaths
 from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.asm_view_mixin import AsmViewMixin
 from gui.icons import create_app_icon
-from gui.ir_tabs_mixin import IrTabsMixin
+from gui.ir_tabs_mixin import (
+    MAIN_TAB_ASM,
+    MAIN_TAB_HEX,
+    IrTabsMixin,
+)
+from gui.widgets.project_files import ProjectFilesDock
 from gui.pin_list_mixin import PinListMixin
 from gui.pipeline_worker import PipelineWorker
 from gui.theme_manager import get_theme_stylesheet, normalize_theme_name
@@ -307,7 +312,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def _init_ui(self):
         theme_name = normalize_theme_name(str(config.get("theme", "dark")))
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        # (центральная область — единая панель вкладок, собирается в _build_main_tabs)
 
         asm_container = QWidget()
         asm_lay = QVBoxLayout(asm_container)
@@ -425,16 +430,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.graph_widget = GraphWidget(self, theme_name=theme_name)
         self.graph_widget.address_selected.connect(self._jump_to_asm_target)
 
-        self.left_tabs = QTabWidget(self)
-        self.left_tabs.setUsesScrollButtons(True)
-        self.left_tabs.setElideMode(Qt.TextElideMode.ElideRight)
-        self.left_tabs.setMinimumWidth(280)
-        self.left_tabs.addTab(asm_container, tr("tab_asm"))
-        self.left_tabs.setTabToolTip(0, "Ассемблерный листинг с комментариями (GNU ASM)")
-        self.left_tabs.addTab(self.strings_widget, tr("tab_strings"))
-        self.left_tabs.addTab(self.hex_entropy_widget, tr("tab_hex_entropy"))
-        self.left_tabs.addTab(self.graph_widget, tr("tab_graph"))
-        splitter.addWidget(self.left_tabs)
+        # Центральная область — единая панель вкладок сверху (см. _build_main_tabs);
+        # отдельные виджеты страниц создаются здесь и передаются в сборщик вкладок.
 
         cpp_container = QWidget()
         cpp_lay = QVBoxLayout(cpp_container)
@@ -496,12 +493,16 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._cpp_outline_timer.setInterval(250)
         self._cpp_outline_timer.timeout.connect(self._refresh_cpp_outline)
         self.cpp_editor.textChanged.connect(self._cpp_outline_timer.start)
-        splitter.addWidget(self._build_right_tabs(cpp_container, theme_name))
+        self.setCentralWidget(self._build_main_tabs(
+            asm_container, self.strings_widget, self.hex_entropy_widget,
+            self.graph_widget, cpp_container, theme_name))
 
-        # Both editor panes must remain recoverable after dragging the splitter.
-        splitter.setChildrenCollapsible(False)
-        splitter.setSizes([480, 440])
-        self.setCentralWidget(splitter)
+        # Дерево файлов проекта слева: файлы открываются вкладками/документами.
+        self.dock_files = ProjectFilesDock(self)
+        self.dock_files.file_open_requested.connect(self._open_project_file)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock_files)
+        self.dock_files.refresh_project_files(
+            self.current_project_dir if getattr(self, "current_project_dir", None) else None)
 
         self.dock_terminal = SerialDockWidget(self, theme_name=theme_name)
         self.dock_terminal.setWindowTitle(tr("dock_terminal"))
@@ -645,6 +646,22 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         else:
             self.resize(max(min_w, 1280), max(min_h, 780))
 
+    def _refresh_simavr_actions(self) -> None:
+        """Кнопки I/O-верификации (simavr) активны только при найденном simavr.
+
+        Без эмулятора они бесполезны и только вводят в заблуждение; основной
+        путь верификации скетча — SimulIDE-мастер во вкладке Arduino.
+        """
+        available = bool(getattr(getattr(self, "toolchain", None), "simavr", None))
+        tip = "" if available else (
+            "Требуется simavr: не найден. Укажите путь в настройках "
+            "тулчейна или используйте верификацию SimulIDE во вкладке Arduino.")
+        for action in (getattr(self, "act_m_verify_io", None),
+                       getattr(self, "act_t_verify_io", None)):
+            if action is not None:
+                action.setEnabled(available)
+                action.setToolTip(tip)
+
     def _update_backend_status_label(self) -> None:
         state = "OK" if self._backend_ready else "нет утилит"
         mode = "RT" if self.backend.supports_assembly else "RO"
@@ -658,6 +675,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.lbl_backend_status.setToolTip("Отсутствуют: " + ", ".join(self._backend_missing))
         else:
             self.lbl_backend_status.setToolTip(self.backend.display_name)
+        self._refresh_simavr_actions()
 
     def _on_mcu_changed(self) -> None:
         new_mcu = str(self.mcu_selector.currentData() or "atmega328p")
@@ -786,7 +804,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def _jump_to_hex(self, address: int) -> None:
         if self.hex_entropy_widget.goto_address(address):
-            self.left_tabs.setCurrentIndex(2)
+            self.main_tabs.setCurrentIndex(MAIN_TAB_HEX)
 
     def _on_dock_run_agent(self, goal: str, read_only: bool) -> None:
         self.action_run_agent(goal, read_only=read_only, review=self.ai_dock.review_before_apply())
@@ -916,10 +934,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.cmb_verbosity.setItemText(1, tr("verbosity_verbose"))
         self.btn_cpp_syntax.setText(tr("btn_check_syntax"))
         self.btn_save_cpp.setText(tr("btn_save_cpp"))
-        self.left_tabs.setTabText(0, tr("tab_asm"))
-        self.left_tabs.setTabText(1, tr("tab_strings"))
-        self.left_tabs.setTabText(2, tr("tab_hex_entropy"))
-        self.left_tabs.setTabText(3, tr("tab_graph"))
         self._retranslate_right_tabs()
         self.act_m_build_skeletons.setText(tr("menu_build_skeletons"))
         self.act_m_cpp_from_ir.setText(tr("menu_cpp_from_ir"))
@@ -1075,6 +1089,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.dock_terminal.clear_io_test_lines()
         self._set_raw_asm("")
         self._clear_skeletons()
+        self._refresh_project_files()
         self.cpp_editor.clear()
         self.ai_dock.set_bugs([])
         self.ai_dock.set_notes("")
@@ -1124,6 +1139,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                 asm_loaded = asm_file.read_text(encoding="utf-8", errors="replace")
         self._set_raw_asm(asm_loaded)
         self._clear_skeletons()
+        self._refresh_project_files()
 
         self.cpp_editor.clear()
         if self.pm.src_dir:
@@ -1784,7 +1800,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self._show_cpp_tab()
             self.cpp_find_bar.open_bar(replace=True)
         else:
-            self.left_tabs.setCurrentIndex(0)
+            self.main_tabs.setCurrentIndex(MAIN_TAB_ASM)
             self.asm_find_bar.open_bar(replace=False)
 
     def _open_active_goto(self) -> None:
@@ -1802,7 +1818,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             editor = self.cpp_editor if is_cpp else self.asm_editor
             if not is_cpp:
                 self._push_asm_nav(self.asm_editor.textCursor().blockNumber() + 1)
-                self.left_tabs.setCurrentIndex(0)
+                self.main_tabs.setCurrentIndex(MAIN_TAB_ASM)
             editor.goto_line(int(target))
             return
         if is_cpp:
