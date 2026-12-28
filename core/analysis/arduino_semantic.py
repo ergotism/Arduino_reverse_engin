@@ -1,32 +1,55 @@
 # core/analysis/arduino_semantic.py
-"""Семантический ярус Arduino: готовый скетч с эвристическими догадками.
+"""Семантический ярус Arduino v2: готовый скетч с телами функций из §8-лифтера.
 
 Осознанное ослабление fail-closed контракта доказанного эмиттера (решение
-пользователя 2026-12-28): вместо пустого ``loop()`` + TODO здесь тело
-восстанавливается по шаблонам инструкций — подсчитанные delay-циклы,
-мигание бита порта вокруг задержки, чтения АЦП. Каждая догадка помечается
-``UNVERIFIED sem_*`` с адресом сайта; файл целиком имеет статус UNVERIFIED
-и никогда не выдаётся за доказанный. ``setup()`` при этом строится только
-из доказанных вызовов evidence (как в строгом эмиттере), а доказанный
-вариант по-прежнему лежит рядом (PARTIAL_SKETCH + native.cpp).
+пользователя 2026-12-28): вместо пустого ``loop()`` + TODO здесь — настоящий
+скетч: ``setup()`` из доказанных вызовов evidence (+ ``attachInterrupt`` по
+отпечаткам), тела пользовательских функций из native-лифтера в semantic-режиме
+(вызовы с ABI-аргументами по регистрам r24/r25/r22/r23...), библиотеки по
+``bundle.libraries`` (Servo/Wire/SPI/EEPROM/SoftwareSerial), ISR — обёртками
+``ISR(...)``/обработчиками attachInterrupt. Точечные замены в телах:
+``PORTx |= / &= ~`` → ``digitalWrite`` при известной привязке пина; подсчитанные
+циклы задержки помечаются аннотацией ``sem_delay_loop`` (код остаётся).
+Каждая догадка — ``UNVERIFIED sem_*``; статус файла всегда UNVERIFIED,
+доказанный вариант по-прежнему лежит рядом (PARTIAL_SKETCH + native.cpp).
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Optional
 
 from core.analysis.arduino_emitter import _pin_arg
 from core.analysis.arduino_evidence import EvidenceBundle
 from core.analysis.dataflow import parse_imm, parse_reg
-from core.analysis.ir_native_cpp import _sfr_maps
+from core.analysis.ir_native_cpp import _STACK_HELPER, lift_program
 from core.mcu_profiles import board_fqbn, get_board_preset
 
 SEMANTIC_GENERATOR = "arduino_semantic"
-SEMANTIC_GENERATOR_VERSION = "1"
+SEMANTIC_GENERATOR_VERSION = "2"
 SEMANTIC_MARKER = "// RECONSTRUCTION_STATUS: SEMANTIC_SKETCH_UNVERIFIED"
 
 _MIN_DELAY_US = 50            # короче — не задержка, а служебный цикл
+
+# Имена, которые нельзя занимать хелперам скетча (ядро/библиотеки Arduino).
+_RESERVED_FN = {
+    "setup", "loop", "main", "init", "delay", "delayMicroseconds", "millis",
+    "micros", "pinMode", "digitalWrite", "digitalRead", "analogRead",
+    "analogWrite", "tone", "noTone", "pulseIn", "pulseInLong", "shiftOut",
+    "shiftIn", "attachInterrupt", "detachInterrupt", "Serial", "Wire", "SPI",
+    "EEPROM", "interrupts", "noInterrupts", "yield",
+}
+
+_LIB_INCLUDES = {
+    "Servo": "#include <Servo.h>",
+    "Wire": "#include <Wire.h>",
+    "SPI": "#include <SPI.h>",
+    "EEPROM": "#include <EEPROM.h>",
+    "SoftwareSerial": "#include <SoftwareSerial.h>",
+}
+_LIB_GLOBALS = {
+    "Servo": "Servo servo;  // UNVERIFIED sem_library: объект Servo (attach — в setup)",
+}
 
 
 @dataclass
@@ -73,47 +96,10 @@ def _sequence(program: Any, entry: int) -> list[tuple[int, str, list[str], Mappi
     return out
 
 
-def _sfr_name(record: Mapping[str, Any], mnemonic: str, data_map: dict, io_map: dict) -> Optional[str]:
-    """Имя SFR из memory_effects анализа; запасной путь — карты адресов по операнду."""
-    for effect in record.get("memory_effects") or []:
-        detail = str(effect.get("detail") or "")
-        if detail and not detail.startswith(("0x", "0X")):
-            return detail
-    ops = record.get("operands") or []
-    addr = None
-    if mnemonic in ("in", "lds") and len(ops) >= 2:
-        addr = parse_imm(str(ops[1]))
-    elif mnemonic in ("out", "sts", "sbi", "cbi") and ops:
-        addr = parse_imm(str(ops[0]))
-    if addr is not None:
-        return io_map.get(addr) or data_map.get(addr)
-    return None
-
-
-def _const_before(seq, idx: int, reg: Optional[int]) -> Optional[int]:
-    """Известная константа регистра перед инструкцией idx (только ldi без перезаписи)."""
-    if reg is None:
-        return None
-    value: Optional[int] = None
-    for j in range(idx):
-        _addr, mnemonic, ops, _record = seq[j]
-        if not ops:
-            continue
-        if mnemonic == "ldi" and len(ops) >= 2 and parse_reg(ops[0]) == reg:
-            imm = parse_imm(ops[1])
-            value = (imm & 0xFF) if imm is not None else None
-            continue
-        # Прочие записи первого операнда константу сносят; out/sts/push регистр не пишут.
-        if parse_reg(ops[0]) == reg and not mnemonic.startswith("br") and mnemonic not in (
-                "rjmp", "jmp", "call", "rcall", "ret", "reti", "push", "out", "st", "sts"):
-            value = None
-    return value
-
-
-def _delay_line(us: int) -> str:
+def _delay_text(us: int) -> str:
     if us >= 1500:
-        return f"delay({max(1, round(us / 1000))});"
-    return f"delayMicroseconds({us});"
+        return f"≈{max(1, round(us / 1000))} мс"
+    return f"≈{us} мкс"
 
 
 def _find_delay_loops(seq, f_cpu: int) -> dict[int, tuple[int, int]]:
@@ -169,125 +155,6 @@ def _find_delay_loops(seq, f_cpu: int) -> dict[int, tuple[int, int]]:
     return found
 
 
-def _port_letter(name: str) -> Optional[str]:
-    upper = name.upper()
-    if upper.startswith("PORT"):
-        upper = upper[4:]
-    return upper[:1] if upper[:1].isalpha() else None
-
-
-@dataclass
-class _IdiomLine:
-    index: int          # позиция в последовательности функции (порядок вывода)
-    text: str
-    pattern_id: str
-    site: int
-
-
-def _function_idioms(
-    seq, *, f_cpu: int, mcu: str, pin_map: dict[tuple[str, int], str],
-    data_map: dict, io_map: dict,
-) -> list[_IdiomLine]:
-    """Все распознанные идиомы одной функции в порядке следования инструкций."""
-    lines: list[_IdiomLine] = []
-    if not seq:
-        return lines
-    delays = _find_delay_loops(seq, f_cpu)
-    mux_mask = 0x1F if any(tag in mcu.lower() for tag in ("2560", "1280")) else 0x0F
-
-    # --- События записи в PORTx/PINx: (idx, буква порта, бит, 1 | 0 | None=toggle)
-    events: list[tuple[int, str, int, Optional[int]]] = []
-    admux_channel: Optional[int] = None
-    analog_seen: set[int] = set()
-    for idx, (addr, mnemonic, ops, record) in enumerate(seq):
-        name = _sfr_name(record, mnemonic, data_map, io_map)
-        if name is None:
-            continue
-        upper = name.upper()
-        if upper.startswith(("PORT", "PIN")):
-            letter = _port_letter(name)
-            if letter is None:
-                continue
-            is_pin = upper.startswith("PIN")
-            if mnemonic in ("sbi", "cbi") and len(ops) >= 2 and not is_pin:
-                bit = parse_imm(ops[1])
-                if bit is not None:
-                    events.append((idx, letter, bit & 7, 1 if mnemonic == "sbi" else 0))
-            elif mnemonic in ("out", "sts") and len(ops) >= 2:
-                value = _const_before(seq, idx, parse_reg(ops[1]))
-                if value is None:
-                    continue
-                if is_pin:
-                    for bit in range(8):
-                        if value & (1 << bit):
-                            events.append((idx, letter, bit, None))
-                else:
-                    bits = [b for b in range(8) if value & (1 << b)]
-                    clear = [b for b in range(8) if not (value & (1 << b))]
-                    if len(bits) == 1:
-                        events.append((idx, letter, bits[0], 1))
-                    elif len(clear) == 1:
-                        events.append((idx, letter, clear[0], 0))
-            continue
-        if upper == "ADMUX" and mnemonic in ("out", "sts") and len(ops) >= 2:
-            value = _const_before(seq, idx, parse_reg(ops[1]))
-            if value is not None:
-                admux_channel = value & mux_mask
-            continue
-        if upper in ("ADCL", "ADCH") and mnemonic in ("in", "lds") \
-                and admux_channel is not None and admux_channel not in analog_seen:
-            analog_seen.add(admux_channel)
-            lines.append(_IdiomLine(
-                idx, f"(void)analogRead(A{admux_channel});", "sem_analog_read", addr))
-
-    consumed_delays: set[int] = set()
-
-    def delay_between(lo: int, hi: int) -> Optional[tuple[int, int]]:
-        for start in sorted(delays):
-            if lo < start < hi and start not in consumed_delays:
-                consumed_delays.add(start)
-                return start, delays[start][1]
-        return None
-
-    def write_line(letter: str, bit: int, value: int) -> str:
-        pin_arg = pin_map.get((letter, bit))
-        if pin_arg is not None:
-            return f"digitalWrite({pin_arg}, {'HIGH' if value else 'LOW'});"
-        if value:
-            return f"PORT{letter} |= (1 << {bit});"
-        return f"PORT{letter} &= ~(1 << {bit});"
-
-    by_bit: dict[tuple[str, int], list[tuple[int, Optional[int]]]] = {}
-    for idx, letter, bit, value in events:
-        by_bit.setdefault((letter, bit), []).append((idx, value))
-
-    for (letter, bit), bit_events in by_bit.items():
-        for pos, (idx, value) in enumerate(bit_events):
-            addr = seq[idx][0]
-            if value is None:
-                lines.append(_IdiomLine(
-                    idx,
-                    f"// UNVERIFIED sem_toggle: запись в PIN{letter}{bit} переключает вывод; "
-                    f"уровень не восстановлен (см. native.cpp) @0x{addr:04X}",
-                    "sem_toggle", addr))
-                continue
-            lines.append(_IdiomLine(idx, write_line(letter, bit, value), "sem_blink", addr))
-            nxt = bit_events[pos + 1][0] if pos + 1 < len(bit_events) else len(seq) + 1
-            found = delay_between(idx, nxt)
-            if found is not None:
-                d_start, us = found
-                lines.append(_IdiomLine(
-                    d_start, _delay_line(us), "sem_delay_loop", seq[d_start][0]))
-
-    for start in sorted(delays):
-        if start not in consumed_delays:
-            _end, us = delays[start]
-            lines.append(_IdiomLine(start, _delay_line(us), "sem_delay_loop", seq[start][0]))
-
-    lines.sort(key=lambda item: item.index)
-    return lines
-
-
 def _pin_bindings(bundle: EvidenceBundle, mcu: str) -> dict[tuple[str, int], str]:
     """(буква порта, бит) -> аргумент пина Arduino, по pinMode-вызовам ВСЕХ уровней.
 
@@ -310,10 +177,12 @@ def _pin_bindings(bundle: EvidenceBundle, mcu: str) -> dict[tuple[str, int], str
     return bindings
 
 
-def _sanitize_name(name: str, entry: int, taken: set[str]) -> str:
+def _sketch_fn_name(name: str, entry: int, taken: set[str]) -> str:
     cleaned = re.sub(r"\W", "_", str(name or "")) or f"sub_{entry:04X}"
     if cleaned[0].isdigit():
         cleaned = f"fn_{cleaned}"
+    if cleaned in _RESERVED_FN:
+        cleaned = f"{cleaned}_user"
     base, suffix = cleaned, 2
     while cleaned in taken:
         cleaned = f"{base}_{suffix}"
@@ -346,11 +215,69 @@ def _loop_candidate(program: Any, entries: list[int]) -> Optional[int]:
     return best if best_score > 0 else None
 
 
-def _format_idiom_line(item: _IdiomLine) -> str:
-    """Строка идиомы: код + обязательная пометка догадки с адресом сайта."""
-    if item.text.startswith("//"):
-        return item.text
-    return f"{item.text}  // UNVERIFIED {item.pattern_id} @0x{item.site:04X}"
+# --- Разбор вывода лифтера на пролог и тела функций ----------------------------
+
+_DEF_COMMENT_RE = re.compile(
+    r"^// fn_0x[0-9A-Fa-f]+ \(.*\) @ (0x[0-9A-Fa-f]+) — (native_ok|native_partial)$")
+_FALLBACK_RE = re.compile(r"^/\* fn_0x[0-9A-Fa-f]+ \(.*\) @ (0x[0-9A-Fa-f]+): fallback_ir")
+_HEADER_RE = re.compile(r"^static .*fn_0x[0-9A-Fa-f]+\(.*\)$")
+
+
+def _brace_delta(line: str) -> int:
+    stripped = re.sub(r"/\*.*?\*/", "", line)
+    return stripped.count("{") - stripped.count("}")
+
+
+def _split_liftoff(code: str) -> tuple[list[str], dict[int, tuple[str, list[str]]]]:
+    """(пролог без шапки/include, {entry: (kind, строки блока)}) из текста лифтера."""
+    lines = code.splitlines()
+    # Шапка лифтера: две строки комментария + #include <stdint.h> — в скетче не нужны.
+    idx = 0
+    while idx < len(lines) and (lines[idx].startswith("// Сгенерировано") or idx < 2
+                                and lines[idx].startswith("//")):
+        idx += 1
+    if idx < len(lines) and lines[idx].startswith("#include <stdint.h>"):
+        idx += 1
+    prologue: list[str] = []
+    blocks: dict[int, tuple[str, list[str]]] = {}
+    pos = idx
+    while pos < len(lines):
+        line = lines[pos]
+        fallback = _FALLBACK_RE.match(line)
+        if fallback:
+            blocks[int(fallback.group(1), 16)] = ("fallback", [line])
+            pos += 1
+            continue
+        defined = _DEF_COMMENT_RE.match(line)
+        if defined and pos + 2 < len(lines) and _HEADER_RE.match(lines[pos + 1]):
+            entry = int(defined.group(1), 16)
+            block = [line, lines[pos + 1]]
+            pos += 2
+            depth = 0
+            opened = False
+            while pos < len(lines):
+                current = lines[pos]
+                block.append(current)
+                pos += 1
+                depth += _brace_delta(current)
+                if "{" in current:
+                    opened = True
+                if opened and depth == 0:
+                    break
+            blocks[entry] = ("def", block)
+            continue
+        prologue.append(line)
+        pos += 1
+    return prologue, blocks
+
+
+def _rename_fn(text_lines: list[str], entry: int, new_name: str) -> list[str]:
+    pattern = re.compile(rf"\bfn_0x{entry:04X}\b")
+    return [pattern.sub(new_name, line) for line in text_lines]
+
+
+_PORT_SET_RE = re.compile(r"^(\s*)PORT([A-Z]) \|= \(1 << (\d+)\);$")
+_PORT_CLEAR_RE = re.compile(r"^(\s*)PORT([A-Z]) &= ~\(1 << (\d+)\);$")
 
 
 def emit_semantic_sketch(
@@ -361,7 +288,7 @@ def emit_semantic_sketch(
     fqbn: str = "",
     program: Any = None,
 ) -> SemanticResult:
-    """Готовый скетч: setup() доказан, тело loop()/хелперов — догадки по шаблонам."""
+    """Готовый скетч: setup() доказан, тела — §8-лифтер (semantic), догадки с sem_*."""
     bundle = _as_bundle(evidence)
     board = board_id or bundle.board_id
     preset = get_board_preset(board) or {}
@@ -386,6 +313,11 @@ def emit_semantic_sketch(
     setup_lines: list[str] = []
     seen_setup: set[tuple[str, Any]] = set()
     includes: list[str] = []
+
+    def add_include(line: str) -> None:
+        if line not in includes:
+            includes.append(line)
+
     for call in generating:
         api = call.get("api")
         site = " ".join(call.get("sites", [])[:1])
@@ -404,84 +336,205 @@ def emit_semantic_sketch(
         elif api == "Wire.begin":
             setup_lines.append(f"  Wire.begin();  // TWCR {site}".rstrip())
             used_api.append("Wire.begin")
-            if "#include <Wire.h>" not in includes:
-                includes.append("#include <Wire.h>")
+            add_include("#include <Wire.h>")
         elif api == "Wire.setClock" and call.get("hz"):
             setup_lines.append(f"  Wire.setClock({int(call['hz'])});  // TWBR {site}".rstrip())
             used_api.append("Wire.setClock")
-            if "#include <Wire.h>" not in includes:
-                includes.append("#include <Wire.h>")
+            add_include("#include <Wire.h>")
         elif api == "SPI.begin":
             setup_lines.append(f"  SPI.begin();  // SPCR {site}".rstrip())
             used_api.append("SPI.begin")
-            if "#include <SPI.h>" not in includes:
-                includes.append("#include <SPI.h>")
+            add_include("#include <SPI.h>")
 
-    # --- Тело: шаблоны инструкций по функциям IR --------------------------------
-    data_map, io_map = _sfr_maps(mcu)
+    # --- Библиотеки по evidence ---------------------------------------------------
+    lib_globals: list[str] = []
+    for lib in bundle.libraries:
+        name = str(lib.get("name") or "")
+        if name in _LIB_INCLUDES:
+            add_include(_LIB_INCLUDES[name])
+        if name in _LIB_GLOBALS:
+            lib_globals.append(_LIB_GLOBALS[name])
+            idioms.append({"pattern_id": "sem_library", "line": _LIB_GLOBALS[name],
+                           "library": name, "function": "", "site": ""})
+        if name == "Servo":
+            setup_lines.append(
+                "  // UNVERIFIED sem_library: servo.attach(<пин>) — пин не доказан evidence")
+            idioms.append({"pattern_id": "sem_library", "line": "servo.attach(?)",
+                           "library": name, "function": "setup", "site": ""})
+        elif name == "SoftwareSerial":
+            setup_lines.append(
+                "  // UNVERIFIED sem_library: объект SoftwareSerial и его пины не доказаны; "
+                "имя объекта не выдумываем")
+    if any(c.get("api") == "tone" for c in bundle.api_calls):
+        setup_lines.append(
+            "  // UNVERIFIED sem_tone_hint: отпечаток tone() (Timer2 ISR) есть, "
+            "пин/частота вызова не доказаны — см. note в шапке")
+    if any(c.get("api", "").startswith("EEPROM.") for c in bundle.api_calls) \
+            or any(l.get("name") == "EEPROM" for l in bundle.libraries):
+        add_include("#include <EEPROM.h>")
+
+    # --- Тела функций из §8-лифтера (semantic) ------------------------------------
     pin_map = _pin_bindings(bundle, mcu)
-    helper_blocks: list[str] = []
-    helper_calls: list[str] = []
-    loop_body: list[str] = []
-    taken_names: set[str] = {"setup", "loop", "main"}
+    prologue: list[str] = []
+    body_sections: list[str] = []
+    fallback_note: list[int] = []
+    setup_fn_name: Optional[str] = None
+    loop_lines: list[str] = []
 
     if program is not None and getattr(program, "functions", None):
-        entries = [
-            entry for entry in sorted(program.functions)
-            if not program.functions[entry].is_reset
-            and not program.functions[entry].is_isr
-            and str(program.functions[entry].name) != "__bad_interrupt"
-        ]
-        candidate = _loop_candidate(program, entries)
-        for entry in entries:
-            function = program.functions[entry]
-            seq = _sequence(program, entry)
-            found = _function_idioms(
-                seq, f_cpu=f_cpu, mcu=mcu, pin_map=pin_map,
-                data_map=data_map, io_map=io_map)
-            name = _sanitize_name(str(function.name), entry, taken_names)
-            for item in found:
-                idioms.append({
-                    "pattern_id": item.pattern_id,
-                    "site": f"0x{item.site:04X}",
-                    "function": name,
-                    "address": f"0x{entry:04X}",
-                    "line": item.text,
-                })
-            if entry == candidate:
-                for item in found:
-                    loop_body.append(f"  {_format_idiom_line(item)}")
-                if not found:
-                    loop_body.append(
-                        f"  // UNVERIFIED sem_loop_body: тело функции 0x{entry:04X} не распознано; "
-                        "см. native.cpp")
+        # ISR лифтер отказывает по is_isr; копия программы со снятым флагом
+        # даёт их тела (sem_isr помечает догадку).
+        copied_fns = {
+            entry: (replace(fn, is_isr=False) if getattr(fn, "is_isr", False) else fn)
+            for entry, fn in program.functions.items()}
+        try:
+            lifted_program = replace(program, functions=copied_fns)
+        except TypeError:  # не-dataclass (тестовые двойники) — мелкая копия
+            import copy as _copy
+            lifted_program = _copy.copy(program)
+            lifted_program.functions = copied_fns
+        sem_code = lift_program(lifted_program, semantic=True).code
+        isr_entries = {
+            entry for entry, fn in program.functions.items()
+            if getattr(fn, "is_isr", False)
+        }
+        def_code: Optional[str] = None
+        if isr_entries:
+            def_code = lift_program(lifted_program, semantic=False).code
+
+        sem_prologue, sem_blocks = _split_liftoff(sem_code)
+        def_blocks: dict[int, tuple[str, list[str]]] = {}
+        if def_code is not None:
+            _dp, def_blocks = _split_liftoff(def_code)
+
+        # Имена хелперов по IR-имёнам (переименование fn_0xADDR).
+        taken: set[str] = set(_RESERVED_FN) | {"setup", "loop"}
+        names: dict[int, str] = {}
+        for entry in sorted(program.functions):
+            fn = program.functions[entry]
+            if getattr(fn, "is_reset", False):
                 continue
-            helper_lines = [f"static void {name}() {{"]
-            if found:
-                helper_lines.extend(f"  {_format_idiom_line(item)}" for item in found)
-            else:
-                helper_lines.append(
-                    f"  // UNVERIFIED: тело 0x{entry:04X} не распознано; см. native.cpp")
-            helper_lines.append("}")
-            helper_blocks.append("\n".join(helper_lines))
-            helper_calls.append(name)
-        if candidate is None and helper_calls:
-            loop_body = [f"  {name}();  // UNVERIFIED: порядок вызовов — догадка генератора"
-                         for name in helper_calls]
-        elif candidate is not None and helper_calls:
-            loop_body.append(
-                "  // UNVERIFIED: остальные функции выше не вызываются — их вызовы в теле "
-                "loop() не восстановлены (см. native.cpp)")
-    if not loop_body:
-        loop_body.append("// UNVERIFIED: тело loop() не восстановлено (нет IR или шаблонов); "
-                         "см. строгий скетч и native.cpp")
+            kind_entry = (def_blocks.get(entry) if entry in isr_entries else sem_blocks.get(entry))
+            if kind_entry is None or kind_entry[0] != "def":
+                if entry not in isr_entries:
+                    fallback_note.append(entry)
+                continue
+            names[entry] = _sketch_fn_name(str(getattr(fn, "name", "")), entry, taken)
+            if str(getattr(fn, "name", "")).lower() == "setup":
+                setup_fn_name = names[entry]
+
+        def renamed(lines: list[str]) -> list[str]:
+            out = list(lines)
+            for entry, new_name in names.items():
+                out = _rename_fn(out, entry, new_name)
+            return out
+
+        prologue = renamed(sem_prologue)
+        # __native_push/pop нужны, только если тела их используют.
+        joined_probe = "\n".join(
+            line for kind_lines in list(sem_blocks.values()) + list(def_blocks.values())
+            for line in kind_lines[1])
+        if ("__native_push" in joined_probe or "__native_pop" in joined_probe) \
+                and "__native_push" not in "\n".join(prologue):
+            prologue = list(_STACK_HELPER) + [""] + prologue
+
+        vector_by_handler = {
+            int(v.handler): str(v.name) for v in getattr(program, "vectors", []) or []
+            if getattr(v, "handler", None) is not None
+        }
+        attach_by_handler: dict[int, Mapping[str, Any]] = {}
+        for call in bundle.api_calls:
+            if call.get("api") == "attachInterrupt":
+                try:
+                    handler = int(str(call.get("handler")), 0)
+                except (TypeError, ValueError):
+                    continue
+                attach_by_handler[handler] = call
+
+        user_lifted: list[int] = []
+        for entry in sorted(names):
+            fn = program.functions[entry]
+            orig_name = str(getattr(fn, "name", "") or f"sub_{entry:04X}")
+            if entry in isr_entries:
+                kind_lines = def_blocks.get(entry)
+                if kind_lines is None:
+                    continue
+                _kind, block = kind_lines
+                block = renamed(block)
+                if entry in attach_by_handler:
+                    body_sections.append("\n".join(block))
+                elif entry in vector_by_handler:
+                    vect = f"{vector_by_handler[entry]}_vect"
+                    body = block[3:-1] if len(block) > 3 else []
+                    header = [f"// {orig_name} @ 0x{entry:04X} — ISR прошивки",
+                              f"ISR({vect})  // UNVERIFIED sem_isr"]
+                    body_sections.append("\n".join(header + ["{"] + body + ["}"]))
+                    idioms.append({"pattern_id": "sem_isr", "line": f"ISR({vect})",
+                                   "function": orig_name, "address": f"0x{entry:04X}",
+                                   "site": f"0x{entry:04X}"})
+                else:
+                    body_sections.append("\n".join(block))
+                continue
+            kind_entry = sem_blocks.get(entry)
+            if kind_entry is None:
+                continue
+            _kind, block = kind_entry
+            block = renamed(block)
+            block = _substitute_port_writes(block, pin_map, orig_name, entry, idioms)
+            block = _annotate_delays(block, program, entry, f_cpu, orig_name, idioms)
+            body_sections.append("\n".join(block))
+            user_lifted.append(entry)
+
+        # attachInterrupt: вызовы в setup() по отпечаткам evidence.
+        for handler, call in sorted(attach_by_handler.items()):
+            if handler not in names:
+                continue
+            number = call.get("interrupt")
+            mode = call.get("mode")
+            mode_text = str(mode) if mode else "FALLING"
+            guess = "" if mode else "  // UNVERIFIED: режим прерывания не доказан"
+            setup_lines.append(
+                f"  attachInterrupt(digitalPinToInterrupt({number}), {names[handler]}, "
+                f"{mode_text});{guess}")
+            idioms.append({"pattern_id": "sem_attach_interrupt",
+                           "line": f"attachInterrupt(digitalPinToInterrupt({number}), "
+                                   f"{names[handler]}, {mode_text});",
+                           "function": "setup", "address": f"0x{handler:04X}",
+                           "site": f"0x{handler:04X}"})
+            used_api.append("attachInterrupt")
+
+        if setup_fn_name is not None:
+            setup_lines.append(f"  {setup_fn_name}();  // тело setup() прошивки")
+            used_api.append("setup()")
+
+        candidate = _loop_candidate(program, user_lifted)
+        if candidate is not None:
+            orig = str(getattr(program.functions[candidate], "name", "") or candidate)
+            loop_lines.append(
+                f"  {names[candidate]}();  // UNVERIFIED sem_loop: тело loop() — "
+                f"функция {orig} @0x{candidate:04X}")
+        elif user_lifted:
+            for entry in user_lifted:
+                loop_lines.append(
+                    f"  {names[entry]}();  // UNVERIFIED: порядок вызовов — догадка генератора")
+        else:
+            loop_lines.append(
+                "  // UNVERIFIED: пользовательских функций не перенесено; см. native.cpp")
+
+    if not loop_lines:
+        loop_lines.append("// UNVERIFIED: тело loop() не восстановлено (нет IR); "
+                          "см. строгий скетч и native.cpp")
 
     lines = [
-        "// Семантический скетч: setup() доказан по evidence; ТЕЛО — догадки по шаблонам.",
+        "// Семантический скетч: setup() — доказанные вызовы evidence; тела функций —",
+        "// §8-лифтер (semantic: вызовы с ABI-аргументами), ISR и библиотеки по отпечаткам.",
         SEMANTIC_MARKER,
-        "// UNVERIFIED: строки с sem_* угаданы (эвристика), поведение НЕ доказано. Проверяйте",
-        "// в SimulIDE; доказанный вариант — PARTIAL_SKETCH-скетч и native.cpp рядом.",
-        "// Оценки delay — по циклам подсчитанных циклов; вложенные циклы занижены.",
+        "// UNVERIFIED: это догадочная реконструкция, НЕ доказательство эквивалентности.",
+        "// Места native_partial помечены TODO(native) внутри тел; fallback_ir-функции",
+        "// не перенесены (список — перед loop()). Доказанный вариант — PARTIAL_SKETCH-скетч,",
+        "// native.cpp и точный C++ рядом. Оценки sem_delay_loop — по циклам; вложенные",
+        "// циклы занижены. Последовательности АЦП/TWI оставлены регистровыми (валидный",
+        "// Arduino C++), замены sem_digital_write превращают PORT |=/&= в digitalWrite.",
         f"// MCU: {mcu}  F_CPU: {f_cpu}  Плата: {board or 'не определена'}  "
         f"FQBN: {resolved_fqbn or 'не выбран'}",
         f"// SHA оригинала: {bundle.firmware_sha256 or 'не зафиксирован'}",
@@ -490,24 +543,104 @@ def emit_semantic_sketch(
     ]
     if not core_present:
         lines.append("// ВНИМАНИЕ: Arduino Core в прошивке НЕ доказан; поведение исходного "
-                     "main() не перенесено.")
+                     "main() не перенесено (setup() собран из evidence-вызовов).")
     if idioms:
-        lines.append(f"// Догадок: {len(idioms)} (см. пометки sem_* в коде)")
+        lines.append(f"// Догадок/замен: {len(idioms)} (см. пометки sem_* в коде)")
     lines.append("")
     lines.append("#include <Arduino.h>")
     lines.extend(includes)
+    if lib_globals:
+        lines.append("")
+        lines.extend(lib_globals)
+    if prologue:
+        lines.append("")
+        lines.extend(prologue)
     lines.append("")
     lines.append("void setup() {")
     lines.extend(setup_lines or ["  // доказанных инициализаций не найдено"])
     lines.append("}")
-    lines.append("")
-    for block in helper_blocks:
-        lines.append(block)
+    for section in body_sections:
         lines.append("")
+        lines.append(section)
+    if fallback_note:
+        lines.append("")
+        lines.append("// UNVERIFIED: тела не перенесены (fallback_ir): "
+                     + ", ".join(f"0x{a:04X}" for a in fallback_note)
+                     + " — см. native.cpp и IR-скелет")
+    lines.append("")
     lines.append("void loop() {")
-    lines.extend(loop_body)
+    lines.extend(loop_lines)
     lines.append("}")
     lines.append("")
 
     return SemanticResult(
         ino_code="\n".join(lines), idioms=idioms, problems=problems, used_api=used_api)
+
+
+def _substitute_port_writes(
+    block: list[str], pin_map: dict[tuple[str, int], str], orig_name: str,
+    entry: int, idioms: list[dict[str, Any]],
+) -> list[str]:
+    """PORTx |= / &= ~ одной строкой → digitalWrite при известном пине."""
+    out: list[str] = []
+    for line in block:
+        replaced = None
+        match = _PORT_SET_RE.match(line) or _PORT_CLEAR_RE.match(line)
+        if match:
+            indent, letter, bit_text = match.group(1), match.group(2), match.group(3)
+            bit = int(bit_text)
+            pin_arg = pin_map.get((letter, bit))
+            if pin_arg is not None:
+                level = "HIGH" if "|=" in line else "LOW"
+                replaced = (f"{indent}digitalWrite({pin_arg}, {level});"
+                            f"  // UNVERIFIED sem_digital_write")
+                idioms.append({"pattern_id": "sem_digital_write", "line": replaced.strip(),
+                               "function": orig_name, "address": f"0x{entry:04X}",
+                               "site": f"0x{entry:04X}"})
+        out.append(replaced if replaced is not None else line)
+    return out
+
+
+def _annotate_delays(
+    block: list[str], program: Any, entry: int, f_cpu: int, orig_name: str,
+    idioms: list[dict[str, Any]],
+) -> list[str]:
+    """Аннотации sem_delay_loop перед первой строкой с переменной головки цикла."""
+    seq = _sequence(program, entry)
+    delays = _find_delay_loops(seq, f_cpu)
+    if not delays:
+        return block
+    annotated: set[int] = set()
+    out: list[str] = []
+    # Индекс заголовка цикла в seq: dec/subi — первая инструкция тела цикла.
+    heads: dict[int, int] = {}
+    for start, (_end, us) in delays.items():
+        head_idx = start + 2 if start + 4 < len(seq) and seq[start + 1][1] == "ldi" else start + 1
+        if head_idx < len(seq):
+            heads[seq[head_idx][0]] = us
+    # Сначала ищем присваивание переменной головки (не объявление): аннотация
+    # встаёт непосредственно перед циклом; запасной путь — любое упоминание.
+    assign_at: dict[int, int] = {}
+    for n, line in enumerate(block):
+        for head_addr in heads:
+            if head_addr not in assign_at and re.search(
+                    rf"^\s*v_0x{head_addr:04X}_r\d+\s*=", line):
+                assign_at[head_addr] = n
+    for n, line in enumerate(block):
+        for head_addr, us in heads.items():
+            if head_addr in annotated:
+                continue
+            if assign_at.get(head_addr) == n or (
+                    head_addr not in assign_at
+                    and re.search(rf"v_0x{head_addr:04X}_r\d+", line)):
+                indent = line[:len(line) - len(line.lstrip())]
+                out.append(
+                    f"{indent}// UNVERIFIED sem_delay_loop: {_delay_text(us)} "
+                    f"(подсчитанный цикл) @0x{head_addr:04X}")
+                idioms.append({"pattern_id": "sem_delay_loop",
+                               "line": f"// {_delay_text(us)} @0x{head_addr:04X}",
+                               "function": orig_name, "address": f"0x{entry:04X}",
+                               "site": f"0x{head_addr:04X}"})
+                annotated.add(head_addr)
+        out.append(line)
+    return out

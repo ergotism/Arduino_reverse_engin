@@ -103,6 +103,7 @@ _ENTRY_DEFINED_REGS = frozenset(range(18, 26))
 # Caller-saved регистры GCC AVR (r1 — нулевой регистр, не трогаем).
 _CALLER_SAVED_REGS = frozenset({0} | set(range(18, 28)) | {30, 31})
 _TYPE_BY_WIDTH = {0: "void", 1: "uint8_t", 2: "uint16_t", 4: "uint32_t"}
+_ABI_ARG_ORDER = (24, 25, 22, 23, 18, 19, 20, 21)  # порядок байт-аргументов AVR ABI
 
 
 def _hex(address: int) -> str:
@@ -858,7 +859,10 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                         widths: dict[int, int],
                         switch_cases: dict[int, list[int]],
                         renamed: bool = False,
-                        switch_ordered: Optional[dict[int, list[int]]] = None) -> tuple[_FnEmit, list[str]]:
+                        switch_ordered: Optional[dict[int, list[int]]] = None,
+                        semantic: bool = False,
+                        param_regs: Optional[dict] = None,
+                        own_params: Optional[list] = None) -> tuple[_FnEmit, list[str]]:
     emit = _FnEmit()
     addr_to_idx = {addr: i for i, (addr, _m, _o) in enumerate(insns)}
 
@@ -944,6 +948,15 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         if renamer is None:
             return "carry" if reg == _CARRY_REG else f"r{reg}"
         return renamer.name_of(("def", i, reg), insns)
+
+    def _call_args(i: int, target: Optional[int]) -> str:
+        # Semantic-режим: аргументы вызова — версии ABI-регистров перед вызовом.
+        if not semantic or target is None or not param_regs:
+            return "()"
+        regs = param_regs.get(target) or []
+        if not regs:
+            return "()"
+        return "(" + ", ".join(rn(i, r) for r in regs) + ")"
 
     # Доказанная диспетчеризация switch: перед ijmp/eijmp (inline-таблица)
     # или jmp в __tablejump2__-хелпер в том же потоке стоит граница
@@ -1220,30 +1233,30 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                         out.append("return;")
                 elif tail:
                     if own_width == 0:
-                        out.append(f"(void){_fn_name(target)}();")
+                        out.append(f"(void){_fn_name(target)}{_call_args(i, target)};")
                         out.append("return;")
                     elif callee_width == 0:
                         todo("хвостовой вызов void-функции при возврате вызывающей")
-                        out.append(f"{_fn_name(target)}();")
+                        out.append(f"{_fn_name(target)}{_call_args(i, target)};")
                         out.append("return;")
                     elif callee_width < own_width:
                         todo("хвостовой вызов более узкой функции: расширение не доказано")
-                        out.append(f"{_fn_name(target)}();")
+                        out.append(f"{_fn_name(target)}{_call_args(i, target)};")
                         out.append("return;")
                     else:
                         out.append(
-                            f"return ({_TYPE_BY_WIDTH[own_width]}){_fn_name(target)}();")
+                            f"return ({_TYPE_BY_WIDTH[own_width]}){_fn_name(target)}{_call_args(i, target)};")
                 elif callee_width == 0:
-                    out.append(f"{_fn_name(target)}();")
+                    out.append(f"{_fn_name(target)}{_call_args(i, target)};")
                 elif callee_width == 1:
-                    out.append(f"{dn(i, 24)} = {_fn_name(target)}();")
+                    out.append(f"{dn(i, 24)} = {_fn_name(target)}{_call_args(i, target)};")
                 elif callee_width == 2:
                     out.append(
-                        f"{{ uint16_t _t = {_fn_name(target)}();"
+                        f"{{ uint16_t _t = {_fn_name(target)}{_call_args(i, target)};"
                         f" {dn(i, 25)} = (uint8_t)(_t >> 8); {dn(i, 24)} = (uint8_t)_t; }}")
                 else:
                     out.append(
-                        f"{{ uint32_t _t = {_fn_name(target)}(); {dn(i, 24)} = (uint8_t)_t;"
+                        f"{{ uint32_t _t = {_fn_name(target)}{_call_args(i, target)}; {dn(i, 24)} = (uint8_t)_t;"
                         f" {dn(i, 25)} = (uint8_t)(_t >> 8); {dn(i, 22)} = (uint8_t)(_t >> 16);"
                         f" {dn(i, 23)} = (uint8_t)(_t >> 24); }}")
             elif target is not None and tail:
@@ -1601,6 +1614,11 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             name = renamer.names[vid]
             if re.search(rf"\b{re.escape(name)}\b", body_text):
                 decls.append(f"  uint8_t {name} = 0;")
+        if semantic and own_params:
+            # В semantic-режиме ABI-входы — параметры сигнатуры, не локалы.
+            drop = {f"in_r{r}" for r in own_params}
+            decls = [d for d in decls
+                     if not any(re.fullmatch(rf"\s*uint8_t {name} = 0;", d) for name in drop)]
         emit.decls = decls
     else:
         emit.decls = [f"  uint8_t r{reg} = 0;" for reg in range(32)]
@@ -1672,7 +1690,7 @@ _STACK_HELPER = [
 ]
 
 
-def lift_program(program: Any) -> NativeLiftResult:
+def lift_program(program: Any, semantic: bool = False) -> NativeLiftResult:
     """Весь набор функций IRProgram -> (код, статусы). Детерминированно."""
     if program is None or not getattr(program, "functions", None):
         return NativeLiftResult(
@@ -1716,6 +1734,36 @@ def lift_program(program: Any) -> NativeLiftResult:
         f_edges, f_call_like = _function_edges(insns, name_to_entry, program)
         widths[entry] = _return_width(insns, f_edges, f_call_like)
 
+    # Semantic-режим: ABI-параметры каждой функции из её renamer (live-in
+    # версии ("in", reg) r18..r25) — нужны на местах вызовов до эмиссии тел.
+    param_regs: dict[int, list[int]] = {}
+    if semantic:
+        for entry, insns in insns_by_entry.items():
+            if reasons[entry] is not None or not insns:
+                continue
+            f_edges, f_call_like = _function_edges(insns, name_to_entry, program)
+
+            def _resolve(i, _insns=insns):
+                _addr, mn, ops = _insns[i]
+                token = ops[-1] if mn in ("brbs", "brbc") and len(ops) > 1 else (ops[0] if ops else None)
+                return _resolve_target(token, name_to_entry) if token else None
+
+            ren = _build_renamer(
+                insns, f_edges, f_call_like, _cfg_blocks(insns, f_edges, f_call_like),
+                statuses_by_entry, widths, _resolve, set(program.functions),
+                widths.get(entry, 0))
+            # read_vids — только реально читаемые версии (before[] загрязнён
+            # пропагандой entry-версий по всем блокам).
+            live_in = {vid[1] for vid in ren.read_vids
+                       if vid[0] == "in" and 18 <= vid[1] <= 25}
+            param_regs[entry] = [r for r in _ABI_ARG_ORDER if r in live_in]
+
+    def _signature(entry: int) -> str:
+        params = "void"
+        if semantic and param_regs.get(entry):
+            params = ", ".join(f"uint8_t in_r{r}" for r in param_regs[entry])
+        return f"static {_TYPE_BY_WIDTH[widths[entry]]} {_fn_name(entry)}({params})"
+
     emitted: dict[int, tuple[_FnEmit, list[str]]] = {}
     sram_addrs: set[int] = set()
     uses_stack = False
@@ -1726,7 +1774,9 @@ def lift_program(program: Any) -> NativeLiftResult:
         # join-переменных на путях конструкций либо линейный goto-режим.
         fn_emit, fn_lines = _lift_function_body(
             program, entry, insns, statuses_by_entry, name_to_entry, data_map, io_map,
-            widths, switch_cases, renamed=True, switch_ordered=switch_ordered)
+            widths, switch_cases, renamed=True, switch_ordered=switch_ordered,
+            semantic=semantic, param_regs=param_regs,
+            own_params=param_regs.get(entry) if semantic else None)
         emitted[entry] = (fn_emit, fn_lines)
         statuses_by_entry[entry] = STATUS_PARTIAL if fn_emit.partial else STATUS_OK
         sram_addrs |= fn_emit.sram_addrs
@@ -1737,7 +1787,8 @@ def lift_program(program: Any) -> NativeLiftResult:
         counts[status] += 1
 
     lines: list[str] = [
-        "// Сгенерировано native C++ lifter (план §8, ir_native_cpp v1).",
+        "// Сгенерировано native C++ lifter (план §8, ir_native_cpp v1)"
+        + (" [semantic: ABI-аргументы в вызовах]." if semantic else "."),
         f"// native_ok={counts[STATUS_OK]} native_partial={counts[STATUS_PARTIAL]} "
         f"fallback_ir={counts[STATUS_FALLBACK]} — тела fallback_ir остаются в IR-скелете.",
         "#include <stdint.h>",
@@ -1757,7 +1808,7 @@ def lift_program(program: Any) -> NativeLiftResult:
                          "status": status, "reason": reasons[entry],
                          "return_width": widths.get(entry, 0)})
     for entry in sorted(emitted):
-        lines.append(f"static {_TYPE_BY_WIDTH[widths[entry]]} {_fn_name(entry)}(void);")
+        lines.append(f"{_signature(entry)};")
     if emitted:
         lines.append("")
     for entry in sorted(insns_by_entry):
@@ -1772,7 +1823,7 @@ def lift_program(program: Any) -> NativeLiftResult:
         status = statuses_by_entry[entry]
         lines.append("")
         lines.append(f"// {_fn_name(entry)} ({original}) @ {_hex(entry)} — {status}")
-        lines.append(f"static {_TYPE_BY_WIDTH[widths[entry]]} {_fn_name(entry)}(void)")
+        lines.append(_signature(entry))
         lines.append("{")
         lines += emitted[entry][0].decls
         lines += emitted[entry][1]
