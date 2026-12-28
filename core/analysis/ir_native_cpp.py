@@ -64,7 +64,7 @@ _BRANCH_MNEMS = frozenset({
 # Инструкции, не лифтящиеся в v1, но не валящие функцию целиком: TODO-строка.
 _TODO_MNEMS = frozenset({
     "fmul", "fmuls", "fmulsu",
-    "sleep", "wdr", "break", "des", "lpm", "elpm", "spm", "reti",
+    "sleep", "wdr", "break", "des", "elpm", "spm", "reti",
     "sbic", "sbis", "sbrc", "sbrs",
     "sez", "sen", "sev", "seh", "set", "clz", "cln", "clv",
     "clh", "clt", "bst", "bld",
@@ -81,7 +81,7 @@ _C_KILL_MNEMS = frozenset({
 _KNOWN_MNEMS = _TODO_MNEMS | _POINTER_MNEMS | _INDIRECT_MNEMS | _BRANCH_MNEMS | frozenset({
     "add", "adc", "adiw", "and", "andi", "asr", "bclr", "bset", "call", "cbi", "cbr", "cli", "clc", "clr",
     "com", "cp", "cpc", "cpi", "dec", "eor", "eori", "in", "inc", "jmp", "ldi",
-    "lds", "lsl", "lsr", "mov", "movw", "mul", "muls", "mulsu", "neg", "nop",
+    "lds", "lpm", "lsl", "lsr", "mov", "movw", "mul", "muls", "mulsu", "neg", "nop",
     "or", "ori", "out", "pop", "push", "rcall", "ret", "rjmp", "rol", "ror",
     "sbc", "sbci", "sbi", "sbiw", "sec",
     "sbr", "sei", "ser", "sts", "sub", "subi", "swap", "tst",
@@ -161,6 +161,20 @@ def _insns_of(program: Any, entry: int) -> list[tuple[int, str, list[str]]]:
             continue
         mnemonic = str(record.get("mnemonic", "")).lower()
         ops = [str(op).strip() for op in record.get("operands", [])]
+        # Цель перехода/вызова из листинга — символическая метка (loc_XXXX,
+        # sub_XXXX): внутренние метки в карте функций отсутствуют, и без
+        # record["target"] CFG лифтера терял все внутрифункциональные ветви
+        # (циклы превращались в линейный fallthrough с TODO). Подставляем
+        # числовой байтовый адрес цели; для стабов без target — без изменений.
+        raw_target = record.get("target")
+        if raw_target is not None and ops:
+            try:
+                target = int(str(raw_target), 16) if isinstance(raw_target, str) else int(raw_target)
+            except ValueError:
+                target = None
+            if target is not None:
+                idx = -1 if mnemonic in ("brbs", "brbc") and len(ops) > 1 else 0
+                ops[idx] = f"0x{target:04X}"
         if mnemonic:
             out.append((address, mnemonic, ops))
     return out
@@ -341,8 +355,25 @@ def _branch_condition(mnemonic: str, ops: list[str], pattern: Optional[_Pattern]
     return "goto", _cond_expr(chosen_kind, lhs, rhs)
 
 
+def _lpm_parts(ops: list[str]) -> Optional[tuple[int, bool]]:
+    """(регистр-результат, Z+) для форм lpm: rD, Z | rD, Z+ | Z | Z+ | (пусто=r0,Z)."""
+    if not ops:
+        return 0, False
+    dst = _reg(ops[0])
+    if dst is None:
+        return 0, "z+" in ops[0].lower()
+    post = len(ops) > 1 and "z+" in ops[1].lower()
+    return dst, post
+
+
 def _dest_regs(mnemonic: str, ops: list[str]) -> set[int]:
     """Регистры, записываемые инструкцией (для сброса образца флагов)."""
+    if mnemonic == "lpm":
+        parts = _lpm_parts(ops)
+        if parts is None:
+            return set()
+        dst, post = parts
+        return {dst, 30, 31} if post else {dst}
     if mnemonic == "movw" and len(ops) == 2:
         regs = {_reg(ops[0]), _reg(ops[1])}
         return {r for r in regs if r is not None}
@@ -357,6 +388,7 @@ def _dest_regs(mnemonic: str, ops: list[str]) -> set[int]:
 class _FnEmit:
     partial: bool = False
     uses_stack: bool = False
+    uses_lpm: bool = False
     sram_addrs: set[int] = field(default_factory=set)
     decls: list[str] = field(default_factory=list)  # строки объявлений переменных тела
 
@@ -416,7 +448,14 @@ def _def_use(mnemonic: str, ops: list[str]) -> tuple[set[int], set[int]]:
     if mnemonic in ("bset", "bclr"):
         # только бит 0 (C) моделируется; прочие биты C не трогают
         return ({_CARRY_REG} if ops and _num(ops[0]) == 0 else set()), set()
-    if mnemonic in ("lpm", "elpm"):
+    if mnemonic == "lpm":
+        parts = _lpm_parts(ops)
+        if parts is None:
+            return set(), {30, 31}
+        dst, post = parts
+        defs = {dst, 30, 31} if post else {dst}
+        return defs, {30, 31}
+    if mnemonic == "elpm":
         return _regs(ops[:1]), set()
     return set(), set()
 
@@ -505,9 +544,12 @@ def _cfg_blocks(insns: list, edges: dict[int, int], call_like: set[int]):
 
 
 def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
-                  entry_defined: frozenset) -> list[set[int]]:
+                  entry_defined: frozenset,
+                  call_captures: Optional[dict[int, set[int]]] = None) -> list[set[int]]:
     """Must-defined анализ по базовым блокам: для каждой инструкции множество
-    регистров, определённых на ВСЕХ путях к ней. Вызовы сносят caller-saved."""
+    регистров, определённых на ВСЕХ путях к ней. Вызовы сносят caller-saved;
+    ``call_captures`` — return-регистры доказанного callee (захват результата
+    вызова определяет их, как в переименовании), индекс -> множество регистров."""
     n = len(insns)
     if n == 0:
         return []
@@ -524,6 +566,8 @@ def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
             if i in call_like:
                 defined -= _CALLER_SAVED_REGS
                 defined.discard(_CARRY_REG)  # флаги вызывающим не сохраняются
+                if call_captures:
+                    defined |= call_captures.get(i, set())
                 continue
             defs, _uses = _def_use(insns[i][1], insns[i][2])
             if insns[i][1] in _TODO_MNEMS:
@@ -564,6 +608,8 @@ def _must_defined(insns: list, edges: dict[int, int], call_like: set[int],
             if i in call_like:
                 defined -= _CALLER_SAVED_REGS
                 defined.discard(_CARRY_REG)
+                if call_captures:
+                    defined |= call_captures.get(i, set())
                 continue
             defs, _uses = _def_use(insns[i][1], insns[i][2])
             if insns[i][1] in _TODO_MNEMS:
@@ -913,8 +959,22 @@ def _lift_function_body(program: Any, entry: int, insns: list,
 
     # Чтения недоказанно определённых регистров (must-defined с ABI-входом):
     # caller-saved после вызова и никогда-не-писанные — TODO вместо чтения
-    # проинициализированной нулём локальной переменной.
-    defined_before = _must_defined(insns, edges, call_like, _ENTRY_DEFINED_REGS)
+    # проинициализированной нулём локальной переменной. Захват результата
+    # вызова (return-регистры по доказанной ширине callee, как в renamer)
+    # определяет эти регистры после вызова.
+    call_captures: dict[int, set[int]] = {}
+    for ci in call_like:
+        if insns[ci][1] in ("jmp", "rjmp"):
+            continue
+        ct = resolved_target(ci)
+        if (ct is None or ct not in program.functions
+                or statuses.get(ct) == STATUS_FALLBACK):
+            continue
+        regs = {1: {24}, 2: {24, 25}, 4: {22, 23, 24, 25}}.get(widths.get(ct, 0), set())
+        if regs:
+            call_captures[ci] = set(regs)
+    defined_before = _must_defined(insns, edges, call_like, _ENTRY_DEFINED_REGS,
+                                   call_captures=call_captures)
     bad_reads: set[int] = set()
     for i, (_addr, mnemonic, ops) in enumerate(insns):
         _defs, uses = _def_use(mnemonic, ops)
@@ -1447,6 +1507,20 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 labels = ", ".join(f"L_{_hex(t)}" for t in cases)
                 todo(f"switch по таблице переходов: {len(cases)} ветвей"
                      f" ({labels}); дискриминант не доказан, диспетчеризация не смоделирована")
+        elif mnemonic == "lpm":
+            # Чтение байта flash по Z (classic AVR, <=64 КБ): Z восстанавливается
+            # из пары r31:r30 версий, действующих перед инструкцией.
+            parts = _lpm_parts(ops)
+            if parts is None:
+                todo("формат lpm не распознан")
+            else:
+                dst, post = parts
+                emit.uses_lpm = True
+                z_expr = f"((uint16_t)({rn(i, 31)} << 8) | {rn(i, 30)})"
+                out.append(f"{dn(i, dst)} = pgm_read_byte((const void *)(uintptr_t){z_expr});")
+                if post:
+                    out.append(f"{dn(i, 31)} = (uint8_t)(({z_expr} + 1) >> 8);")
+                    out.append(f"{dn(i, 30)} = (uint8_t)({z_expr} + 1);")
         elif mnemonic in _TODO_MNEMS or mnemonic in _POINTER_MNEMS or mnemonic in _INDIRECT_MNEMS:
             todo()  # указатели/косвенные — сюда не попадают (gate)
         else:
@@ -1767,6 +1841,7 @@ def lift_program(program: Any, semantic: bool = False) -> NativeLiftResult:
     emitted: dict[int, tuple[_FnEmit, list[str]]] = {}
     sram_addrs: set[int] = set()
     uses_stack = False
+    uses_lpm = False
     for entry, insns in insns_by_entry.items():
         if reasons[entry] is not None:
             continue
@@ -1781,6 +1856,7 @@ def lift_program(program: Any, semantic: bool = False) -> NativeLiftResult:
         statuses_by_entry[entry] = STATUS_PARTIAL if fn_emit.partial else STATUS_OK
         sram_addrs |= fn_emit.sram_addrs
         uses_stack = uses_stack or fn_emit.uses_stack
+        uses_lpm = uses_lpm or fn_emit.uses_lpm
 
     counts = {STATUS_OK: 0, STATUS_PARTIAL: 0, STATUS_FALLBACK: 0}
     for status in statuses_by_entry.values():
@@ -1794,6 +1870,8 @@ def lift_program(program: Any, semantic: bool = False) -> NativeLiftResult:
         "#include <stdint.h>",
         "",
     ]
+    if uses_lpm:
+        lines += ["#include <avr/pgmspace.h>", ""]
     if uses_stack:
         lines += _STACK_HELPER + [""]
     for addr in sorted(sram_addrs):

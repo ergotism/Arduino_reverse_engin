@@ -145,11 +145,14 @@ def test_conflicts_suppress_proven_setup_calls():
 
 
 def test_pipeline_writes_separate_semantic_sketch(tmp_path):
+    # Семантический скетч — диагностика по явному запросу (аудит S1):
+    # по умолчанию конвейер его не генерирует.
     pipeline = ReconstructionPipeline(
         FIXTURE.read_text(encoding="utf-8"), mcu_type="atmega328p", f_cpu=F_CPU,
         project_dir=tmp_path,
         options=PipelineOptions(project_name="demo", board_id="uno_r3",
-                                wrap_sketch_without_core=True))
+                                wrap_sketch_without_core=True,
+                                generate_semantic=True))
     report = pipeline.run()
     assert report.semantic_status == "UNVERIFIED"
     stages = {s.stage: s for s in report.stages}
@@ -164,6 +167,28 @@ def test_pipeline_writes_separate_semantic_sketch(tmp_path):
     strict = (tmp_path / "reconstructed_src" / "sketch" / "demo" / "demo.ino").read_text(
         encoding="utf-8")
     assert SEMANTIC_MARKER not in strict
+
+
+def test_pipeline_defaults_single_candidate(tmp_path):
+    # Аудит S1: по умолчанию — один скетч и один native.cpp; VM-C++ и
+    # семантический скетч только по явному запросу (диагностика).
+    defaults = PipelineOptions()
+    assert defaults.generate_ir_cpp is False
+    assert defaults.generate_semantic is False
+    assert defaults.generate_sketch is True
+    pipeline = ReconstructionPipeline(
+        FIXTURE.read_text(encoding="utf-8"), mcu_type="atmega328p", f_cpu=F_CPU,
+        project_dir=tmp_path,
+        options=PipelineOptions(project_name="demo", board_id="uno_r3",
+                                wrap_sketch_without_core=True))
+    report = pipeline.run()
+    assert report.semantic_status == ""
+    stages = {s.stage: s for s in report.stages}
+    assert stages["generate_semantic"].status == "skipped"
+    assert "generate_ir_cpp" not in stages
+    assert (tmp_path / "reconstructed_src" / "sketch" / "demo" / "demo.ino").is_file()
+    assert (tmp_path / "reconstructed_src" / "sketch" / "demo" / "native.cpp").is_file()
+    assert not (tmp_path / "reconstructed_src" / "sketch" / "demo_semantic").exists()
 
 
 def test_pipeline_semantic_can_be_disabled(tmp_path):

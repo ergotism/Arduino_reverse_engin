@@ -69,9 +69,13 @@ class PipelineOptions:
     project_name: str = "sketch"
     board_id: str = ""
     fqbn: str = ""
-    generate_ir_cpp: bool = True
+    # Один продуктовый путь (аудит docs/AUDIT_RECONSTRUCTION.md, шаг S1):
+    # единственный C++ — native.cpp рядом со скетчем (arduino_emitter +
+    # ir_native_cpp). VM-C++ (ir_cpp_emitter) и семантический скетч —
+    # диагностика по явному запросу, не кандидаты по умолчанию.
+    generate_ir_cpp: bool = False
     generate_sketch: bool = True
-    generate_semantic: bool = True
+    generate_semantic: bool = False
     wrap_sketch_without_core: bool = False
     build_sketch: bool = False
     original_sha256: str = ""
