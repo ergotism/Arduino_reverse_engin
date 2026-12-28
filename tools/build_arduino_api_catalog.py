@@ -317,6 +317,14 @@ def build_catalog(*, arduino_cli: str, arduino_data: Path | None,
     return entries
 
 
+def _fail(message: str) -> int:
+    """Печать в stderr + GitHub-аннотация (видна через API, когда логи недоступны)."""
+    print(message, file=sys.stderr)
+    escaped = message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    print(f"::error title=API catalog probe failed::{escaped}")
+    return 2
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arduino-cli", default=os.environ.get("ARDUINO_CLI") or shutil.which("arduino-cli") or "",
@@ -337,8 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             catalog = json.loads(args.check.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            print(f"каталог не читается: {exc}", file=sys.stderr)
-            return 2
+            return _fail(f"каталог не читается: {exc}")
         report = check_catalog_stability(catalog.get("entries") or [])
         for name, group in report["groups"].items():
             status = "устойчив" if group["stable"] else "НЕУСТОЙЧИВ"
@@ -349,9 +356,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if report["stable"] else 1
 
     if not args.arduino_cli or not Path(args.arduino_cli).is_file():
-        print("arduino-cli не найден: укажите --arduino-cli, env ARDUINO_CLI или PATH. "
-              "В CI это делает .github/workflows/arduino-api-catalog.yml.", file=sys.stderr)
-        return 2
+        return _fail("arduino-cli не найден: укажите --arduino-cli, env ARDUINO_CLI или PATH. "
+                     "В CI это делает .github/workflows/arduino-api-catalog.yml.")
 
     fqbns = {}
     for fqbn in args.fqbn or list(DEFAULT_FQBN_BOARDS):
@@ -362,8 +368,7 @@ def main(argv: list[str] | None = None) -> int:
         entries = build_catalog(arduino_cli=args.arduino_cli, arduino_data=args.arduino_data,
                                 fqbns=fqbns, apis=args.api or None, work_dir=work_dir)
     except (RuntimeError, subprocess.TimeoutExpired, OSError) as exc:
-        print(f"сборка каталога не удалась: {exc}", file=sys.stderr)
-        return 2
+        return _fail(f"сборка каталога не удалась: {exc}")
 
     catalog = {
         "schema": CATALOG_SCHEMA,
