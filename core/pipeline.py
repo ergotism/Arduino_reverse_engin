@@ -34,8 +34,9 @@ from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pin_usage import PinReport, analyze_pins
 from core.analysis.pseudo_c import build_pseudo_c
+from core.analysis.user_code import classify_program, filter_lifted_code
 from core.artifacts import (
-    ArtifactRegistry, KIND_ASM, KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
+    ArtifactRegistry, KIND_ASM, KIND_CODE_MAP, KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
     KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR, KIND_MERGED_CPP,
     KIND_PSEUDO_C, KIND_SKETCH, KIND_SKETCH_READY, KIND_SMT_REPORT,
     KIND_SKETCH_NATIVE, KIND_REPORT, KIND_ARDUINO_HEX,
@@ -93,6 +94,9 @@ class PipelineOptions:
     dread_max_mutants: int = 200
     # S5: готовый скетч из merged-тел с меткой SKETCH_READY/VERIFIED.
     make_ready_sketch: bool = True
+    # Только пользовательский скетч: тела ядра Arduino/библиотек/загрузчика
+    # исключаются из C++-треков и скетча (остаются в ASM/IR и в code_map).
+    user_only: bool = True
     wrap_sketch_without_core: bool = False
     build_sketch: bool = False
     original_sha256: str = ""
@@ -334,6 +338,22 @@ class ReconstructionPipeline:
         self.report.mode = opts.mode
         dual_inputs = {**inputs, "evidence": sha256_text(evidence_text), "mode": opts.mode}
         strict_lift = None
+        heuristic = None
+        _classification = None
+
+        def _filtered_smt(blocks):
+            if _classification is None or not blocks:
+                return blocks
+            out = []
+            for b in blocks:
+                try:
+                    e = int(str(b.get("entry")), 0)
+                except Exception:
+                    continue
+                if e in _classification.user:
+                    out.append(b)
+            return out
+
         dual_detail: list[str] = []
         dual_ok = True
         if opts.mode not in ("strict", "heuristic", "parallel"):
@@ -341,6 +361,33 @@ class ReconstructionPipeline:
             dual_detail.append(f"неизвестный режим {opts.mode!r} (strict|heuristic|parallel)")
         else:
             try:
+                if opts.user_only:
+                    try:
+                        _classification = classify_program(self.program)
+                    except Exception as exc:
+                        dual_detail.append(
+                            f"классификация пользовательского кода не удалась: {exc}")
+                if _classification is not None:
+                    self.report.dual_track["user_code"] = _classification.to_dict()
+                    _cm_text = json.dumps(_classification.to_dict(),
+                                          ensure_ascii=False, indent=2) + "\n"
+                    if self.report.sketch_dir:
+                        _cm_path = Path(self.report.sketch_dir) / "code_map.json"
+                        _cm_path.write_text(_cm_text, encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_CODE_MAP, _cm_path, inputs=dual_inputs,
+                            generator="user_code", mcu=self.mcu_type,
+                            f_cpu=self.f_cpu, board_id=opts.board_id,
+                            status="unverified")
+                    else:
+                        self.registry.register_text(
+                            KIND_CODE_MAP, _cm_text, inputs=dual_inputs,
+                            generator="user_code", mcu=self.mcu_type,
+                            f_cpu=self.f_cpu, board_id=opts.board_id,
+                            status="unverified")
+                    dual_detail.append(
+                        f"пользовательский код: {len(_classification.user)} функций; "
+                        f"тел исключено {len(_classification.excluded_addrs)} (code_map.json)")
                 if opts.mode in ("strict", "parallel"):
                     strict_lift = lift_program(self.program, semantic=False)
                     strict_counts: dict[str, int] = {}
@@ -348,16 +395,25 @@ class ReconstructionPipeline:
                         key = str(_st.get("status") or "?")
                         strict_counts[key] = strict_counts.get(key, 0) + 1
                     self.report.dual_track["strict_statuses"] = strict_counts
+                    _strict_text = strict_lift.code
+                    if _classification is not None:
+                        _strict_text = filter_lifted_code(
+                            _strict_text, _classification.excluded_addrs)
+                        _strict_text = (
+                            "// Только пользовательский код: тела ядра/библиотек/"
+                            "загрузчика исключены\n"
+                            "// (см. code_map.json); полный лифтинг — в ASM/IR-скелете.\n"
+                            + _strict_text)
                     if self.report.sketch_dir:
                         strict_path = Path(self.report.sketch_dir) / "strict.cpp"
-                        strict_path.write_text(strict_lift.code, encoding="utf-8")
+                        strict_path.write_text(_strict_text, encoding="utf-8")
                         self.registry.register_file(
                             KIND_CPP_STRICT, strict_path, inputs=dual_inputs,
                             generator="ir_native_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
                             board_id=opts.board_id)
                     else:
                         self.registry.register_text(
-                            KIND_CPP_STRICT, strict_lift.code, inputs=dual_inputs,
+                            KIND_CPP_STRICT, _strict_text, inputs=dual_inputs,
                             generator="ir_native_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
                             board_id=opts.board_id)
                     dual_detail.append(
@@ -365,7 +421,9 @@ class ReconstructionPipeline:
                         f"partial={strict_counts.get('native_partial', 0)} "
                         f"fallback={strict_counts.get('fallback_ir', 0)}")
                 if opts.mode in ("heuristic", "parallel"):
-                    heuristic = build_heuristic_cpp(self.program, f_cpu=self.f_cpu)
+                    heuristic = build_heuristic_cpp(
+                        self.program, f_cpu=self.f_cpu, user_only=opts.user_only,
+                        classification=_classification)
                     self.report.dual_track["heuristic"] = heuristic.as_dict()
                     if self.report.sketch_dir:
                         heur_path = Path(self.report.sketch_dir) / "heuristic.cpp"
@@ -383,7 +441,7 @@ class ReconstructionPipeline:
                         f"heuristic: догадок {len(heuristic.guesses)}, "
                         f"TODO(native) {'остались' if heuristic.has_todo() else 'отсутствуют'}")
                 if opts.generate_pseudo_c and strict_lift is not None:
-                    pseudo_code = build_pseudo_c(self.program, strict_lift)
+                    pseudo_code = build_pseudo_c(self.program, strict_lift, heuristic)
                     if self.report.sketch_dir:
                         pseudo_path = Path(self.report.sketch_dir) / "pseudo.c"
                         pseudo_path.write_text(pseudo_code, encoding="utf-8")
@@ -455,10 +513,12 @@ class ReconstructionPipeline:
             try:
                 _strict = strict_lift if strict_lift is not None else lift_program(
                     self.program, semantic=False)
-                _heur = build_heuristic_cpp(self.program, f_cpu=self.f_cpu)
+                _heur = build_heuristic_cpp(
+                    self.program, f_cpu=self.f_cpu, user_only=opts.user_only,
+                    classification=_classification)
                 _dread = run_dread(
                     self.program, _strict, _heur,
-                    smt_blocks=(self.report.smt or {}).get("blocks"),
+                    smt_blocks=_filtered_smt((self.report.smt or {}).get("blocks")),
                     smt_timeout_ms=opts.smt_timeout_ms,
                     coverage_threshold=opts.dread_coverage_threshold,
                     max_mutants=opts.dread_max_mutants)
@@ -524,14 +584,17 @@ class ReconstructionPipeline:
         else:
             try:
                 if _merged_code is None:
-                    _heur2 = build_heuristic_cpp(self.program, f_cpu=self.f_cpu)
+                    _heur2 = build_heuristic_cpp(
+                        self.program, f_cpu=self.f_cpu, user_only=opts.user_only,
+                        classification=_classification)
                     _src_code, _src_prov = _heur2.code, dict(_heur2.provenance)
                 else:
                     _src_code, _src_prov = _merged_code, _merged_prov
                 _sketch = build_ready_sketch(
                     self.program, _src_code, _src_prov,
                     dread_report=(self.report.dread or None),
-                    smt_blocks=(self.report.smt or {}).get("blocks"))
+                    smt_blocks=_filtered_smt((self.report.smt or {}).get("blocks")),
+                    classification=_classification)
                 self.report.sketch = {k: v for k, v in _sketch.items() if k != "code"}
                 self.report.sketch["code_sha256"] = sha256_text(_sketch["code"])
                 sketch_id = ""

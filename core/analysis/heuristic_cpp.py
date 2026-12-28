@@ -68,6 +68,10 @@ class HeuristicResult:
     sections: dict[int, str] = field(default_factory=dict)  # entry -> финальный текст тела
     translit_prototypes: dict[int, str] = field(default_factory=dict)  # entry -> строка прототипа
     sram_refs: dict[int, dict[str, Any]] = field(default_factory=dict)  # addr -> план переименования
+    # Фильтр пользовательского кода (core/analysis/user_code): классификация
+    # функций и тела исключённых (для отчёта code_map; в code не попадают).
+    classification: Any = None
+    excluded_sections: dict[int, str] = field(default_factory=dict)
 
     def has_todo(self) -> bool:
         return "TODO(native)" in self.code
@@ -79,6 +83,9 @@ class HeuristicResult:
             "provenance": {f"0x{e:04X}": t for e, t in sorted(self.provenance.items())},
             "todo_free": not self.has_todo(),
             "sram_refs": {f"0x{a:04X}": dict(info) for a, info in sorted(self.sram_refs.items())},
+            "user_code": (self.classification.to_dict()
+                          if self.classification is not None else None),
+            "excluded_functions": [f"0x{e:04X}" for e in sorted(self.excluded_sections)],
         }
 
 
@@ -101,7 +108,8 @@ def _fn_name(entry: int) -> str:
     return f"fn_0x{entry:04X}"
 
 
-def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
+def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
+                        classification: Any = None) -> HeuristicResult:
     """Полная (эвристическая) C++-программа по IRProgram. Никогда не падает
     молча: каждая функция получает тело, каждое отклонение — запись в guesses."""
     result = HeuristicResult()
@@ -206,6 +214,43 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
         sections.append(section_text)
         section_by_entry[entry] = section_text
 
+    # --- Фильтр пользовательского кода --------------------------------------
+    # Тела ядра Arduino/библиотек/загрузчика в трек не попадают (иначе ради
+    # 151-строчного скетча лифтится 19 тысяч строк ядра). Классификация —
+    # core/analysis/user_code; исключённые тела сохраняются в
+    # result.excluded_sections только для отчёта code_map.
+    _classification = classification
+    excluded_addrs: set[int] = set()
+    all_translit_protos: dict[int, str] = dict(translit_prototype_by_entry)
+    if _classification is None and user_only:
+        try:
+            from core.analysis.user_code import classify_program
+            _classification = classify_program(program)
+        except Exception as exc:  # фильтр не должен ронять трек
+            result.problems.append(
+                f"классификация пользовательского кода не удалась ({exc}) — вывод полный")
+            _classification = None
+    if user_only and _classification is not None and _classification.user:
+        excluded_addrs = set(_classification.excluded_addrs)
+        result.classification = _classification
+        result.excluded_sections = {
+            e: t for e, t in section_by_entry.items() if e in excluded_addrs}
+        for e in excluded_addrs:
+            section_by_entry.pop(e, None)
+            result.provenance.pop(e, None)
+        result.guesses = [g for g in result.guesses
+                          if g.entry == 0 or g.entry not in excluded_addrs]
+        translit_prototype_by_entry = {
+            e: p for e, p in translit_prototype_by_entry.items()
+            if e not in excluded_addrs}
+        replaced_translit -= excluded_addrs
+        extra_prototypes = [translit_prototype_by_entry[e]
+                            for e in sorted(translit_prototype_by_entry)]
+    elif user_only and _classification is not None:
+        result.problems.append(
+            "классификация не определила пользовательский код (setup/loop) — вывод полный")
+        _classification = None
+
     # --- S2 v2: ISR-кадр, PROGMEM-таблицы, SRAM-имена ---------------------------
     extra_globals: list[str] = []
     for entry in sorted(section_by_entry):
@@ -249,14 +294,30 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
                     entry, entry, "progmem_table", "medium",
                     f"lpm-таблица @{base:04X} ({len(info['bytes'])} байт) named {table_name}"))
     sections = [section_by_entry[e] for e in sorted(section_by_entry)]
+    sram_texts: list[str] = list(prologue)
+    if excluded_addrs:
+        # Прототипы исключённых функций из пролога не должны тянуть за собой
+        # SRAM-объекты ядра (timer0_millis и т.п.) в пользовательские имена.
+        _proto_re = re.compile(r"^static\s+[\w:\*]+\s+fn_0x([0-9A-Fa-f]+)\s*\(")
+        sram_texts = [
+            ln for ln in sram_texts
+            if not (m := _proto_re.match(ln.strip()))
+            or int(m.group(1), 16) not in excluded_addrs]
     sram_refs, sram_guesses = _detect_sram_claims(
-        program, list(prologue) + sections)
+        program, sram_texts + sections)
     result.guesses.extend(sram_guesses)
     result.sram_refs = sram_refs
     if sram_refs:
         sections = [_transform_sram_text(s, sram_refs) for s in sections]
         section_by_entry = {e: _transform_sram_text(t, sram_refs)
                             for e, t in section_by_entry.items()}
+    if user_only and _classification is not None and _classification.names:
+        # Вызовы распознаного ядра — настоящими именами API: pinMode(...),
+        # Serial.write(...); Arduino.h подключит их при сборке в IDE.
+        from core.analysis.user_code import apply_api_names
+        section_by_entry = {e: apply_api_names(t, _classification.names)
+                            for e, t in section_by_entry.items()}
+        sections = [section_by_entry[e] for e in sorted(section_by_entry)]
     result.sections = dict(section_by_entry)
     result.translit_prototypes = dict(translit_prototype_by_entry)
 
@@ -272,6 +333,15 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
         "#include <avr/interrupt.h>",
         "",
     ]
+    if user_only and _classification is not None:
+        def _hx(a: Optional[int]) -> str:
+            return f"0x{a:04X}" if a is not None else "?"
+        lines.append(
+            f"// Код пользователя (скетч): функций {len(_classification.user)} "
+            f"(setup @ {_hx(_classification.setup_addr)}, loop @ {_hx(_classification.loop_addr)}); "
+            f"тел исключено — ядро {len(_classification.core)}, "
+            f"библиотеки {len(_classification.library)}, "
+            f"недостижимых {len(_classification.unreachable)} (детали — code_map).")
     # Пролог лифтера без его шапки: включает avr/pgmspace при lpm, __sram_*,
     # стак-хелпер и прототипы strict_lift-функций (дубли с транслитерацией
     # отфильтрованы ниже по имени).
@@ -286,6 +356,12 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
             if not (m := drop_re.match(ln.strip()))
             or int(m.group(1), 16) not in replaced_translit
         ]
+    if excluded_addrs:
+        _drop_re = re.compile(r"^static\s+[\w:\*]+\s+fn_0x([0-9A-Fa-f]+)\s*\(")
+        clean_prologue = [
+            ln for ln in clean_prologue
+            if not (m := _drop_re.match(ln.strip()))
+            or int(m.group(1), 16) not in excluded_addrs]
     if sram_refs:
         clean_prologue = _transform_sram_decls(clean_prologue, sram_refs)
     lines += clean_prologue
@@ -303,6 +379,36 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0) -> HeuristicResult:
         lines += ["static uint8_t __sem_stack[256];", "static uint8_t __sem_sp = 0;", ""]
     if extra_prototypes:
         lines += extra_prototypes + [""]
+    if user_only and _classification is not None and excluded_addrs:
+        joined_user = "\n".join(sections)
+        named_used = any(f"{n}(" in joined_user
+                         for n in _classification.names.values())
+        if named_used and not any("#include <Arduino.h>" in ln for ln in lines):
+            at = next((i for i, ln in enumerate(lines)
+                       if ln.strip() == "#include <avr/interrupt.h>"), 4)
+            lines.insert(at + 1, "#include <Arduino.h>")
+        proto_by_entry: dict[int, str] = dict(all_translit_protos)
+        _proto_line_re = re.compile(
+            r"^static\s+[\w:\*]+\s+fn_0x([0-9A-Fa-f]+)\([^)]*\)\s*;\s*$")
+        for ln in prologue:
+            m = _proto_line_re.match(ln.strip())
+            if m:
+                proto_by_entry.setdefault(int(m.group(1), 16), ln.strip())
+        lines.append("// --- Тела вне пользовательского скетча не реконструируются ---")
+        lines.append("// Ядро Arduino/библиотеки подключит Arduino IDE; что именно исключено:")
+        excluded_map = _classification.excluded
+        for addr in sorted(excluded_addrs):
+            reason = excluded_map.get(addr, "")
+            name = _classification.names.get(addr)
+            if name:
+                lines.append(f"//   {name}  (@0x{addr:04X}) — {reason}")
+            elif addr in proto_by_entry and re.search(
+                    rf"\bfn_0x{addr:04X}\s*\(", joined_user):
+                lines.append(proto_by_entry[addr]
+                             + f"  // @0x{addr:04X}: {reason}; тело не перенесено")
+            else:
+                lines.append(f"//   fn_0x{addr:04X} — {reason}")
+        lines.append("")
     for section in sections:
         lines.append("")
         lines.append(section)

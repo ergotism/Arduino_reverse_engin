@@ -1,0 +1,683 @@
+# core/analysis/user_code.py
+"""Классификация функций прошивки: пользовательский скетч vs ядро/библиотеки.
+
+Компилятор Arduino встраивает в прошивку всё ядро (init, HardwareSerial,
+Print, Stream, WString, wiring), библиотеки и загрузчик: лифтинг «всего
+подряд» даёт 19 тысяч строк ради 151-строчного исходного скетча. Этот
+модуль разделяет функции по происхождению эвристиками поверх IR:
+
+- граф вызовов (прямые рёбра и замыкание с косвенными целями);
+- точка входа: reset -> main() ядра -> init(); setup(); for(;;) loop();
+  (монолитный main без Arduino-паттерна считается пользовательским);
+- «кластер объекта скетча»: непрерывный интервал функций вокруг
+  setup/loop до ближайшего сильного якоря ядра (в сборке Arduino объект
+  скетча (.ino.cpp.o) линкуется одним блоком перед библиотеками и ядром);
+- сильные сигнатуры ядра по регистрам периферии (UART/TWI/SPI/EEPROM/ADC),
+  flash-таблицам портов (port_to_mode/output/input_PGM — uint16-адреса
+  DDR/PORT/PIN), паттернам millis/micros, ISR TIMER0_OVF;
+- достижимость: недостижимые из reset и не являющиеся обработчиками
+  векторов функции (загрузчик, мёртвый код) исключаются целиком.
+
+Тела функций ядра/библиотек в читаемые треки не попадают: вместо тел —
+внешние объявления и, где сигнатура распознана уверенно, настоящие имена
+Arduino API (pinMode, Serial.write, millis...), которыми Arduino IDE
+подключит ядро при сборке. Классификация — эвристика: пограничные случаи
+(свои драйверы на регистрах UART/SPI внутри скетча) честно видны в
+code_map и могут быть поправлены флагом --full-code (полный вывод).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+_STRONG_GROUPS = {"i2c", "spi", "eeprom", "adc"}
+
+
+@dataclass
+class CodeClassification:
+    user: set[int] = field(default_factory=set)
+    core: dict[int, str] = field(default_factory=dict)       # addr -> причина
+    library: dict[int, str] = field(default_factory=dict)    # addr -> причина
+    unreachable: set[int] = field(default_factory=set)       # загрузчик/недостижимые
+    names: dict[int, str] = field(default_factory=dict)      # addr -> имя Arduino API
+    reset_addr: Optional[int] = None
+    main_addr: Optional[int] = None
+    setup_addr: Optional[int] = None
+    loop_addr: Optional[int] = None
+    monolithic_main: bool = False
+
+    @property
+    def excluded(self) -> dict[int, str]:
+        out: dict[int, str] = {}
+        out.update(self.library)
+        out.update(self.core)
+        for a in self.unreachable:
+            out.setdefault(a, "недостижимо из reset (загрузчик/не используется)")
+        return out
+
+    @property
+    def excluded_addrs(self) -> set[int]:
+        return set(self.core) | set(self.library) | set(self.unreachable)
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "user_functions": len(self.user),
+            "core_functions": len(self.core),
+            "library_functions": len(self.library),
+            "unreachable_functions": len(self.unreachable),
+            "main": f"0x{self.main_addr:04X}" if self.main_addr is not None else None,
+            "setup": f"0x{self.setup_addr:04X}" if self.setup_addr is not None else None,
+            "loop": f"0x{self.loop_addr:04X}" if self.loop_addr is not None else None,
+            "monolithic_main": self.monolithic_main,
+            "named_api": len(self.names),
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            **self.summary(),
+            "user": [f"0x{a:04X}" for a in sorted(self.user)],
+            "core": {f"0x{a:04X}": r for a, r in sorted(self.core.items())},
+            "library": {f"0x{a:04X}": r for a, r in sorted(self.library.items())},
+            "unreachable": [f"0x{a:04X}" for a in sorted(self.unreachable)],
+            "api_names": {f"0x{a:04X}": n for a, n in sorted(self.names.items())},
+            "reset": f"0x{self.reset_addr:04X}" if self.reset_addr is not None else None,
+        }
+
+
+def _try_int(token: Any) -> Optional[int]:
+    try:
+        return int(str(token).strip(), 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _record(program: Any, addr: int) -> dict[str, Any]:
+    try:
+        return (getattr(program, "records", None) or {}).get(addr) or {}
+    except Exception:
+        return {}
+
+
+def _target_of(record: dict[str, Any]) -> Optional[int]:
+    t = _try_int(record.get("target"))
+    if t is not None:
+        return t
+    for succ in record.get("successors") or []:
+        if isinstance(succ, dict):
+            v = _try_int(succ.get("to"))
+            if v is not None:
+                return v
+    for op in record.get("operands") or []:
+        v = _try_int(op)
+        if v is not None:
+            return v
+    return None
+
+
+def _call_sites(program: Any, entry: int) -> list[tuple[int, int]]:
+    """(адрес инструкции вызова, цель) для прямых call/rcall/jmp-хвостов функции."""
+    fn = (getattr(program, "functions", None) or {}).get(entry)
+    out: list[tuple[int, int]] = []
+    if fn is None:
+        return out
+    for addr in sorted(fn.addresses):
+        rec = _record(program, int(addr))
+        if str(rec.get("mnemonic", "")).lower() in ("call", "rcall", "jmp"):
+            tgt = _target_of(rec)
+            if tgt is not None:
+                out.append((int(addr), tgt))
+    return out
+
+
+def _rewind_target(program: Any, entry: int) -> Optional[int]:
+    """Цель безусловного обратного перехода внутри функции (голова цикла main)."""
+    fn = (getattr(program, "functions", None) or {}).get(entry)
+    if fn is None:
+        return None
+    own = {int(a) for a in fn.addresses}
+    for addr in sorted(fn.addresses):
+        rec = _record(program, int(addr))
+        if str(rec.get("mnemonic", "")).lower() in ("rjmp", "jmp"):
+            tgt = _target_of(rec)
+            if tgt is not None and entry <= tgt < int(addr) and tgt in own:
+                return tgt
+    return None
+
+
+def _detect_entries(program: Any, cls: CodeClassification) -> None:
+    """reset/main/setup/loop по графу вызовов и рекордам (без текстов тел)."""
+    functions = getattr(program, "functions", None) or {}
+    reset = next((a for a, fn in sorted(functions.items())
+                  if getattr(fn, "is_reset", False)), None)
+    if reset is None:
+        reset = _try_int(getattr(program, "reset_address", None))
+    cls.reset_addr = reset
+    if reset is None or reset not in functions:
+        return
+    candidates: list[int] = []
+    for _site, tgt in _call_sites(program, reset):
+        if tgt in functions and tgt != reset and tgt not in candidates:
+            candidates.append(tgt)
+    # Arduino-паттерн: голова бесконечного цикла main — инструкция call loop().
+    for cand in candidates:
+        head = _rewind_target(program, cand)
+        if head is None:
+            continue
+        sites = _call_sites(program, cand)
+        loop_at_head = [t for (s, t) in sites if s == head and t in functions]
+        if not loop_at_head:
+            continue
+        pre = [t for (s, t) in sites if s < head and t in functions and t != loop_at_head[0]]
+        if not pre:
+            continue  # монолитный main: вызовов до цикла нет — не Arduino-паттерн
+        cls.main_addr = cand
+        cls.loop_addr = loop_at_head[0]
+        cls.setup_addr = pre[-1]  # ближайший к циклу вызов перед ним — setup()
+        return
+    # Монолитный main (bare-metal / фикстуры): первая же цель reset.
+    if candidates:
+        cls.main_addr = candidates[0]
+        cls.setup_addr = candidates[0]
+        cls.loop_addr = candidates[0]
+        cls.monolithic_main = True
+
+
+def _bfs(roots: list[int], edges: dict[int, set[int]]) -> set[int]:
+    seen: set[int] = set()
+    stack = [r for r in roots if r is not None]
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        stack.extend(edges.get(cur, ()) - seen)
+    return seen
+
+
+@dataclass
+class _FnSignals:
+    groups: set[str] = field(default_factory=set)          # uart0/i2c/spi/adc/...
+    read_regs: set[str] = field(default_factory=set)
+    write_regs: set[str] = field(default_factory=set)
+    mnemonics: set[str] = field(default_factory=set)
+    port_table: Optional[str] = None                       # DDR/PORT/PIN
+
+
+def _defs_for(program: Any):
+    try:
+        from core.analysis.avr_hardware_defs import get_hardware_defs
+        return get_hardware_defs(str(getattr(program, "mcu_type", "") or ""))
+    except Exception:
+        return None
+
+
+def _port_register_sets(defs: Any) -> dict[str, set[int]]:
+    """{DDR|PORT|PIN: {data-адреса регистров портов этого МК}}."""
+    out: dict[str, set[int]] = {"DDR": set(), "PORT": set(), "PIN": set()}
+    if defs is None:
+        return out
+    offset = int(getattr(defs, "io_mem_offset", 0x20) or 0)
+    for addr, info in (getattr(defs, "mem_regs", None) or {}).items():
+        if getattr(info, "port_kind", "") in out:
+            out[info.port_kind].add(int(addr))
+    for addr, info in (getattr(defs, "io_regs", None) or {}).items():
+        if getattr(info, "port_kind", "") in out:
+            out[info.port_kind].add(int(addr) + offset)
+    return out
+
+
+def _flash_word(flash: Any, byte_addr: int) -> Optional[int]:
+    if flash is None:
+        return None
+    try:
+        lo = flash.get(byte_addr) if hasattr(flash, "get") else (
+            flash[byte_addr] if 0 <= byte_addr < len(flash) else None)
+        hi = flash.get(byte_addr + 1) if hasattr(flash, "get") else (
+            flash[byte_addr + 1] if 0 <= byte_addr + 1 < len(flash) else None)
+    except Exception:
+        return None
+    if lo is None or hi is None:
+        return None
+    return (int(lo) & 0xFF) | ((int(hi) & 0xFF) << 8)
+
+
+def _port_table_kind(program: Any, seq: list[tuple[int, str, list[str]]],
+                     reg_sets: dict[str, set[int]]) -> Optional[str]:
+    """Тип таблицы портов (DDR/PORT/PIN), на которую ссылается функция.
+
+    Ищем пары ldi r30/r31 (база Z) перед lpm/elpm и читаем uint16-значения
+    таблицы из flash: port_to_mode/output/input_PGM хранят data-адреса
+    регистров портов (с дырками NOT_A_PORT=0).
+    """
+    if not any(mn in ("lpm", "elpm") for _a, mn, _o in seq):
+        return None
+    flash = getattr(program, "flash", None)
+    bases: set[int] = set()
+    r30: Optional[int] = None
+    r31: Optional[int] = None
+    for _a, mn, ops in seq:
+        if mn == "ldi" and len(ops) >= 2:
+            reg = ops[0].strip()
+            val = _try_int(ops[1])
+            if val is None:
+                continue
+            if reg == "r30":
+                r30 = val & 0xFF
+            elif reg == "r31":
+                r31 = val & 0xFF
+            if r30 is not None and r31 is not None:
+                bases.add((r31 << 8) | r30)
+        elif mn in ("lpm", "elpm"):
+            r30 = r31 = None
+    for base in sorted(bases):
+        values = []
+        for i in range(16):
+            v = _flash_word(flash, base + 2 * i)
+            if v is None:
+                break
+            values.append(v)
+            if len(values) >= 4 and values[-1] == 0 and values[-2] == 0:
+                break
+        nonzero = [v for v in values if v]
+        if len(nonzero) < 3:
+            continue
+        for kind, addrs in reg_sets.items():
+            if not addrs:
+                continue
+            hits = sum(1 for v in nonzero if v in addrs)
+            if hits >= 3 and hits / len(nonzero) >= 0.8:
+                return kind
+    return None
+
+
+def _vtable_members(program: Any, entries: set[int]) -> set[int]:
+    """Функции-члены vtable: в flash лежат >=4 подряд указателя на функции."""
+    flash = getattr(program, "flash", None)
+    members: set[int] = set()
+    if flash is None or not entries:
+        return members
+    try:
+        words = {int(a): int(v) & 0xFFFF for a, v in flash.items()} \
+            if hasattr(flash, "items") else {i: int(v) & 0xFF for i, v in enumerate(flash)}
+    except Exception:
+        return members
+    run: list[int] = []
+    addr = 0
+    max_addr = (max(words) + 1) if words else 0
+    while addr + 1 < max_addr:
+        v = words.get(addr)
+        v = None if v is None else (v | (words.get(addr + 1, 0) << 8))
+        if v is not None and v in entries:
+            run.append(v)
+            if len(run) >= 4:
+                members.update(run)
+        else:
+            run = []
+        addr += 2
+    return members
+
+
+def _signals(program: Any, defs: Any, reg_sets: dict[str, set[int]]) -> dict[int, _FnSignals]:
+    functions = getattr(program, "functions", None) or {}
+    name_periph: dict[str, str] = {}
+    if defs is not None:
+        for mapping in (getattr(defs, "mem_regs", None) or {},
+                        getattr(defs, "io_regs", None) or {}):
+            for info in mapping.values():
+                if info.name and info.peripheral:
+                    name_periph.setdefault(info.name, str(info.peripheral))
+    out: dict[int, _FnSignals] = {}
+    for entry, fn in sorted(functions.items()):
+        sig = _FnSignals()
+        seq: list[tuple[int, str, list[str]]] = []
+        for addr in sorted(fn.addresses):
+            rec = _record(program, int(addr))
+            mn = str(rec.get("mnemonic", "")).lower()
+            if not mn:
+                continue
+            ops = [str(o).strip() for o in (rec.get("operands") or [])]
+            seq.append((int(addr), mn, ops))
+            sig.mnemonics.add(mn)
+            # (имя регистра, peripheral, направление)
+            accesses: list[tuple[str, str, str]] = []
+            for eff in rec.get("memory_effects") or []:
+                if not isinstance(eff, dict) or eff.get("space") != "peripheral":
+                    continue
+                # У memory_effects адрес direct-io — IO-адрес, а detail уже
+                # несёт имя регистра дизассемблера; lookup_mem по такому
+                # адресу даст чужой регистр, поэтому приоритет у detail.
+                name = str(eff.get("detail") or "")
+                peripheral = name_periph.get(name, "") or _group_of(name) if name else ""
+                if not name:
+                    data_addr = _try_int(eff.get("address"))
+                    info = None
+                    if defs is not None and data_addr is not None:
+                        info = defs.lookup_mem(data_addr) or defs.lookup_io(data_addr)
+                    if info:
+                        name, peripheral = info.name, str(info.peripheral or "")
+                if name:
+                    accesses.append((name, peripheral,
+                                     "write" if eff.get("access") == "write" else "read"))
+            io_ops: list[tuple[int, str]] = []
+            if mn == "in" and len(ops) >= 2:
+                v = _try_int(ops[1])
+                if v is not None:
+                    io_ops.append((v, "read"))
+            elif mn == "out" and ops:
+                v = _try_int(ops[0])
+                if v is not None:
+                    io_ops.append((v, "write"))
+            elif mn in ("sbi", "cbi") and ops:
+                v = _try_int(ops[0])
+                if v is not None:
+                    io_ops.append((v, "write"))
+            elif mn in ("sbic", "sbis") and ops:
+                v = _try_int(ops[0])
+                if v is not None:
+                    io_ops.append((v, "read"))
+            elif mn == "lds" and len(ops) >= 2:
+                v = _try_int(ops[1])
+                if v is not None and defs is not None:
+                    info = defs.lookup_mem(v)
+                    if info:
+                        accesses.append((info.name, info.peripheral, "read"))
+            elif mn == "sts" and ops:
+                v = _try_int(ops[0])
+                if v is not None and defs is not None:
+                    info = defs.lookup_mem(v)
+                    if info:
+                        accesses.append((info.name, info.peripheral, "write"))
+            for io_addr, direction in io_ops:
+                info = defs.lookup_io(io_addr) if defs is not None else None
+                if info:
+                    accesses.append((info.name, info.peripheral, direction))
+            for name, peripheral, direction in accesses:
+                if not name:
+                    continue
+                (sig.write_regs if direction == "write" else sig.read_regs).add(name)
+                if peripheral:
+                    sig.groups.add(peripheral)
+                else:
+                    sig.groups.add(_group_of(name))
+        sig.port_table = _port_table_kind(program, seq, reg_sets)
+        out[entry] = sig
+    return out
+
+
+def _group_of(reg_name: str) -> str:
+    up = reg_name.upper()
+    m = re.match(r"(UCSR|UBRR|UDR)(\d)", up)
+    if m:
+        return f"uart{m.group(2)}"
+    if up.startswith(("TW",)) and len(up) <= 6:
+        return "i2c"
+    if up.startswith(("SPCR", "SPSR", "SPDR")):
+        return "spi"
+    if up.startswith(("EECR", "EEAR", "EEDR")):
+        return "eeprom"
+    if up.startswith(("ADCS", "ADMUX", "ADCL", "ADCH")):
+        return "adc"
+    return ""
+
+
+_SERIAL_NAMES = {0: "Serial", 1: "Serial1", 2: "Serial2", 3: "Serial3"}
+
+
+def _api_name(entry: int, sig: _FnSignals, is_isr: bool,
+              vector_name: str) -> Optional[str]:
+    """Уверенно распознаваемое имя Arduino API по регистрам/паттерну."""
+    if is_isr:
+        return None
+    if sig.port_table == "DDR":
+        return "pinMode"
+    if sig.port_table == "PORT":
+        return "digitalWrite"
+    if sig.port_table == "PIN":
+        return "digitalRead"
+    # UART-ы: HardwareSerialN ядра.
+    for idx in range(4):
+        a, h, l, udr = f"UCSR{idx}A", f"UBRR{idx}H", f"UBRR{idx}L", f"UDR{idx}"
+        if f"uart{idx}" not in sig.groups and a not in sig.read_regs \
+                and a not in sig.write_regs and udr not in sig.read_regs \
+                and udr not in sig.write_regs and h not in sig.write_regs \
+                and l not in sig.write_regs:
+            continue
+        obj = _SERIAL_NAMES[idx]
+        if h in sig.write_regs or l in sig.write_regs:
+            return f"{obj}.begin"
+        if udr in sig.write_regs:
+            return f"{obj}.write"
+        if udr in sig.read_regs:
+            return f"{obj}.read"
+        if a in sig.write_regs:
+            return f"{obj}.flush"
+        if a in sig.read_regs:
+            return f"{obj}.available"
+    # Таймерное время ядра.
+    if "TCNT0" in sig.read_regs and "lds" in sig.mnemonics \
+            and ("cli" in sig.mnemonics or "sei" in sig.mnemonics):
+        if sig.mnemonics & {"lsl", "mul", "muls"}:
+            return "micros"
+        return "millis"
+    # Аналоговые функции wiring_analog.
+    if "ADCL" in sig.read_regs or "ADCH" in sig.read_regs:
+        return "analogRead"
+    if any(r.startswith("OCR") for r in sig.write_regs) \
+            and any(r.startswith("TCCR") for r in sig.read_regs | sig.write_regs) \
+            and "cli" in sig.mnemonics:
+        return "analogWrite"
+    if "ADMUX" in sig.write_regs:
+        return "analogReference"
+    return None
+
+
+def classify_program(program: Any) -> CodeClassification:
+    """Разделить функции программы на user/core/library/unreachable."""
+    cls = CodeClassification()
+    functions = getattr(program, "functions", None) or {}
+    if not functions:
+        return cls
+    entries = sorted(functions)
+    entry_set = set(entries)
+    _detect_entries(program, cls)
+
+    # Графы: прямые вызовы (для user-достижимости) и полное замыкание
+    # (callees_of с косвенными целями — для «достижимо вообще»).
+    direct: dict[int, set[int]] = {}
+    full: dict[int, set[int]] = {}
+    for entry in entries:
+        fn = functions[entry]
+        direct[entry] = {c for c in (getattr(fn, "callees", set()) or set())
+                         if c in entry_set}
+        try:
+            full[entry] = {c for c in program.callees_of(entry) if c in entry_set}
+        except Exception:
+            full[entry] = set(direct[entry])
+    vector_handlers = {v.handler for v in (getattr(program, "vectors", None) or [])
+                       if getattr(v, "handler", None) is not None}
+    vector_by_handler = {v.handler: str(getattr(v, "name", "") or "")
+                         for v in (getattr(program, "vectors", None) or [])
+                         if getattr(v, "handler", None) is not None}
+    reach_app = _bfs([r for r in (cls.reset_addr, cls.main_addr) if r is not None]
+                     + sorted(vector_handlers), full)
+    user_roots = [r for r in (cls.setup_addr, cls.loop_addr) if r is not None]
+    reach_user = _bfs(user_roots, direct) if (user_roots and not cls.monolithic_main) \
+        else _bfs(user_roots, full)
+
+    defs = _defs_for(program)
+    reg_sets = _port_register_sets(defs)
+    signals = _signals(program, defs, reg_sets)
+    vtable = _vtable_members(program, entry_set)
+
+    # main-вызовы ядра (init/initVariant/USB/serialEventRun): все прямые
+    # цели main, кроме setup/loop.
+    main_core_callees: set[int] = set()
+    init_addr: Optional[int] = None
+    if cls.main_addr is not None and not cls.monolithic_main:
+        main_core_callees = {c for c in direct.get(cls.main_addr, ())
+                             if c not in (cls.setup_addr, cls.loop_addr)}
+        sites = _call_sites(program, cls.main_addr)
+        ordered = [t for (_s, t) in sorted(sites)]
+        for t in ordered:
+            if t in main_core_callees:
+                init_addr = t
+                break
+
+    # --- сильные сигнатуры ядра -------------------------------------------
+    strong: dict[int, str] = {}
+    for entry in entries:
+        fn = functions[entry]
+        sig = signals[entry]
+        vec = vector_by_handler.get(entry, "")
+        if entry == cls.reset_addr:
+            strong[entry] = "reset (CRT-код avr-libc)"
+        elif entry == cls.main_addr and not cls.monolithic_main:
+            strong[entry] = "main() ядра Arduino"
+        elif entry in main_core_callees:
+            strong[entry] = ("init() ядра" if entry == init_addr
+                             else "вызов из main() ядра (initVariant/serialEventRun/…)")
+        elif vec.upper() in ("TIMER0_OVF", "TIM0_OVF"):
+            strong[entry] = f"ISR {vec} — millis-таймер ядра"
+        elif sig.port_table:
+            strong[entry] = f"таблица портов {sig.port_table} (wiring_digital ядра)"
+        elif any(g in _STRONG_GROUPS or re.fullmatch(r"uart\d+", g or "")
+                 for g in sig.groups):
+            labels = []
+            for g in sorted(sig.groups):
+                if g == "i2c":
+                    labels.append("TWI/Wire")
+                elif g == "spi":
+                    labels.append("SPI")
+                elif g == "eeprom":
+                    labels.append("EEPROM")
+                elif g == "adc":
+                    labels.append("ADC (wiring_analog)")
+                elif re.fullmatch(r"uart\d+", g or ""):
+                    labels.append(f"HardwareSerial{g[4:]}")
+            suffix = f"ISR {vec}: " if vec else ""
+            strong[entry] = (f"{suffix}{', '.join(labels)} — ядро/библиотека"
+                             if labels else "периферия ядра/библиотеки")
+    # Имена API (только уверенные; ISR и корни setup/loop не именуем).
+    for entry in entries:
+        if entry in user_roots:
+            continue
+        name = _api_name(entry, signals[entry],
+                         bool(getattr(functions[entry], "is_isr", False)),
+                         vector_by_handler.get(entry, ""))
+        if name:
+            cls.names[entry] = name
+            if entry not in strong and entry not in (cls.setup_addr, cls.loop_addr):
+                strong[entry] = f"Arduino API: {name}"
+    if init_addr is not None and init_addr not in cls.names:
+        cls.names[init_addr] = "init"
+
+    # --- кластер объекта скетча --------------------------------------------
+    in_interval: set[int] = set()
+    if user_roots:
+        lo_i = min(entries.index(r) for r in user_roots if r in entries)
+        hi_i = max(entries.index(r) for r in user_roots if r in entries)
+        in_interval.update(entries[lo_i:hi_i + 1])
+        i = lo_i
+        while i - 1 >= 0 and entries[i - 1] not in strong \
+                and entries[i - 1] != cls.reset_addr:
+            i -= 1
+            in_interval.add(entries[i])
+        i = hi_i
+        while i + 1 < len(entries) and entries[i + 1] not in strong \
+                and entries[i + 1] != cls.main_addr:
+            i += 1
+            in_interval.add(entries[i])
+        in_interval.update(r for r in user_roots if r in entry_set)
+
+    # --- кластерное соседство ядра (второй проход) --------------------------
+    idx_of = {e: i for i, e in enumerate(entries)}
+    cluster_core: set[int] = set()
+    for entry in entries:
+        if entry in strong or entry in in_interval or entry in user_roots:
+            continue
+        i = idx_of[entry]
+        window = entries[max(0, i - 4): i + 5]
+        hits = sum(1 for w in window if w in strong)
+        if window and hits / len(window) >= 0.55:
+            cluster_core.add(entry)
+
+    # --- итоговая классификация ---------------------------------------------
+    for entry in entries:
+        fn = functions[entry]
+        if entry == cls.reset_addr:
+            cls.core[entry] = strong.get(entry, "reset (CRT-код avr-libc)")
+            continue
+        if entry in user_roots or entry in in_interval:
+            cls.user.add(entry)
+            continue
+        if entry in strong:
+            cls.core[entry] = strong[entry]
+            continue
+        if entry not in reach_app and entry not in vector_handlers:
+            cls.unreachable.add(entry)
+            continue
+        if signals[entry].port_table or cls.names.get(entry) in (
+                "pinMode", "digitalWrite", "digitalRead", "millis", "micros"):
+            cls.core[entry] = "Arduino API ядра"
+            continue
+        if entry in reach_user:
+            cls.user.add(entry)
+            continue
+        if entry in cluster_core:
+            cls.core[entry] = "кластер ядра Arduino (соседство с сигнатурными функциями)"
+            continue
+        if entry in vtable:
+            cls.library[entry] = "метод C++-класса из vtable вне объекта скетча (библиотека/ядро)"
+            continue
+        # Достижимо (в т.ч. виртуально), но не входит в пользовательский
+        # граф: внутренности библиотек, C++-классов ядра (Print/Stream/
+        # WString) и служебные помощники.
+        cls.library[entry] = ("вспомогательная/библиотечная функция "
+                              "(не вызывается напрямую из setup/loop)")
+    return cls
+
+
+def apply_api_names(code: str, names: dict[int, str]) -> str:
+    """Переименовать вызовы fn_0x… в узнанные имена Arduino API."""
+    if not code or not names:
+        return code
+    for addr, name in sorted(names.items()):
+        code = re.sub(rf"\bfn_0x{addr:04X}\s*\(", f"{name}(", code)
+    return code
+
+
+_FN_HEADER_RE = re.compile(r"^// fn_0x([0-9A-Fa-f]+) \(")
+_FN_FALLBACK_RE = re.compile(r"^/\* fn_0x([0-9A-Fa-f]+) \(")
+_PROTO_LINE_RE = re.compile(r"^static\s+[\w:\*]+\s+fn_0x([0-9A-Fa-f]+)\([^)]*\)\s*;\s*$")
+
+
+def filter_lifted_code(code: str, excluded: set[int]) -> str:
+    """Убрать из текста строгого лифта тела (и прототипы) исключённых функций."""
+    if not code or not excluded:
+        return code
+    lines = code.splitlines()
+    out: list[str] = []
+    skip = False
+    for line in lines:
+        stripped = line.strip()
+        m = _FN_HEADER_RE.match(stripped) or _FN_FALLBACK_RE.match(stripped)
+        if m:
+            skip = int(m.group(1), 16) in excluded
+            if skip:
+                continue
+        if skip:
+            # тело исключённой функции: до следующего заголовка функции
+            if _FN_HEADER_RE.match(stripped) or _FN_FALLBACK_RE.match(stripped):
+                skip = int((_FN_HEADER_RE.match(stripped)
+                            or _FN_FALLBACK_RE.match(stripped)).group(1), 16) in excluded
+                if not skip:
+                    out.append(line)
+            continue
+        pm = _PROTO_LINE_RE.match(stripped)
+        if pm and int(pm.group(1), 16) in excluded:
+            continue
+        out.append(line)
+    text = "\n".join(out)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text if text.endswith("\n") else text + "\n"

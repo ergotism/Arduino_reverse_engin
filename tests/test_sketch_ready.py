@@ -71,7 +71,8 @@ def _fixture_sketch():
     dread = run_dread(prog, lift, heur)
     smt = check_blocks(lift.sidecar, program=prog, timeout_ms=2000, run_cbmc=False)
     return prog, build_ready_sketch(prog, dread["merged_code"], dread["provenance"],
-                                    dread, smt.as_dict()["blocks"])
+                                    dread, smt.as_dict()["blocks"],
+                                    classification=heur.classification)
 
 
 @needs_z3_gpp
@@ -93,9 +94,11 @@ def test_ready_sketch_from_merged_bodies():
     assert "r24 = in_r24;" not in code.split("ISR(TIMER2_COMPA_vect)")[1]
     # хвостовой вызов main из reset не должен жить внутри setup
     assert "(void)fn_0x00C4();" not in code.split("void setup(void)")[1]
-    # честная неполнота: reset/ISR транслитерации не закрыты SMT/DREAD-2
+    # честная неполнота: ISR транслитерации не закрыт SMT/DREAD-2;
+    # reset в пользовательский код не входит (CRT) и в списке отсутствует
     assert sk["verified_functions"] == ["0x00B6", "0x00C4"]
-    assert sk["unverified_functions"] == ["0x006C", "0x0094"]
+    assert sk["unverified_functions"] == ["0x0094"]
+    assert sk["user_code"]["user_functions"] == 3
     assert any("бюджет flash/SRAM" in n for n in sk["notes"])
 
 
@@ -108,7 +111,7 @@ def test_ready_sketch_not_ready_on_todo():
     broken = dread["merged_code"].replace("return pgm_read_byte",
                                           "/* TODO(native) */ return pgm_read_byte")
     sk = build_ready_sketch(prog, broken, dread["provenance"], dread,
-                            check_host=False)
+                            check_host=False, classification=heur.classification)
     assert sk["label"] == LABEL_NOT_READY
     assert any("TODO(native)" in r for r in sk["reasons"])
     # NOT_READY не опустошает скетч: код собран best-effort, метка честная
@@ -126,7 +129,8 @@ def test_ready_sketch_not_ready_on_syntax_error():
         "return pgm_read_byte(&table[in_r24 & 0x03]);",
         "return pgm_read_byte(&table[in_r24 & 0x03])")
     assert broken != dread["merged_code"]
-    sk = build_ready_sketch(prog, broken, dread["provenance"], dread)
+    sk = build_ready_sketch(prog, broken, dread["provenance"], dread,
+                            classification=heur.classification)
     assert sk["label"] == LABEL_NOT_READY
     assert any("хост-сборка" in r for r in sk["reasons"])
 

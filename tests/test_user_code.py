@@ -1,0 +1,231 @@
+"""Фильтр пользовательского кода: классификация ядро/библиотеки/загрузчик.
+
+Синтетическая программа имитирует реальную раскладку прошивки Arduino:
+reset -> main(init, setup, loop, serialEventRun), объект скетча
+(setup/helper/loop/ISR), wiring (pinMode/digitalWrite по flash-таблицам
+портов), HardwareSerial, millis, SPI-библиотека, TIMER0_OVF ISR ядра и
+недостижимый загрузчик в конце flash.
+"""
+from pathlib import Path
+from types import SimpleNamespace
+
+from core.analysis.avr_hardware_defs import get_hardware_defs
+from core.analysis.heuristic_cpp import build_heuristic_cpp
+from core.analysis.ir_program import build_ir_program
+from core.analysis.user_code import (
+    apply_api_names, classify_program, filter_lifted_code,
+)
+
+FIXTURE = Path(__file__).parent / "fixtures" / "ir_timer_table.asm"
+
+
+def _rec(mnemonic, ops=(), effects=(), target=None):
+    return {
+        "mnemonic": mnemonic,
+        "operands": list(ops),
+        "target": target,
+        "memory_effects": [
+            {"space": sp, "access": acc, "address": addr, "detail": det}
+            for (sp, acc, addr, det) in effects
+        ],
+    }
+
+
+def _fn(entry, addresses, callees=(), is_isr=False, is_reset=False):
+    return SimpleNamespace(
+        entry=entry, name=f"sub_{entry:04x}", addresses=list(addresses),
+        callees=set(callees), callers=set(), is_isr=is_isr, is_reset=is_reset,
+    )
+
+
+def _port_data_addrs(kind):
+    defs = get_hardware_defs("atmega2560")
+    out = set()
+    for addr, info in defs.mem_regs.items():
+        if info.port_kind == kind:
+            out.add(addr)
+    for addr, info in defs.io_regs.items():
+        if info.port_kind == kind:
+            out.add(addr + defs.io_mem_offset)
+    return sorted(out)
+
+
+def _flash_table(flash, base, values):
+    for i, v in enumerate(values):
+        flash[base + 2 * i] = v & 0xFF
+        flash[base + 2 * i + 1] = (v >> 8) & 0xFF
+
+
+def _synthetic_program():
+    # reset @0x0000 -> main @0x0100
+    # main: init @0x0200, setup @0x0300, loop-head call loop @0x0340,
+    #       serialEventRun @0x0240, rjmp назад на голову цикла
+    # скетч: setup 0x0300, helper 0x0320, loop 0x0340, ISR 0x0360
+    # ядро: pinMode 0x0400 (DDR-таблица), digitalWrite 0x0420 (PORT-таблица),
+    #       Serial.begin 0x0500, Serial.write 0x0520, millis 0x0600,
+    #       SPI 0x0700, TIMER0_OVF 0x0800; загрузчик 0x2000 ->
+    flash: dict[int, int] = {}
+    _flash_table(flash, 0x1000, [0] + _port_data_addrs("DDR")[:7])
+    _flash_table(flash, 0x1100, [0] + _port_data_addrs("PORT")[:7])
+    records: dict[int, dict] = {}
+
+
+    def put(addr, rec):
+        records[addr] = rec
+
+    put(0x0010, _rec("call", ["sub_0100"], target="0x0100"))
+    put(0x0102, _rec("call", ["init"], target="0x0200"))
+    put(0x0106, _rec("call", ["setup"], target="0x0300"))
+    put(0x010A, _rec("call", ["loop"], target="0x0340"))
+    put(0x010E, _rec("call", ["serialEventRun"], target="0x0240"))
+    put(0x0112, _rec("rjmp", ["0x010A"], target="0x010A"))
+    put(0x0200, _rec("sts", ["0x0044", "r24"],
+                     effects=[("peripheral", "write", "0x0044", "TCCR0A")]))
+    put(0x0202, _rec("ret"))
+    put(0x0240, _rec("ret"))
+    put(0x0300, _rec("call", ["pinMode"], target="0x0400"))
+    put(0x0302, _rec("call", ["helper"], target="0x0320"))
+    put(0x0320, _rec("call", ["millis"], target="0x0600"))
+    put(0x0322, _rec("ret"))
+    put(0x0340, _rec("call", ["digitalWrite"], target="0x0420"))
+    put(0x0342, _rec("call", ["SerialWrite"], target="0x0520"))
+    put(0x0344, _rec("rjmp", ["0x0340"], target="0x0340"))
+    put(0x0360, _rec("lds", ["r24", "0x0200"]))
+    put(0x0364, _rec("reti"))
+    # pinMode: Z = &port_to_mode_PGM (таблица DDR), lpm при cli
+    put(0x0400, _rec("cli"))
+    put(0x0402, _rec("ldi", ["r30", "0x00"]))
+    put(0x0404, _rec("ldi", ["r31", "0x10"]))
+    put(0x0406, _rec("lpm", ["r24", "Z"]))
+    put(0x0408, _rec("ret"))
+    # digitalWrite: Z = &port_to_output_PGM (таблица PORT)
+    put(0x0420, _rec("cli"))
+    put(0x0422, _rec("ldi", ["r30", "0x00"]))
+    put(0x0424, _rec("ldi", ["r31", "0x11"]))
+    put(0x0426, _rec("lpm", ["r24", "Z"]))
+    put(0x0428, _rec("ret"))
+    # Serial.begin: sts UBRR0H/UBRR0L
+    put(0x0500, _rec("sts", ["0x00C5", "r24"],
+                     effects=[("peripheral", "write", "0x00C5", "UBRR0H")]))
+    put(0x0504, _rec("sts", ["0x00C4", "r24"],
+                     effects=[("peripheral", "write", "0x00C4", "UBRR0L")]))
+    put(0x0508, _rec("ret"))
+    # Serial.write: читает UCSR0A, пишет UDR0
+    put(0x0520, _rec("lds", ["r24", "0x00C0"],
+                     effects=[("peripheral", "read", "0x00C0", "UCSR0A")]))
+    put(0x0524, _rec("sts", ["0x00C6", "r25"],
+                     effects=[("peripheral", "write", "0x00C6", "UDR0")]))
+    put(0x0528, _rec("ret"))
+    # millis: cli; lds счётчик; in TCNT0; sei
+    put(0x0600, _rec("cli"))
+    put(0x0602, _rec("lds", ["r24", "0x0200"]))
+    put(0x0606, _rec("in", ["r25", "0x26"]))
+    put(0x0608, _rec("sei"))
+    put(0x060A, _rec("ret"))
+    # SPI-библиотека: sts SPCR
+    put(0x0700, _rec("sts", ["0x004C", "r24"],
+                     effects=[("peripheral", "write", "0x004C", "SPCR")]))
+    put(0x0704, _rec("ret"))
+    # TIMER0_OVF ядра (вектор)
+    put(0x0800, _rec("lds", ["r24", "0x0200"]))
+    put(0x0804, _rec("subi", ["r24", "0x01"]))
+    put(0x0806, _rec("reti"))
+    # загрузчик: достижим только сам из себя
+    put(0x2000, _rec("call", ["boot2"], target="0x2010"))
+    put(0x2010, _rec("ret"))
+
+    functions = {
+        0x0000: _fn(0x0000, [0x0010], callees={0x0100}, is_reset=True),
+        0x0100: _fn(0x0100, [0x0102, 0x0106, 0x010A, 0x010E, 0x0112],
+                    callees={0x0200, 0x0240, 0x0300, 0x0340}),
+        0x0200: _fn(0x0200, [0x0200, 0x0202]),
+        0x0240: _fn(0x0240, [0x0240]),
+        0x0300: _fn(0x0300, [0x0300, 0x0302], callees={0x0400, 0x0320}),
+        0x0320: _fn(0x0320, [0x0320, 0x0322], callees={0x0600}),
+        0x0340: _fn(0x0340, [0x0340, 0x0342, 0x0344], callees={0x0420, 0x0520}),
+        0x0360: _fn(0x0360, [0x0360, 0x0364], is_isr=True),
+        0x0400: _fn(0x0400, [0x0400, 0x0402, 0x0404, 0x0406, 0x0408]),
+        0x0420: _fn(0x0420, [0x0420, 0x0422, 0x0424, 0x0426, 0x0428]),
+        0x0500: _fn(0x0500, [0x0500, 0x0504, 0x0508]),
+        0x0520: _fn(0x0520, [0x0520, 0x0524, 0x0528]),
+        0x0600: _fn(0x0600, [0x0600, 0x0602, 0x0606, 0x0608, 0x060A]),
+        0x0700: _fn(0x0700, [0x0700, 0x0704]),
+        0x0800: _fn(0x0800, [0x0800, 0x0804, 0x0806], is_isr=True),
+        0x2000: _fn(0x2000, [0x2000], callees={0x2010}),
+        0x2010: _fn(0x2010, [0x2010]),
+    }
+    vectors = [
+        SimpleNamespace(number=20, name="TIMER0_OVF", address=0x28, handler=0x0800),
+        SimpleNamespace(number=8, name="TIMER2_COMPA", address=0x10, handler=0x0360),
+    ]
+    return SimpleNamespace(
+        mcu_type="atmega2560", reset_address=0x0000, f_cpu=16_000_000,
+        functions=functions, records=records, flash=flash, vectors=vectors,
+    )
+
+
+def test_classify_arduino_layout():
+    cls = classify_program(_synthetic_program())
+    assert cls.main_addr == 0x0100
+    assert cls.setup_addr == 0x0300
+    assert cls.loop_addr == 0x0340
+    assert not cls.monolithic_main
+    # пользовательский код: объект скетча целиком
+    assert cls.user == {0x0300, 0x0320, 0x0340, 0x0360}
+    # ядро распознано по сигнатурам
+    for addr in (0x0000, 0x0100, 0x0200, 0x0240, 0x0400, 0x0420,
+                 0x0500, 0x0520, 0x0600, 0x0700, 0x0800):
+        assert addr in cls.core, hex(addr)
+    # загрузчик недостижим из приложения
+    assert cls.unreachable == {0x2000, 0x2010}
+    # уверенные имена Arduino API
+    assert cls.names[0x0400] == "pinMode"
+    assert cls.names[0x0420] == "digitalWrite"
+    assert cls.names[0x0500] == "Serial.begin"
+    assert cls.names[0x0520] == "Serial.write"
+    assert cls.names[0x0600] == "millis"
+    assert cls.names[0x0200] == "init"
+
+
+def test_apply_api_names_renames_calls():
+    code = "fn_0x0400(13, 1);\nfn_0x0520(65);\nfn_0x0300();\n"
+    out = apply_api_names(code, {0x0400: "pinMode", 0x0520: "Serial.write"})
+    assert out == "pinMode(13, 1);\nSerial.write(65);\nfn_0x0300();\n"
+
+
+def test_filter_lifted_code_removes_bodies_and_prototypes():
+    code = (
+        "static void fn_0x0400(void);\n"
+        "static void fn_0x0300(void);\n"
+        "\n"
+        "// fn_0x0400 (sub_0400) @ 0x0400 — native_ok\n"
+        "static void fn_0x0400(void)\n{\n  DDRB |= 0x20;\n}\n"
+        "\n"
+        "// fn_0x0300 (sub_0300) @ 0x0300 — native_ok\n"
+        "static void fn_0x0300(void)\n{\n  fn_0x0400(13, 1);\n}\n"
+    )
+    out = filter_lifted_code(code, {0x0400})
+    assert "fn_0x0400(void)\n{" not in out
+    assert "DDRB" not in out
+    assert "static void fn_0x0400(void);" not in out
+    assert "fn_0x0300" in out
+
+
+def test_heuristic_excludes_reset_on_fixture():
+    prog = build_ir_program(FIXTURE.read_text(encoding="utf-8"),
+                            mcu_type="atmega328p", f_cpu=16_000_000)
+    heur = build_heuristic_cpp(prog, f_cpu=16_000_000)
+    assert heur.classification is not None
+    # reset (CRT) исключён, пользовательские функции на месте
+    assert set(heur.sections) == {0x0094, 0x00B6, 0x00C4}
+    assert 0x006C in heur.excluded_sections
+    assert "Код пользователя" in heur.code
+    assert heur.as_dict()["user_code"]["monolithic_main"] is True
+
+
+def test_heuristic_full_code_keeps_everything():
+    prog = build_ir_program(FIXTURE.read_text(encoding="utf-8"),
+                            mcu_type="atmega328p", f_cpu=16_000_000)
+    heur = build_heuristic_cpp(prog, f_cpu=16_000_000, user_only=False)
+    assert set(heur.sections) == {0x006C, 0x0094, 0x00B6, 0x00C4}
+    assert "fn_0x006C" in heur.code

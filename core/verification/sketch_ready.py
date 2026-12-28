@@ -304,20 +304,57 @@ def _smt_verified_functions(smt_blocks: Optional[list]) -> set[int]:
     return out
 
 
+def _strip_self_loop_tail(body: str) -> str:
+    """Убрать хвостовую бесконечную петлю ``L: goto L;`` из тела loop()."""
+    lines = body.splitlines()
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        return body
+    m = re.fullmatch(r"goto\s+(L_[\w]+)\s*;", lines[-1].strip())
+    if m:
+        label = m.group(1)
+        for i in range(len(lines) - 2, max(-1, len(lines) - 6), -1):
+            if re.match(rf"^\s*{re.escape(label)}:\s*$", lines[i]):
+                lines = lines[:i]
+                while lines and not lines[-1].strip():
+                    lines.pop()
+                break
+    return "\n".join(lines)
+
+
 def build_ready_sketch(program, merged_code: str, provenance: dict,
                        dread_report: Optional[dict] = None,
                        smt_blocks: Optional[list] = None, *,
-                       check_host: bool = True) -> dict[str, Any]:
-    """Собирает скетч из merged-тел и выносит метку готовности."""
+                       check_host: bool = True,
+                       classification: Any = None) -> dict[str, Any]:
+    """Собирает скетч из merged-тел и выносит метку готовности.
+
+    Если передана классификация (user_code), setup()/loop() берутся из
+    пользовательских тел setup/loop напрямую — reset и main ядра в merged
+    могут отсутствовать (фильтр/heuristic их исключил).
+    """
     reasons: list[str] = []
     prologue, functions = _split_functions(merged_code)
 
+    cls_setup = getattr(classification, "setup_addr", None) if classification else None
+    cls_loop = getattr(classification, "loop_addr", None) if classification else None
+    cls_user: Optional[set[int]] = (set(classification.user)
+                                    if classification is not None else None)
+    use_user_entries = (cls_user is not None and cls_setup in functions
+                        and cls_loop in functions)
+
     reset_addr = next((a for a, fn in sorted(program.functions.items()) if fn.is_reset), None)
     if reset_addr is None or reset_addr not in functions:
-        reasons.append("нет тела reset (setup не из чего собрать)")
+        if not use_user_entries:
+            reasons.append("нет тела reset (setup не из чего собрать)")
         reset_addr = None
-    isr_addrs = {a for a, fn in program.functions.items() if fn.is_isr and a in functions}
-    main_addr = _find_main_addr(program, functions, reset_addr)
+    isr_addrs = {a for a, fn in program.functions.items()
+                 if fn.is_isr and a in functions
+                 and (cls_user is None or a in cls_user)}
+    main_addr = (_find_main_addr(program, functions, reset_addr)
+                 if not use_user_entries
+                 else getattr(classification, "main_addr", None))
     if "TODO(native)" in merged_code:
         reasons.append("в телах есть TODO(native)")
 
@@ -325,9 +362,14 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
     # только понижают метку (NOT_READY), но не опустошают скетч —
     # полуфабрикат с честной меткой полезнее пустого файла.
     code = ""
-    if reset_addr is not None:
+    buildable = use_user_entries or reset_addr is not None
+    setup_label = f"reset @0x{reset_addr:04X}" if reset_addr is not None else "?"
+    if buildable:
         vector_by_handler = {v.handler: v.name for v in program.vectors if v.handler is not None}
-        transformed = {a for a in (reset_addr, main_addr) if a is not None} | isr_addrs
+        if use_user_entries:
+            transformed = {a for a in (cls_setup, cls_loop) if a is not None} | isr_addrs
+        else:
+            transformed = {a for a in (reset_addr, main_addr) if a is not None} | isr_addrs
 
         # Пролог: без ведущих status-комментариев и прототипов трансформированных тел.
         pro_lines = []
@@ -376,7 +418,29 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
                     f"/* ISR @0x{addr:04X}: вектор неизвестен — оставлена обычной функцией */\n"
                     + functions[addr]["section"].rstrip())
 
-        if main_addr is not None and main_addr != reset_addr:
+        if use_user_entries:
+            # setup()/loop() — тела пользовательских функций как есть:
+            # рантайм Arduino (init/reset) при сборке в IDE сделает работу за нас.
+            if cls_setup == cls_loop:
+                decls, pre_loop, loop_part = _split_main(functions[cls_setup]["body"])
+                setup_text = _clean_body(
+                    "\n".join(x for x in (decls, pre_loop) if x.strip()))
+                if loop_part.strip():
+                    loop_body = _clean_body(
+                        (decls + "\n" + loop_part) if decls.strip() else loop_part)
+                else:
+                    loop_body = _clean_body(functions[cls_setup]["body"])
+                loop_label = (f"монолитный main @0x{cls_setup:04X} "
+                              "(setup+loop в одной пользовательской функции)")
+                setup_label = f"pre-loop часть @0x{cls_setup:04X}"
+            else:
+                setup_text = _strip_self_loop_tail(
+                    _clean_body(functions[cls_setup]["body"]))
+                loop_body = _strip_self_loop_tail(
+                    _clean_body(functions[cls_loop]["body"]))
+                loop_label = f"loop @0x{cls_loop:04X}"
+                setup_label = f"setup @0x{cls_setup:04X}"
+        elif main_addr is not None and main_addr != reset_addr:
             # setup(): reset без хвостового вызова main + pre-loop часть main.
             main_info = functions[main_addr]
             decls, pre_loop, loop_part = _split_main(main_info["body"])
@@ -426,12 +490,21 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         code = (
             "// Скетч собран из тел merged-трека (план v2 §5); метка готовности — ниже.\n"
             + body_text
-            + f"\n\n/* setup(): reset @0x{reset_addr:04X} */\nvoid setup(void)\n{{\n{setup_text}\n}}\n"
+            + f"\n\n/* setup(): {setup_label} */\nvoid setup(void)\n{{\n{setup_text}\n}}\n"
             + f"\n/* loop(): {loop_label} */\nvoid loop(void)\n{{\n{loop_body}\n}}\n"
         )
         _ = sketch_label
 
     # --- верификация по функциям -------------------------------------------------
+    if cls_user is not None and smt_blocks:
+        # SMT-блоки ядра/библиотек не должны ни закрывать, ни топить
+        # пользовательский скетч (REFUTED в чужом коде — не отказ этого скетча).
+        def _block_entry(b: Any) -> Optional[int]:
+            try:
+                return int(str(b.get("entry")), 0) if isinstance(b, dict) else None
+            except (TypeError, ValueError):
+                return None
+        smt_blocks = [b for b in smt_blocks if _block_entry(b) in cls_user]
     smt_ok = _smt_verified_functions(smt_blocks)
     dread2_fns = ((dread_report or {}).get("dread2") or {}).get("functions") or {}
     verified: set[int] = set()
@@ -473,6 +546,11 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         reasons.extend(_dread_block_reasons(dread_report))
 
     notes: list[str] = []
+    if classification is not None:
+        notes.append(
+            f"пользовательский код: {len(cls_user or ())} функций; тел ядра/"
+            f"библиотек/загрузчика исключено {len(classification.excluded_addrs)} "
+            "(подробно — code_map; полный вывод — ASM и --full-code)")
     if host_ok is None:
         notes.append("хост-сборка не проверена (нет g++ в среде)")
     notes.append("бюджет flash/SRAM и сборка arduino-cli в этой среде не проверены (нет avr-тулкита)")
@@ -480,9 +558,14 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         notes.append("SMT по блокам не запускался — функция не может быть VERIFIED по SMT")
 
     if code:
+        if use_user_entries:
+            second = ("// setup()/loop() — пользовательские функции скетча; "
+                      "ISR(...)=их обработчики; ядро подключает Arduino IDE.")
+        else:
+            second = "// setup()=reset, loop()=main-тело, ISR(...)=тела merged-трека."
         header = [
             f"// {label}: готовый скетч из тел merged-трека (план v2 §5).",
-            "// setup()=reset, loop()=main-тело, ISR(...)=тела merged-трека.",
+            second,
         ]
         for r in reasons:
             header.append(f"// НЕПОДТВЕРЖДЕНО/ОГРАНИЧЕНИЕ: {r}")
@@ -502,7 +585,13 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         "verified_functions": [f"0x{a:04X}" for a in sorted(verified)],
         "unverified_functions": [f"0x{a:04X}" for a in unverified],
         "host_syntax": host_ok,
-        "reset": f"0x{reset_addr:04X}" if reset_addr is not None else None,
-        "main": f"0x{main_addr:04X}" if main_addr is not None else None,
+        "reset": (f"0x{reset_addr:04X}" if reset_addr is not None
+                  else (f"0x{cls_setup:04X}" if cls_setup is not None else None)),
+        "main": (f"0x{main_addr:04X}" if main_addr is not None
+                 else (f"0x{cls_loop:04X}" if cls_loop is not None else None)),
+        "setup": f"0x{cls_setup:04X}" if cls_setup is not None else None,
+        "loop": f"0x{cls_loop:04X}" if cls_loop is not None else None,
+        "user_code": (classification.summary()
+                      if classification is not None else None),
         "isrs": [f"0x{a:04X}" for a in sorted(isr_addrs)],
     }
