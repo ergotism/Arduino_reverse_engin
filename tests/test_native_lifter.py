@@ -268,6 +268,21 @@ def test_emitter_integration_and_evidence_roundtrip():
     assert restored.native_status == evidence.native_status
 
 
+def test_emitter_loop_listing_annotated_with_native_statuses():
+    # loop(): список функций аннотируется native-статусами; __bad_interrupt исключён
+    prog = _stub([(0x0100, SIMPLE_SEQ)])
+    evidence = build_evidence(prog, "", mcu_type="atmega328p", f_cpu=16_000_000)
+    evidence.user_functions = [
+        {"address": "0x0100", "name": "sub_0100", "cluster": "user"},
+        {"address": "0x0340", "name": "__bad_interrupt", "cluster": "user"},
+    ]
+    result = emit_sketch(evidence, project_name="demo", program=prog,
+                         wrap_without_core=True)
+    assert result.ino_code is not None
+    assert "//   0x0100 sub_0100 — native_ok (native.cpp)" in result.ino_code
+    assert "__bad_interrupt" not in result.ino_code
+
+
 def test_emitter_without_program_unchanged():
     prog = _stub([(0x0100, SIMPLE_SEQ)])
     evidence = build_evidence(prog, "", mcu_type="atmega328p", f_cpu=16_000_000)
