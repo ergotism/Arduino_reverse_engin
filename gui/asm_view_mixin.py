@@ -14,7 +14,6 @@ from core.analysis.code_tools import (
     find_asm_symbol_line,
 )
 from core.config_manager import config
-from gui.ir_tabs_mixin import MAIN_TAB_ASM, MAIN_TAB_GRAPH
 from gui.widgets.xrefs_dialog import XrefsDialog
 
 
@@ -135,7 +134,7 @@ class AsmViewMixin:
         target = self._nav_back.pop()
         self._nav_forward.append(cur)
         self._update_nav_buttons()
-        self.main_tabs.setCurrentIndex(MAIN_TAB_ASM)
+        self.ensure_main_page("asm")
         self.asm_editor.goto_line(target)
 
     def _nav_asm_forward(self) -> None:
@@ -145,7 +144,7 @@ class AsmViewMixin:
         target = self._nav_forward.pop()
         self._nav_back.append(cur)
         self._update_nav_buttons()
-        self.main_tabs.setCurrentIndex(MAIN_TAB_ASM)
+        self.ensure_main_page("asm")
         self.asm_editor.goto_line(target)
 
     def _jump_to_asm_target(self, token: str, *, record_history: bool = True) -> None:
@@ -178,7 +177,7 @@ class AsmViewMixin:
             cur = self.asm_editor.textCursor().blockNumber() + 1
             if cur != line_no:
                 self._push_asm_nav(cur)
-        self.main_tabs.setCurrentIndex(MAIN_TAB_ASM)
+        self.ensure_main_page("asm")
         self.asm_editor.goto_line(line_no)
         self.statusBar().showMessage(f"Переход: {tok} → строка {line_no}")
 
@@ -414,7 +413,7 @@ class AsmViewMixin:
             return
         self.graph_widget.set_data(self.analysis_db, self._raw_asm_cache)
         self.graph_widget.show_function_cfg(target)
-        self.main_tabs.setCurrentIndex(MAIN_TAB_GRAPH)
+        self.ensure_main_page("graph")
 
     def _asm_decompile_at_cursor(self) -> None:
         orig_fw = self.pm.get_original_firmware_path() if self.current_project_dir else None

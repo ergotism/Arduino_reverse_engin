@@ -436,7 +436,8 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
     app = QApplication.instance() or QApplication([])
     win = MainWindow(workspace_dir=tmp_path)
     try:
-        assert win.main_tabs.count() == 8
+        # v2: постоянных страниц нет — только стартовая placeholder-вкладка
+        assert win.main_tabs.count() == 1
         assert win.arduino_editor is not None
         assert win.act_m_arduino_generate is not None
         assert win.act_m_auto_reconstruct is not None
@@ -460,9 +461,17 @@ def test_gui_main_tabs_native_toggle_simavr_and_files(tmp_path):
     app = QApplication.instance() or QApplication([])
     win = MainWindow(workspace_dir=tmp_path)
     try:
-        # единая панель вкладок: 8 фиксированных страниц, старт с ASM
-        assert win.main_tabs.count() == 8
-        assert win.main_tabs.currentIndex() == 0
+        # v2: вкладки по требованию — старт с placeholder, страницы открываются
+        # по типу файла и закрываются крестиком (возврат к placeholder)
+        assert win.main_tabs.count() == 1
+        assert win._page_index("asm") == -1
+        asm_idx = win.ensure_main_page("asm")
+        assert asm_idx >= 0
+        assert win._page_index("asm") == asm_idx
+        assert win.main_tabs.currentIndex() == asm_idx
+        win._on_main_tab_close(asm_idx)
+        assert win._page_index("asm") == -1
+        assert win.main_tabs.count() == 1  # placeholder вернулся
 
         # тумблер .ino/native.cpp сохраняет правки при переключении
         win._set_arduino_texts("// ino", "// native")
@@ -495,16 +504,136 @@ def test_gui_main_tabs_native_toggle_simavr_and_files(tmp_path):
         win._refresh_project_files()
         assert win.dock_files.tree.topLevelItemCount() >= 1
         win._open_project_file(str(sketch_dir / "native.cpp"))
-        assert win.main_tabs.currentIndex() == MAIN_TAB_ARDUINO
+        assert win.main_tabs.currentIndex() == win._page_index(MAIN_TAB_ARDUINO) >= 0
         assert win._arduino_source_kind == "native"
         assert "from disk native" in win.arduino_editor.toPlainText()
 
+        before = win.main_tabs.count()
         win._open_project_file(str(sketch_dir / "evidence.json"))
-        assert win.main_tabs.count() == 9
-        win._on_main_tab_close(8)
-        assert win.main_tabs.count() == 8
-        win._on_main_tab_close(0)  # фиксированные страницы не закрываются
-        assert win.main_tabs.count() == 8
+        assert win.main_tabs.count() == before + 1
+        doc_idx = win.main_tabs.currentIndex()
+        win._on_main_tab_close(doc_idx)
+        assert win.main_tabs.count() == before
+        # страницы теперь закрываются крестиком (раньше фиксированные — нет)
+        win._on_main_tab_close(win._page_index(MAIN_TAB_ARDUINO))
+        assert win._page_index(MAIN_TAB_ARDUINO) == -1
+    finally:
+        win.close()
+        app.processEvents()
+
+
+# --- v2: файловые артефакты проекта и читаемый граф ---------------------------------------------
+
+def test_graph_json_roundtrip_preserves_layout():
+    import json
+
+    from core.analysis.call_graph import GraphData, GraphEdge, GraphNode
+
+    gd = GraphData(kind="call", title="T")
+    gd.nodes["a"] = GraphNode(node_id="a", title="A", layer=0, x=10.0, y=20.0, role="entry")
+    gd.nodes["b"] = GraphNode(node_id="b", title="B", body_lines=["l1", "l2"],
+                              layer=1, x=30.0, y=120.0, address_hex="0x0042")
+    gd.edges.append(GraphEdge(src="a", dst="b", kind="call", weight=3))
+    gd.edges.append(GraphEdge(src="missing", dst="b", kind="call"))  # битая ссылка — отбрасывается
+
+    restored = GraphData.from_dict(json.loads(json.dumps(gd.to_dict(), ensure_ascii=False)))
+    assert restored.kind == "call" and restored.title == "T"
+    assert set(restored.nodes) == {"a", "b"}
+    assert restored.nodes["b"].x == 30.0 and restored.nodes["b"].y == 120.0
+    assert restored.nodes["b"].body_lines == ["l1", "l2"]
+    assert [(e.src, e.dst, e.weight) for e in restored.edges] == [("a", "b", 3)]
+
+
+def test_layered_layout_wraps_wide_layer_vertically():
+    from core.analysis.call_graph import (
+        GraphData, GraphEdge, GraphNode, layout_layered_graph,
+    )
+
+    gd = GraphData(kind="call", title="wide")
+    gd.nodes["root"] = GraphNode(node_id="root", title="root", role="entry")
+    for i in range(40):
+        nid = f"f{i}"
+        gd.nodes[nid] = GraphNode(node_id=nid, title=f"f{i}")
+        gd.edges.append(GraphEdge(src="root", dst=nid, kind="call"))
+    layout_layered_graph(gd)
+    ys = {round(gd.nodes[f"f{i}"].y, 1) for i in range(40)}
+    assert len(ys) > 1  # широкий слой перенесён под-рядами вниз, а не вширь
+    # каждый под-ряд не шире ~1500 px между центрами крайних узлов
+    by_y: dict = {}
+    for i in range(40):
+        nd = gd.nodes[f"f{i}"]
+        by_y.setdefault(round(nd.y, 1), []).append(nd.x + nd.width / 2.0)
+    for centers in by_y.values():
+        assert max(centers) - min(centers) <= 1500.0
+
+
+def test_project_manager_artifact_dirs_and_notes(tmp_path):
+    from core.project_manager import ProjectManager
+
+    pm = ProjectManager(workspace_dir=tmp_path / "ws")
+    proj = pm.create_project("Demo", "atmega328p")
+    assert pm.graphs_dir == proj / "graphs" and pm.graphs_dir.is_dir()
+    assert pm.docs_dir == proj / "docs" and pm.docs_dir.is_dir()
+    assert pm.notes_file == proj / "notes.md" and pm.notes_file.is_file()
+    assert pm.strings_file == proj / "strings.txt"
+    # повторное открытие существующего проекта не затирает заметки
+    pm.notes_file.write_text("# мои заметки\n", encoding="utf-8")
+    pm2 = ProjectManager(workspace_dir=tmp_path / "ws")
+    pm2.open_project(proj)
+    assert pm2.notes_file.read_text(encoding="utf-8") == "# мои заметки\n"
+
+
+def test_gui_file_driven_tabs_asm_graph_strings_notes(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:
+        pytest.skip(f"QtWidgets недоступен в этой среде: {exc}")
+    import json
+
+    from core.analysis.call_graph import GraphData, GraphEdge, GraphNode
+    from gui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        proj = tmp_path / "proj"
+        (proj / "disasm").mkdir(parents=True)
+        (proj / "graphs").mkdir(parents=True)
+        (proj / "disasm" / "listing.asm").write_text("; MARKER_ASM\n    nop\n", encoding="utf-8")
+        gd = GraphData(kind="call", title="Call graph")
+        gd.nodes["a"] = GraphNode(node_id="a", title="main", role="entry", layer=0)
+        gd.nodes["b"] = GraphNode(node_id="b", title="f", layer=1, y=120.0)
+        gd.edges.append(GraphEdge(src="a", dst="b", kind="call"))
+        graph_file = proj / "graphs" / "call.json"
+        graph_file.write_text(json.dumps(gd.to_dict()), encoding="utf-8")
+        (proj / "strings.txt").write_text("0x0100  ascii  5  .text  HELLO\n", encoding="utf-8")
+        (proj / "notes.md").write_text("# MARKER_NOTES\n", encoding="utf-8")
+
+        win.current_project_dir = proj
+        win._refresh_project_files()
+        # refresh подгрузил заметки и сгенерировал офлайн-документацию
+        assert "MARKER_NOTES" in win.notes_editor.toPlainText()
+        assert (proj / "docs" / "index.html").is_file()
+
+        # .asm → страница ASM с текстом файла
+        win._open_project_file(str(proj / "disasm" / "listing.asm"))
+        assert win.main_tabs.currentIndex() == win._page_index("asm") >= 0
+        assert "MARKER_ASM" in win.asm_editor.toPlainText()
+
+        # graph JSON → интерактивная страница графа с данными из файла
+        win._open_project_file(str(graph_file))
+        assert win.main_tabs.currentIndex() == win._page_index("graph") >= 0
+        assert set(win.graph_widget.current_graph_data().nodes) == {"a", "b"}
+
+        # strings.txt → страница строк
+        win._open_project_file(str(proj / "strings.txt"))
+        assert win.main_tabs.currentIndex() == win._page_index("strings") >= 0
+
+        # notes.md → страница заметок
+        win._open_project_file(str(proj / "notes.md"))
+        assert win.main_tabs.currentIndex() == win._page_index("notes") >= 0
+        assert "MARKER_NOTES" in win.notes_editor.toPlainText()
     finally:
         win.close()
         app.processEvents()

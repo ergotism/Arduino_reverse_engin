@@ -53,6 +53,11 @@ class ProjectManager:
         self.backup_dir: Path | None = None
         self.asm_dir: Path | None = None
         self.src_dir: Path | None = None
+        # Файловые артефакты проекта (v2): графы — graphs/*.json (интерактивный
+        # холст), офлайн-документация — docs/index.html, заметки — notes.md,
+        # строки прошивки — strings.txt (корень проекта).
+        self.graphs_dir: Path | None = None
+        self.docs_dir: Path | None = None
         self.metadata_file: Path | None = None
         # Диагностика последней загрузки analysis_db.json (см. load_analysis_db).
         self.analysis_db_warning: str = ""
@@ -63,7 +68,34 @@ class ProjectManager:
         self.backup_dir = project_dir / "backup"
         self.asm_dir = project_dir / "disasm"
         self.src_dir = project_dir / "reconstructed_src"
+        self.graphs_dir = project_dir / "graphs"
+        self.docs_dir = project_dir / "docs"
         self.metadata_file = project_dir / "project.json"
+
+    @property
+    def notes_file(self) -> Path | None:
+        """Файл заметок проекта (notes.md в корне проекта)."""
+        if self.current_project_dir is None:
+            return None
+        return self.current_project_dir / "notes.md"
+
+    @property
+    def strings_file(self) -> Path | None:
+        """Файл строк прошивки (strings.txt в корне проекта)."""
+        if self.current_project_dir is None:
+            return None
+        return self.current_project_dir / "strings.txt"
+
+    def _ensure_artifact_dirs(self) -> None:
+        """Каталоги артефактов и заготовка notes.md (не затирает существующие)."""
+        assert self.backup_dir and self.asm_dir and self.src_dir
+        assert self.graphs_dir and self.docs_dir
+        for directory in (self.backup_dir, self.asm_dir, self.src_dir,
+                          self.graphs_dir, self.docs_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+        notes = self.notes_file
+        if notes is not None and not notes.exists():
+            notes.write_text("# Заметки проекта\n\n", encoding="utf-8")
 
     def _ensure_within_workspace(self, candidate: Path) -> Path:
         base = self.workspace_dir.resolve()
@@ -99,10 +131,7 @@ class ProjectManager:
             )
 
         self._bind_project_dir(project_dir)
-        assert self.backup_dir and self.asm_dir and self.src_dir
-
-        for directory in (self.backup_dir, self.asm_dir, self.src_dir):
-            directory.mkdir(parents=True, exist_ok=True)
+        self._ensure_artifact_dirs()
 
         metadata = {
             "project_name": safe_name,
@@ -135,9 +164,7 @@ class ProjectManager:
             raise ValueError(f"Повреждённый project.json в: {target}")
 
         self._bind_project_dir(target)
-        assert self.backup_dir and self.asm_dir and self.src_dir
-        for directory in (self.backup_dir, self.asm_dir, self.src_dir):
-            directory.mkdir(parents=True, exist_ok=True)
+        self._ensure_artifact_dirs()
 
         return metadata
 
