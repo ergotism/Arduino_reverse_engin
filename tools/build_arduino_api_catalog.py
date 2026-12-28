@@ -394,10 +394,17 @@ def build_catalog(*, arduino_cli: str, arduino_data: Path | None,
                     raise RuntimeError(f"ELF пробы {api} ({fqbn}) не найден в {build_path}")
                 elf = found[0]
             symbols, sym_diag = elf_symbols(bin_dir, elf)
+            dis_res = _run([objdump, "-d", "--no-show-raw-insn", str(elf)], timeout=180)
+            insns = parse_objdump_insns(dis_res.stdout)
+            headers = parse_objdump_headers(dis_res.stdout)
+            header_starts = sorted(a for a, _ in headers)
+            header_names = {name for _, name in headers}
             wanted: list[str] = list(probe.get("symbols") or [])
             substring = probe.get("symbol_substring")
             if substring:
-                wanted += sorted(n for n in symbols if substring in n)
+                # Только кодовые символы: objdump-заголовки есть лишь у функций
+                # в .text; статические данные класса (active_object и т. п.) отсекаются.
+                wanted += sorted(n for n in header_names if substring in n)
             missing = [s for s in probe.get("symbols") or [] if s not in symbols]
             if missing:
                 similar = [s for s in symbols
@@ -406,9 +413,6 @@ def build_catalog(*, arduino_cli: str, arduino_data: Path | None,
                 raise RuntimeError(
                     f"проба {api} ({fqbn}): символы не найдены в ELF: {missing}; "
                     f"elf={elf} {sym_diag} похожие={similar[:8]}")
-            dis_res = _run([objdump, "-d", "--no-show-raw-insn", str(elf)], timeout=180)
-            insns = parse_objdump_insns(dis_res.stdout)
-            header_starts = sorted(a for a, _ in parse_objdump_headers(dis_res.stdout))
             sram_start = AVR_SRAM_BOUNDS.get(mcu, (0x0100, 2048))[0]
             for symbol in wanted:
                 start, size = symbols[symbol]
@@ -419,7 +423,10 @@ def build_catalog(*, arduino_cli: str, arduino_data: Path | None,
                 fn_insns = [i for i in insns if start <= i[0] < end]
                 fp = fingerprint_symbol(symbol, fn_insns, sram_start=sram_start)
                 if fp is None:
-                    raise RuntimeError(f"проба {api} ({fqbn}): пустой отпечаток для {symbol}")
+                    if symbol in (probe.get("symbols") or []):
+                        raise RuntimeError(f"проба {api} ({fqbn}): пустой отпечаток для {symbol}")
+                    print(f"проба {api} ({fqbn}): пропуск символа без кода: {symbol}")
+                    continue
                 entries.append({
                     "api": api, "fqbn": fqbn, "board_mcu": mcu, "symbol": symbol,
                     "fingerprint": fp["fingerprint"], "insn_count": fp["insn_count"],
