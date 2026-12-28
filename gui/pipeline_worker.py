@@ -570,6 +570,20 @@ class PipelineWorker(QThread):
                 "idioms": semantic.idioms,
                 "used_api": semantic.used_api,
             })
+            # Сохраняем файл рядом со строгим скетчом (отдельный каталог: имя
+            # каталога должно совпадать с именем .ino для arduino-cli).
+            if pm is not None and getattr(pm, "current_project_dir", None) \
+                    and semantic.ino_code is not None:
+                try:
+                    sketch_dir = pm.get_sketch_dir(project_name)
+                    if sketch_dir is not None:
+                        sem_dir = Path(sketch_dir).parent / f"{project_name}_semantic"
+                        sem_dir.mkdir(parents=True, exist_ok=True)
+                        sem_path = sem_dir / f"{project_name}_semantic.ino"
+                        sem_path.write_text(semantic.ino_code, encoding="utf-8")
+                        result["semantic_path"] = str(sem_path)
+                except Exception:
+                    pass  # без проекта код всё равно уходит в GUI-вкладку
         self.result_ready.emit({"type": self.action_name, "result": result})
 
     def _run_pin_usage(self) -> None:

@@ -162,3 +162,85 @@ def test_status_always_unverified_even_without_program():
     assert res.status == "UNVERIFIED"
     assert res.ino_code is not None
     assert SEMANTIC_MARKER in res.ino_code
+
+
+def test_fallback_functions_transliterated_not_stub():
+    """Лифтер отказал всем функциям (ld по X) — тела всё равно в скетче."""
+    listing = """
+__vectors:
+    jmp reset_handler  ; 0x0000: 0c 94 34 00
+    reti  ; 0x0004: 18 95
+    reti  ; 0x0008: 18 95
+    reti  ; 0x000C: 18 95
+    reti  ; 0x0010: 18 95
+    reti  ; 0x0014: 18 95
+    reti  ; 0x0018: 18 95
+    reti  ; 0x001C: 18 95
+    reti  ; 0x0020: 18 95
+    reti  ; 0x0024: 18 95
+    reti  ; 0x0028: 18 95
+    reti  ; 0x002C: 18 95
+    reti  ; 0x0030: 18 95
+reset_handler:
+    rcall worker  ; 0x0034: 01 d0
+    rjmp reset_handler  ; 0x0036: fd cf
+worker:
+    ldi r26, 0x00  ; 0x0038: 06 e0
+    ldi r27, 0x01  ; 0x003A: 07 e1
+    ld r24, X  ; 0x003C: 00 90
+    inc r24  ; 0x003E: 83 95
+    st X, r24  ; 0x0040: 00 92
+    rjmp worker  ; 0x0042: fe cf
+"""
+    program = build_ir_program(listing, mcu_type="atmega328p", f_cpu=16_000_000)
+    res = emit_semantic_sketch(_blank_bundle(), program=program)
+    code = res.ino_code
+    assert "пользовательских функций не перенесено" not in code
+    assert "sem_transliteration" in code
+    assert "static uint8_t" in code  # тело транслитерированной функции
+    assert "goto L_0x0038;" in code  # обратный переход сохранён
+    loop_body = code.split("void loop() {", 1)[1].split("}")[0]
+    assert "();" in loop_body  # loop() вызывает реальную функцию, не заглушка
+    assert any(i["pattern_id"] == "sem_transliteration" for i in res.idioms)
+    assert code.count("{") == code.count("}")
+
+
+def test_transliterated_blink_and_delay():
+    """Fallback-функция с sbi + счётной задержкой: digitalWrite и аннотация."""
+    def rec(mn, ops, target=None, detail=None):
+        r = {"mnemonic": mn, "operands": ops, "target": target, "memory_effects": []}
+        if detail:
+            r["memory_effects"] = [{"space": "peripheral", "detail": detail}]
+        return r
+
+    class _P:
+        pass
+
+    p = _P()
+    p.mcu_type = "atmega328p"; p.f_cpu = 16_000_000; p.reset_address = 0
+    p.records = {
+        0x0200: rec("sbi", ["0x05", "5"], detail="PORTB"),
+        0x0202: rec("ld", ["r24", "X"]),  # указатель — лифтер откажет всей функции
+        0x0204: rec("ldi", ["r16", "0xFF"]), 0x0206: rec("ldi", ["r17", "0xFF"]),
+        0x0208: rec("subi", ["r16", "1"]), 0x020A: rec("sbci", ["r17", "0"]),
+        0x020C: rec("brne", ["l"], target="0x0208"),
+        0x020E: rec("cbi", ["0x05", "5"], detail="PORTB"),
+        0x0210: rec("rjmp", ["l"], target="0x0200"),
+        0x0000: rec("ret", []),
+    }
+    p.functions = {
+        0x0200: IRFunction(entry=0x0200, name="blink", addresses=list(p.records)[:9]),
+        0x0000: IRFunction(entry=0x0000, name="reset_handler", addresses=[0], is_reset=True),
+    }
+    p.vectors = []
+    b = _blank_bundle()
+    b.api_calls.append({"api": "pinMode", "certainty": "pattern", "pin": 13,
+                        "port": "B", "bit": 5, "mode": "OUTPUT",
+                        "pattern_id": "pin_explorer:DDR", "sites": ["0x0200"]})
+    res = emit_semantic_sketch(b, program=p)
+    code = res.ino_code
+    assert "digitalWrite(13, HIGH);" in code
+    assert "digitalWrite(13, LOW);" in code
+    assert any(i["pattern_id"] == "sem_delay_loop" for i in res.idioms)
+    assert "≈16 мс" in code
+    assert "blink();" in code.split("void loop() {", 1)[1]
