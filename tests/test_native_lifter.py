@@ -8,6 +8,7 @@ push/pop-стек, статичная SRAM, именованные SFR, комп
 """
 import shutil
 import subprocess
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from core.analysis.avr_hardware_defs import get_hardware_defs
 from core.analysis.ir_native_cpp import (
     STATUS_FALLBACK, STATUS_OK, STATUS_PARTIAL, lift_program,
 )
+from core.analysis.ir_program import build_ir_program
 
 
 def _stub(specs, mcu="atmega328p", f_cpu=16_000_000, reset_address=0):
@@ -338,6 +340,43 @@ def test_tail_call_truncates_wider_return():
     result = lift_program(prog)
     assert _statuses(result)["0x0100"]["return_width"] == 1
     assert "return (uint8_t)fn_0x0200();" in result.code
+
+
+MEGA_FIXTURE = Path(__file__).parent / "fixtures" / "ir_mega_switch.asm"
+
+
+def test_covered_ijmp_switch_body_lifts_dispatch_todo():
+    # 0x100 ldi; 0x102 ijmp -> ветви 0x104 (clr) и 0x108 (ser), join 0x10A ret
+    prog = _stub([(0x0100, [
+        ("ldi", ["r24", "0x00"]), ("ijmp", []), ("clr", ["r22"]),
+        ("rjmp", ["0x010A"]), ("ser", ["r22"]), ("ret", []),
+    ])])
+    prog.tables = SimpleNamespace(
+        sites={0x0100: (0x0102, [0x0104, 0x0108])}, calls={}, entries={},
+        unresolved={}, words={}, covered_jumps=lambda: {0x0102})
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_PARTIAL
+    assert "TODO(native): ijmp" in result.code
+    assert "switch по таблице переходов: 2 ветвей (L_0x0104, L_0x0108)" in result.code
+    assert "L_0x0104:" in result.code and "L_0x0108:" in result.code
+
+
+def test_uncovered_ijmp_stays_fallback():
+    prog = _stub([(0x0100, [("ijmp", []), ("ret", [])])])
+    result = lift_program(prog)
+    assert _statuses(result)["0x0100"]["status"] == STATUS_FALLBACK
+    assert "косвенный" in _statuses(result)["0x0100"]["reason"]
+
+
+def test_mega_switch_fixture_helper_not_fallback():
+    prog = build_ir_program(MEGA_FIXTURE.read_text(encoding="utf-8"),
+                            mcu_type="atmega2560", f_cpu=16_000_000)
+    result = lift_program(prog)
+    by_entry = _statuses(result)
+    helper = by_entry["0x01CC"]  # __tablejump2__-хелпер с eijmp по 0x01DA
+    assert helper["status"] != STATUS_FALLBACK
+    assert "TODO(native): eijmp" in result.code
+    assert "switch по таблице переходов" in result.code
 
 
 def test_empty_program_lifts_to_header_only():
