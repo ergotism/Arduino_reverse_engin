@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Optional
 
 from core.analysis.arduino_evidence import GENERATING_CERTAINTIES, EvidenceBundle
+from core.analysis.ir_native_cpp import lift_program
 from core.mcu_profiles import board_fqbn, get_board_preset
 
 EMITTER_GENERATOR = "arduino_emitter"
@@ -67,6 +68,7 @@ def emit_sketch(
     board_id: str = "",
     fqbn: str = "",
     wrap_without_core: bool = False,
+    program: Any = None,
 ) -> SketchEmitResult:
     """Генерирует `.ino` и `native.cpp` строго по доказательствам."""
     bundle = _as_bundle(evidence)
@@ -302,6 +304,17 @@ def emit_sketch(
     ]
     if isr_lines:
         native_lines += isr_lines + [""]
+
+    # --- Native C++ lifter (§8): доказуемые функции — телами, остальные —
+    # комментариями fallback с причиной; статусы пишем в evidence.
+    if program is not None:
+        try:
+            lifted = lift_program(program)
+        except Exception:
+            lifted = None
+        if lifted is not None:
+            bundle.native_status = lifted.statuses
+            native_lines += [""] + lifted.code.rstrip("\n").splitlines() + [""]
 
     return SketchEmitResult(
         ino_code=ino_code,

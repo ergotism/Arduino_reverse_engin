@@ -264,7 +264,8 @@ class ReconstructionPipeline:
         if opts.generate_sketch:
             sketch = emit_sketch(
                 self.evidence, project_name=opts.project_name, board_id=opts.board_id,
-                fqbn=opts.fqbn, wrap_without_core=opts.wrap_sketch_without_core)
+                fqbn=opts.fqbn, wrap_without_core=opts.wrap_sketch_without_core,
+                program=self.program)
             self.report.sketch_status = sketch.status
             if sketch.ino_code is None:
                 self._stage("generate_sketch", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
