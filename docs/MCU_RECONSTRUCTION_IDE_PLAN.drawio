@@ -1,0 +1,913 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net" modified="2026-12-23T00:00:00.000Z" agent="Arena IDE plan" version="24.7.17" type="device">
+  <diagram name="00 · Карта продукта" id="page1">
+    <mxGraphModel dx="1500" dy="850" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3450" pageHeight="1930" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="p1n1" value="MCU Reconstruction IDE · целевая система&lt;br&gt;&lt;font style=&quot;font-size:13px;font-weight:normal&quot;&gt;Один исходный образ → несколько связанных представлений → независимые сборки → доказательства по явно заданному контракту. Не путать диагностику с эквивалентностью.&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="30" y="20" width="3380" height="85" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n2" value="&lt;b&gt;ВХОД&lt;/b&gt;&lt;br&gt;HEX/BIN неизвестной прошивки; при наличии — ELF/MAP/SYM, .ino/.cpp, плата/MCU, F_CPU, схема, библиотечные версии и требования к поведению." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFE8FA;strokeColor=#7656A2;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="40" y="185" width="420" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n3" value="&lt;b&gt;НЕИЗМЕНЯЕМАЯ ОПОРА · есть&lt;/b&gt;&lt;br&gt;Защищённая копия оригинала; SHA-256, карта загруженной Flash, профиль MCU; версионируемый project manifest. Не смешивать исторический дамп с экспериментальной сборкой скетча." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="540" y="185" width="430" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n4" value="&lt;b&gt;Точная ветка · есть&lt;/b&gt;&lt;br&gt;HEX → ASM → проверенная обратная сборка → сравнение побайтной Flash. «Точный C++» содержит asm-блок; это не восстановленный скетч." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1060" y="180" width="440" height="195" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n5" value="&lt;b&gt;Аналитическая ветка · частично&lt;/b&gt;&lt;br&gt;CFG/IR, Xrefs, таблицы, SRAM/I/O, SFR/пины, ELF/ATDF/SVD, сигнатуры core/libgcc; Ghidra/rz-ghidra даёт гипотезы, не доказательства." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1060" y="470" width="440" height="210" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n6" value="&lt;b&gt;ГРАФ ВАРИАНТОВ · требуется&lt;/b&gt;&lt;br&gt;Отдельные и не перезаписывающие друг друга: точный ASM-C++; IR-C++; читаемый I/O-C++; псевдо-C Ghidra; нативный AVR C++; Arduino sketch при доказанной совместимости; вручную редактируемый вариант. Адреса ↔ функции ↔ диапазоны многие-ко-многим, статус и степень уверенности." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1610" y="205" width="460" height="335" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n7" value="&lt;b&gt;Нативный backend · отсутствует&lt;/b&gt;&lt;br&gt;Поэтапная замена ограниченных участков IR → прямой AVR C/C++; остальной исходный код остаётся байт-в-байт только после проверки границ, релокаций и совместимости образа. Инфраструктура подмены функции пока отсутствует; типы, alias, SREG, SP, ISR и аппаратные побочные эффекты. Нельзя просто удалить виртуальный runtime." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2160" y="190" width="440" height="185" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n8" value="&lt;b&gt;IR-C++ · есть, но НЕ финал&lt;/b&gt;&lt;br&gt;r[32], sr, vsp, g_data/g_stack и helpers; отдельный HEX. Для convey15 большой временной разрыв и выбранный I/O FAIL. Не объявлять «работающим скетчем»." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2160" y="455" width="440" height="195" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n9" value="&lt;b&gt;СБОРКА ОТДЕЛЬНЫХ HEX&lt;/b&gt;&lt;br&gt;avr-g++/avr-objcopy либо Arduino CLI для настоящего .ino; свой ELF/HEX/SHA/F_CPU/тулчейн/версия генератора на каждый вариант; лимиты Flash/SRAM." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2700" y="190" width="440" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n10" value="&lt;b&gt;ПРОВЕРКА ПО КОНТРАКТУ&lt;/b&gt;&lt;br&gt;Контракт функции + branch/instruction coverage + отрицательные мутации + независимый replay → полный candidate HEX → same-HEX и original↔candidate two-HEX → схема и железо. Локальное совпадение не даёт глобальный PASS. Отдельно функция, время и покрытие. PASS/FAIL/NOT_VERIFIED." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2700" y="485" width="440" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n11" value="Допуск к применению?&lt;br&gt;Только если подтверждены требования выбранной нагрузки. Компиляция, равенство текста UART или зелёный diagnostic CI ≠ доказательство полной эквивалентности." style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="2720" y="795" width="385" height="195" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n12" value="&lt;b&gt;Выход А: проверяемая замена&lt;/b&gt;&lt;br&gt;Отдельный нативный HEX/C++ с журналом доказательств, ограничениями и явно подтверждёнными I/O-дедлайнами; только после нужных тестов — запись на устройство." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2250" y="1120" width="450" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n13" value="&lt;b&gt;Выход Б: заготовка для разработки&lt;/b&gt;&lt;br&gt;Редактируемый источник с явными непроверенными функциями; не рекламировать как эквивалентную или безопасную к прошивке замену." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2800" y="1130" width="440" height="195" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n14" value="&lt;b&gt;Если дан .ino/.cpp · отдельная ветка&lt;/b&gt;&lt;br&gt;Непосредственная сборка исходника через закреплённые Arduino core/библиотеки. Для convey15 есть экспериментальный source reference, но неизвестна подлинная историческая сборка устройства." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFE8FA;strokeColor=#7656A2;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="40" y="520" width="420" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n15" value="&lt;b&gt;Если дан только HEX&lt;/b&gt;&lt;br&gt;Неизвестны исходный язык, типы, версии core, границы библиотеки/скетча; универсальное восстановление .ino невозможно гарантировать." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;fontColor=#28394C;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="40" y="820" width="420" height="195" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n16" value="&lt;b&gt;КЛЮЧЕВОЙ ПРИНЦИП · разработать&lt;/b&gt;&lt;br&gt;Все виды привязаны к исходным адресам и SHA входов. Для каждой связи: метод, инструмент, границы, confidence, автор/ревизия, доказательство и причина устаревания. Соответствие строк не обязано быть 1:1." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="580" y="790" width="870" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n17" value="&lt;b&gt;ЧЕГО НЕ ДЕЛАТЬ&lt;/b&gt;&lt;br&gt;Не подменять виртуальную машину «удалением» r/vsp; не называть pdg готовым исходником; не выравнивать таймстампы VCD искусственно; не считать тишину неактивного GPIO успешным тестом." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1110" y="1160" width="890" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e18" value="фиксировать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n2" target="p1n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e19" value="байты" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n3" target="p1n4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e20" value="анализ" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n3" target="p1n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e21" value="точный вариант" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n4" target="p1n6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e22" value="гипотезы" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n5" target="p1n6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e23" value="развивать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n6" target="p1n7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e24" value="диагностическая ветка" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n6" target="p1n8">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e25" value="собирать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n7" target="p1n9">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e26" value="собирать отдельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n8" target="p1n9">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e27" value="2 разных HEX" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n9" target="p1n10">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e28" value="доказательства" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n10" target="p1n11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e29" value="контракт выполнен" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n11" target="p1n12">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e30" value="не выполнен" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p1n11" target="p1n13">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e31" value="исходник известен" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p1n14" target="p1n9">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e32" value="только двоичный образ" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p1n15" target="p1n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e33" value="связи и актуальность" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p1n16" target="p1n6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1e34" value="обратная связь: первое расхождение" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p1n10" target="p1n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p1n35" value="&lt;b&gt;Условные обозначения&lt;/b&gt;&lt;br&gt;ЗЕЛЁНЫЙ — реализовано/проверено в ограниченном объёме   •   ЖЁЛТЫЙ — есть, но неполно   •   КРАСНЫЙ — блокер или доказанный FAIL   •   СИНИЙ — план   •   ФИОЛЕТОВЫЙ — внешний/исходный артефакт   •   пунктирная стрелка — необязательное или параллельное влияние" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;fontColor=#28394C;fontSize=13;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="35" y="1670" width="3300" height="65" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="01 · Артефакты и интерфейс" id="page2">
+    <mxGraphModel dx="1500" dy="850" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3490" pageHeight="2450" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="p2n1" value="Варианты, происхождение и UX&lt;br&gt;&lt;font style=&quot;font-size:13px;font-weight:normal&quot;&gt;Переходы между представлениями, версионирование и предотвращение ложного PASS&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="30" y="20" width="3420" height="85" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n2" value="&lt;b&gt;A0 · исходный объект&lt;/b&gt;&lt;br&gt;HEX/BIN, MCU, частота, board, источник (дамп/эксперимент), SHA файла + Flash-map SHA, сегменты EEPROM/bootloader; исходник только read-only backup." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="60" y="175" width="510" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n3" value="&lt;b&gt;A1 · ASM и точный round-trip&lt;/b&gt;&lt;br&gt;Адрес каждой инструкции, байты, code/data ambiguity, векторы, таблицы, relocs; реассемблированный HEX отдельно; exact только после побайтной проверки." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="170" width="510" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n4" value="&lt;b&gt;A2 · IR и AnalysisDB&lt;/b&gt;&lt;br&gt;CFG, вызовы, указатели, данные, ISR, доступы I/O. Слои user &gt; imported &gt; ai &gt; auto, история и provenance для каждого утверждения." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1290" y="160" width="510" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n5" value="&lt;b&gt;A3 · версии C++ (раздельно)&lt;/b&gt;&lt;br&gt;Exact asm-C++; IR virtual-C++; I/O-readable; pdg/ghidra псевдо-C; нативный C++; Arduino sketch — если допустимо. Каждый вариант имеет свой файл и ревизию." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1900" y="155" width="520" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n6" value="&lt;b&gt;A4 · отдельные сборки&lt;/b&gt;&lt;br&gt;Каждый C++/.ino → ELF + HEX + log; toolchain, F_CPU, MCU, флаги, library versions, generator revision, исходные SHA, Flash/SRAM bounds. Нет «общего последнего HEX»." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2530" y="160" width="530" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n7" value="&lt;b&gt;A5 · отчёт версии&lt;/b&gt;&lt;br&gt;Exact image? функция/контекст/ветви/эффекты/мутации? functional verdict? timing verdict? coverage? evidence IDs? статус на каждый канал/сценарий. Одно зелёное испытание не делает все остальные зелёными." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2540" y="470" width="540" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e8" value="дизассемблировать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n2" target="p2n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e9" value="построить" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n3" target="p2n4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e10" value="генерировать и аннотировать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n4" target="p2n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e11" value="компилировать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n5" target="p2n6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e12" value="измерять" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n6" target="p2n7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n13" value="&lt;b&gt;Общая карта соответствий · новая основа&lt;/b&gt;&lt;br&gt;Original Flash byte/word PC ↔ ASM instruction ↔ CFG block ↔ IR operation ↔ функция/строка C++ ↔ emitted ELF PC ↔ наблюдаемое I/O событие. Связи многие-ко-многим; confidence, доказательство, несовпадение, источник данных. DWARF — местоположение, не эксклюзивная цена функции." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="60" y="490" width="2070" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e14" value="SHA-якорь" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n2" target="p2n13">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e15" value="исходные PC" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n3" target="p2n13">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e16" value="исходные диапазоны" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n5" target="p2n13">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e17" value="объяснять трассы" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n13" target="p2n7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n18" value="UI · независимые вкладки / split-view" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="55" y="840" width="1060" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n19" value="&lt;b&gt;ASM / IR / точный ASM-C++&lt;/b&gt;&lt;br&gt;Перейти к исходному адресу, функции, xref; режим только чтения на исходном файле, редактировать только отдельную копию." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="60" y="955" width="500" height="160" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n20" value="&lt;b&gt;Ghidra и нативный C++&lt;/b&gt;&lt;br&gt;Псевдо-C явно «гипотеза»; редактируемый нативный исходник — самостоятельный объект; не затирать IR-C++." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="590" y="955" width="500" height="160" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n21" value="&lt;b&gt;Синхронная навигация&lt;/b&gt;&lt;br&gt;Клик в одном виде выделяет релевантные области других; если связи нет — «неизвестно», если несколько — список. Дифф исходных инструкций, исходников и собранного HEX." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="60" y="1165" width="1030" height="165" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n22" value="Происхождение и устаревание" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="1250" y="840" width="1100" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n23" value="&lt;b&gt;Manifest на каждую операцию&lt;/b&gt;&lt;br&gt;Версия генератора, ревизия инструмента, доказанные входы, выводы, ограничения, тесты, ручные правки и история Git; неизменяемый оригинал." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1250" y="955" width="1070" height="160" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n24" value="&lt;b&gt;Инвалидация&lt;/b&gt;&lt;br&gt;Любая правка ASM/IR/C++/MCU/частоты/зависимости/сценария → связанные сборки и проверки становятся «устарели» до повторного запуска. Сравнивать именно загруженную Flash-карту." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1250" y="1165" width="1070" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n25" value="Состояния и подсказки" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="2490" y="840" width="870" height="75" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n26" value="&lt;b&gt;Статусы без подмены смысла&lt;/b&gt;&lt;br&gt;EXACT_IMAGE · BUILD_OK · OBSERVATIONS_MATCH · DIAGNOSTIC_ONLY · FAIL · NOT_VERIFIED · STALE; не сводить всё к единому «успеху»." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2490" y="955" width="860" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n27" value="&lt;b&gt;Пользовательский маршрут&lt;/b&gt;&lt;br&gt;1. открыть образ → 2. выбрать вопрос → 3. сравнить варианты → 4. выбрать требования → 5. получить отчёт → 6. подтвердить/доработать → 7. только затем прошивать." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2490" y="1170" width="860" height="165" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n28" value="&lt;b&gt;Уже сделано / не потерять при перестройке GUI&lt;/b&gt;&lt;br&gt;Git проекта и ручной rollback; просмотр HEX/строк/энтропии; Xrefs, поиск, подсветка, карта больших ASM/C++; граф вызовов и соседство; комментарии compact/verbose; AI предложения с ревью; SerialDock с COM отдельно от «В I/O-тест»; выбор схемы SimulIDE и защищённое создание её копий. Старый C-скелет из GUI убран, внутренний модуль оставлен для совместимости." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="50" y="1510" width="3300" height="310" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n29" value="&lt;b&gt;Сейчас недостаёт единой архитектуры представлений&lt;/b&gt;&lt;br&gt;Наличие отдельных кнопок и файлов ≠ постоянная синхронизация вариантов. Текущая сборочная свежесть привязана к C++/MCU/F_CPU, но не доказывает версию генератора; псевдо-C и карта I/O не являются самостоятельным подтверждённым HEX." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="50" y="1885" width="3300" height="195" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e30" value="переходы" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n19" target="p2n21">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e31" value="переходы" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n20" target="p2n21">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e32" value="контроль зависимостей" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n23" target="p2n24">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e33" value="STALE" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n24" target="p2n26">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2e34" value="понятное решение" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p2n26" target="p2n27">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p2n35" value="&lt;b&gt;Условные обозначения&lt;/b&gt;&lt;br&gt;ЗЕЛЁНЫЙ — реализовано/проверено в ограниченном объёме   •   ЖЁЛТЫЙ — есть, но неполно   •   КРАСНЫЙ — блокер или доказанный FAIL   •   СИНИЙ — план   •   ФИОЛЕТОВЫЙ — внешний/исходный артефакт   •   пунктирная стрелка — необязательное или параллельное влияние" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;fontColor=#28394C;fontSize=13;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="35" y="2220" width="3300" height="65" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="02 · Нативное восстановление AVR" id="page3">
+    <mxGraphModel dx="1500" dy="850" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3440" pageHeight="2440" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="p3n1" value="Нативный путь: без встроенной виртуальной AVR-машины&lt;br&gt;&lt;font style=&quot;font-size:13px;font-weight:normal&quot;&gt;Сначала доказательство семантики локального участка; затем измерение нового HEX. Не заменяет исходный ASM-якорь.&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="30" y="20" width="3370" height="85" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n2" value="&lt;b&gt;Исходный HEX / exact ASM&lt;/b&gt;&lt;br&gt;Побайтовая Flash, профиль MCU, ISR векторы, code/data, F_CPU; только действительно достижимые пути и явные неопределённости." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="70" y="165" width="460" height="160" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n3" value="&lt;b&gt;Выбрать ограниченный блок&lt;/b&gt;&lt;br&gt;Точка входа/выхода, инструкции, цели переходов, данные, все места вызова, таблицы, потенциальные IRQ; исходные PC и байты закреплены." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="650" y="160" width="500" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n4" value="&lt;b&gt;Подъём семантики&lt;/b&gt;&lt;br&gt;Регистр/флаг/стек/память в SSA-подобные операции; ABI, lifetime и alias; различать аппаратные SFR и SRAM; динамические адреса не угадывать." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1280" y="160" width="520" height="185" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n5" value="Путь безопасен для нативного понижения?&lt;br&gt;Доказаны входное состояние, выходное состояние и все аппаратные эффекты?" style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1930" y="145" width="400" height="195" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n6" value="&lt;b&gt;Сгенерировать нативный C/C++&lt;/b&gt;&lt;br&gt;Прямые AVR операции и данные; без r[32]/vsp/g_stack для доказанного участка; выбрать реализацию ISR и Arduino/standalone ABI." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2450" y="160" width="490" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n7" value="&lt;b&gt;Если нет доказательства — НЕ продвигать в продукт&lt;/b&gt;&lt;br&gt;IR virtual-C++ оставить как диагностическую гипотезу / точный asm-участок только при явно проверенной интеграции. Медленный fallback на том же AVR может нарушать дедлайны." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1930" y="515" width="980" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e8" value="выделить" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n2" target="p3n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e9" value="проанализировать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n3" target="p3n4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e10" value="доказательство" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n4" target="p3n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e11" value="да" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n5" target="p3n6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e12" value="нет" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n5" target="p3n7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n13" value="Параллельные доказательства · объединить до компиляции" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="70" y="500" width="1560" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n14" value="&lt;b&gt;Регистры и флаги&lt;/b&gt;&lt;br&gt;r0..r31, SREG C/Z/N/V/S/H/T/I, liveness и пересечения вызовов; не предполагать, что shared registers можно локализовать." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="70" y="620" width="485" height="215" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n15" value="&lt;b&gt;SRAM / alias / указатели&lt;/b&gt;&lt;br&gt;X/Y/Z, pre/post-increment, PROGMEM/ELPM/RAMPZ, статические и динамические указатели, область данных и стека, trap вне карты." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="590" y="620" width="485" height="215" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n16" value="&lt;b&gt;Прерывания и аппаратное I/O&lt;/b&gt;&lt;br&gt;SP/RETI/CLI/SEI, ISR nesting, timer/UART, порядок чтения UDR и побочные эффекты регистров; все моменты перехвата неизвестны по одной трассе." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1110" y="620" width="490" height="215" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n17" value="&lt;b&gt;Локальный proof gate&lt;/b&gt;&lt;br&gt;Блоковые differential tests исходный AVR ↔ нативный блок: одинаковое начальное состояние, выходные регистры/флаги/SP, записи памяти, упорядоченные I/O-доступы и вызовы; обе стороны каждой достижимой ветви, крайние адреса и ISR. Инструкция покрыта ≠ все входы проверены. См. лист 07." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="680" y="950" width="850" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e18" value="проверить" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p3n14" target="p3n17">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e19" value="проверить" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p3n15" target="p3n17">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e20" value="проверить" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p3n16" target="p3n17">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n21" value="&lt;b&gt;Сборка отдельного ELF/HEX&lt;/b&gt;&lt;br&gt;avr-g++ с точной целью; размер Flash/SRAM, собственная карта символов, exact-Flash DWARF; сравнение digest с родительским вариантом." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1700" y="950" width="540" height="170" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n22" value="Эквивалентность участка + выигрыш достаточны?&lt;br&gt;Никакой «ускорения по DWARF-строкам»." style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="2350" y="935" width="400" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e23" value="собрать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n6" target="p3n21">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e24" value="функция" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n17" target="p3n22">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e25" value="ресурсы" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n21" target="p3n22">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e26" value="нет/неизвестно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n22" target="p3n7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n27" value="&lt;b&gt;Two-HEX полноценный gate&lt;/b&gt;&lt;br&gt;Reference ↔ новый HEX; одинаковая схема/входы; UART, обе активные GPIO, тихие каналы, IRQ, память/SP и временной контракт." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2800" y="955" width="500" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p3e28" value="да" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p3n22" target="p3n27">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n29" value="&lt;b&gt;Что уже испытано · НЕ готовая замена&lt;/b&gt;&lt;br&gt;Guarded data paths, wide-PC/stack, O2/O3, точечные оптимизации: отдельные SHA/HEX и fixtures, но P0/P1/UART остаются FAIL; whole O3 и часть inline-вариантов не поместились во Flash. В выбранном G26 original 14 входов в IR-функцию против 23 у кандидата; ~10 мс дополнительной длительности между первым/последним входами — интервал, не стоимость одной функции. Нельзя обещать решение микроускорением." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="65" y="1300" width="1515" height="360" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n30" value="&lt;b&gt;План итерации нативного backend&lt;/b&gt;&lt;br&gt;(1) выбрать один ограниченный блок/функцию и контракт; (2) покрыть инструкции и обе стороны ветвей, применить негативные мутации и независимый replay; (3) испытать на 328P/Mega fixtures; (4) проверить безопасную интеграцию с исходными байтами и собрать полный отдельный HEX; (5) проверить whole-image I/O/ISR/время, только после этого расширять область. Без автоматического PASS по покрытию. Не использовать специфический текст команды как семантическое условие генератора." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1730" y="1300" width="1560" height="360" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n31" value="&lt;b&gt;Критерии выхода&lt;/b&gt;&lt;br&gt;Сохранение регистров, SRAM и memory-mapped I/O, SREG, virtual/physical SP, периферийных побочных эффектов, всех нужных ISR и трассируемых команд; время — по явному контракту устройства. При неизвестном alias, цели перехода или исходном состоянии статус NOT_VERIFIED, а не PASS." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="80" y="1810" width="3210" height="210" as="geometry" />
+        </mxCell>
+        <mxCell id="p3n32" value="&lt;b&gt;Условные обозначения&lt;/b&gt;&lt;br&gt;ЗЕЛЁНЫЙ — реализовано/проверено в ограниченном объёме   •   ЖЁЛТЫЙ — есть, но неполно   •   КРАСНЫЙ — блокер или доказанный FAIL   •   СИНИЙ — план   •   ФИОЛЕТОВЫЙ — внешний/исходный артефакт   •   пунктирная стрелка — необязательное или параллельное влияние" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;fontColor=#28394C;fontSize=13;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="35" y="2160" width="3220" height="65" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="03 · Верификация и риски" id="page4">
+    <mxGraphModel dx="1500" dy="850" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3450" pageHeight="2630" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="p4n1" value="Лестница доказательств · не путать CI success с equivalence PASS&lt;br&gt;&lt;font style=&quot;font-size:13px;font-weight:normal&quot;&gt;Сценарии / сигналы / допуски выбираются пользователем; отсутствие наблюдения не равно совпадению.&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="30" y="20" width="3380" height="85" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n2" value="&lt;b&gt;V0 · определить контракт&lt;/b&gt;&lt;br&gt;MCU, F_CPU, схема/netlist и pin mapping, startup marker, команды и ошибочные аргументы, ожидаемые уровни/байты, сроки/джиттер, duration, нагрузка, какие каналы обязательны." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="65" y="165" width="530" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n3" value="&lt;b&gt;V1 · статическая целостность&lt;/b&gt;&lt;br&gt;SHA источника/артефактов; Flash-map (не текстовый SHA HEX), бит-в-бит ASM round-trip; vector table, code/data, EEPROM, размер Flash/SRAM." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="685" y="165" width="490" height="215" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n4" value="&lt;b&gt;V2 · unit и независимые fixtures&lt;/b&gt;&lt;br&gt;Синтетические 328P/Mega: ветки, ABI, память, SREG/SP, UART0 RX/TX, таймер/ISR, GPIO; план — полное покрытие инструкций выбранной функции и обеих достижимых сторон ветвей плюс реальные поведенческие мутации. Нынешняя порча JSON проверяет валидатор, не качество тестов функции." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1265" y="160" width="500" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n5" value="&lt;b&gt;V3 · same-HEX повтор&lt;/b&gt;&lt;br&gt;Один образ два изолированных запуска: UART байты/время, VCD, IRQ/PC/SP; проверка инструмента и детерминизма, НЕ сравнение original↔candidate." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1855" y="160" width="465" height="225" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n6" value="&lt;b&gt;V4 · два разных HEX&lt;/b&gt;&lt;br&gt;Одинаковые модель/схема/стимулы; reference vs candidate; selected GPIO edges, UART RX/TX timestamps, VCD, SP, IRQ, quiet channels. SHA обоих образов и входов." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2410" y="160" width="480" height="225" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n7" value="&lt;b&gt;V5 · железо&lt;/b&gt;&lt;br&gt;Настоящая плата/нагрузка, scope/logic analyzer, двигатели/драйверы, питание, безопасность, EEPROM/fuses/bootloader; обязательный откат и контроль риска." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2990" y="165" width="395" height="225" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e8" value="gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n2" target="p4n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e9" value="gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n3" target="p4n4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e10" value="gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n4" target="p4n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e11" value="gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n5" target="p4n6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e12" value="gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n6" target="p4n7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n13" value="&lt;b&gt;Ветви результата&lt;/b&gt;&lt;br&gt;EXACT_IMAGE — только Flash. FUNCTIONAL_MATCH — лишь названные наблюдения. TIMING_MATCH — только с конкретным допуском. FAIL — измеренное нарушение. NOT_VERIFIED — не хватило входов/сигналов/схемы/ресурсов/инструментов. STALE — вход или код изменён." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="80" y="525" width="1520" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n14" value="&lt;b&gt;Границы модели&lt;/b&gt;&lt;br&gt;Managed SimulIDE SR2 — отдельная сборка для выбранных AVR; digital I/O и UART0 не моделируют автоматически механику RAMPS, TMC2209/SSD2505, все Servo/таймерные эффекты. simavr — внешний инструмент. Схема пользователя должна быть явной." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1750" y="520" width="1540" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n15" value="Ранний старт и команды" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="75" y="860" width="1040" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n16" value="&lt;b&gt;Ограничение готовности&lt;/b&gt;&lt;br&gt;RXEN0 и печатный startup marker подтверждаются у обоих HEX; LF baseline — не универсально инертный зонд. Ранний ввод до готовности давал иной UART-поток; поздний post-ready текст выбранных команд совпал." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="75" y="985" width="1030" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n17" value="Порты и времена" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="1210" y="860" width="1040" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n18" value="&lt;b&gt;Подтверждённый FAIL&lt;/b&gt;&lt;br&gt;Продукт: G26 P0/D38 и P1/D56 запаздывают ~14.5–14.8 мс; I6/G5 первый TX ~5.825/16.5065 мс; допуск теста 20 мкс. Для выбранного UART потока 113/113 TX вне допуска. Это НЕ универсальный допуск всем устройствам." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1210" y="985" width="1030" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n19" value="Покрытие и causality" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="2350" y="860" width="950" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n20" value="&lt;b&gt;Чего не доказано&lt;/b&gt;&lt;br&gt;Все G/I-коды, обе оси во всех состояниях, STEP/DIR импульсы, Servo, homing/концевики, периферийные side effects, реальные детали ISR, RAM/heap-коллизии, физическая механика. Совпавшие UART байты ≠ источник ответа или полная функция." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2350" y="985" width="950" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n21" value="&lt;b&gt;План GPIO/моторы&lt;/b&gt;&lt;br&gt;Тестовые inputs: EN/STEP/DIR обеих осей, pulse width/frequency/jitter, ошибки и одновременные команды; выбранный output должен быть активен. Отдельные модели драйверов и платы, затем аппаратные измерения." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="80" y="1370" width="1040" height="225" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n22" value="&lt;b&gt;План UART/ввод&lt;/b&gt;&lt;br&gt;Не только текст: время каждой TX записи, приём и UDR-read, RX ISR, startup readiness, UART baud, overflow/overrun, ошибочные и длинные строки, независимая команда→ответ связь." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1210" y="1370" width="1050" height="225" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n23" value="&lt;b&gt;План ISR/память&lt;/b&gt;&lt;br&gt;Timer0/Servo/watchdog, ISR overlap, SREG/I, physical+virtual SP, volatile/alias, периферия; отдельные задания на неблагоприятные моменты входа IRQ. Снимок PC — не доказательство path equivalence." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2350" y="1370" width="960" height="225" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n24" value="&lt;b&gt;Правило допустимости вывода&lt;/b&gt;&lt;br&gt;PASS по варианту допускается лишь на указанном контракте при полных входах/выходах, нужных active edges и fresh HEX; «диагностический SUCCESS», тихий pin, exact ASM, успешная сборка, совпавший UART-текст либо одно наблюдение startup НЕ меняют общий FAIL/NOT_VERIFIED." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="70" y="1775" width="3250" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e25" value="измерения" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n6" target="p4n13">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e26" value="ограничения" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p4n14" target="p4n20">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e27" value="готовность" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n16" target="p4n22">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e28" value="проверить оси" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n18" target="p4n21">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e29" value="добавить модели" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n20" target="p4n23">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e30" value="активные линии" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n21" target="p4n24">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e31" value="полные TX" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n22" target="p4n24">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4e32" value="IRQ/память" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p4n23" target="p4n24">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p4n33" value="&lt;b&gt;Условные обозначения&lt;/b&gt;&lt;br&gt;ЗЕЛЁНЫЙ — реализовано/проверено в ограниченном объёме   •   ЖЁЛТЫЙ — есть, но неполно   •   КРАСНЫЙ — блокер или доказанный FAIL   •   СИНИЙ — план   •   ФИОЛЕТОВЫЙ — внешний/исходный артефакт   •   пунктирная стрелка — необязательное или параллельное влияние" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;fontColor=#28394C;fontSize=13;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="35" y="2330" width="3260" height="65" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="04 · Модули и незакрытые задачи" id="page5">
+    <mxGraphModel dx="1500" dy="850" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3490" pageHeight="2510" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="p5n1" value="Модули IDE · текущие ограничения и целевые изменения&lt;br&gt;&lt;font style=&quot;font-size:13px;font-weight:normal&quot;&gt;Эти дорожки могут развиваться параллельно; общий барьер — provenance + контракты и запрет ложного PASS.&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="30" y="20" width="3420" height="85" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n2" value="&lt;b&gt;HEX/проект/железо&lt;/b&gt;&lt;br&gt;Параллельный поток работ" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFE8FA;strokeColor=#7656A2;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="55" y="140" width="410" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n3" value="&lt;b&gt;Текущее состояние&lt;/b&gt;&lt;br&gt;Есть: backup read-only, SHA, dump/flash AVR, bootloader guard, Git проекта." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="520" y="140" width="1280" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n4" value="&lt;b&gt;Дальше / критерий&lt;/b&gt;&lt;br&gt;Нужно: versioned artifact graph; сравнение с настоящим дампом, EEPROM/fuses, безопасный hardware rollout; не обещать соответствие экспериментальному reference." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1870" y="140" width="1430" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e5" value="есть" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n2" target="p5n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e6" value="закрыть ограничения" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n3" target="p5n4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n7" value="&lt;b&gt;Бэкенды и MCU&lt;/b&gt;&lt;br&gt;Параллельный поток работ" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFE8FA;strokeColor=#7656A2;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="55" y="390" width="410" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n8" value="&lt;b&gt;Текущее состояние&lt;/b&gt;&lt;br&gt;Есть: AVR битовый round-trip; ARM/RISC-V/TriCore/PPC read-only; профили MCU, ATDF/SVD." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="520" y="390" width="1280" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n9" value="&lt;b&gt;Дальше / критерий&lt;/b&gt;&lt;br&gt;Нужно: безопасно расширять по архитектурам отдельно; не экстраполировать AVR генератор и SimulIDE верификацию на прочие MCU." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1870" y="390" width="1430" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e10" value="есть" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n7" target="p5n8">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e11" value="закрыть ограничения" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n8" target="p5n9">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n12" value="&lt;b&gt;Анализ / IR / Ghidra&lt;/b&gt;&lt;br&gt;Параллельный поток работ" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFE8FA;strokeColor=#7656A2;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="55" y="640" width="410" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n13" value="&lt;b&gt;Текущее состояние&lt;/b&gt;&lt;br&gt;Есть: CFG, Xrefs, SRAM/SFR, signatures, Rizin/Ghidra импорт, AI слои." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="520" y="640" width="1280" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n14" value="&lt;b&gt;Дальше / критерий&lt;/b&gt;&lt;br&gt;Нужно: межпроцедурный alias, неизвестные indirect targets, code/data, уверенность; псевдо-C и сигнатуры считать гипотезами." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1870" y="640" width="1430" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e15" value="есть" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n12" target="p5n13">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e16" value="закрыть ограничения" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n13" target="p5n14">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n17" value="&lt;b&gt;Генераторы / Arduino&lt;/b&gt;&lt;br&gt;Параллельный поток работ" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFE8FA;strokeColor=#7656A2;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="55" y="890" width="410" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n18" value="&lt;b&gt;Текущее состояние&lt;/b&gt;&lt;br&gt;Есть: exact asm-C++; IR virtual-C++; I/O-readable; для данного .ino отдельная Arduino CLI сборка." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="520" y="890" width="1280" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n19" value="&lt;b&gt;Дальше / критерий&lt;/b&gt;&lt;br&gt;Нужно: нативный backend + безопасная подмена функции с исходными байтами вне неё (relocations, trampolines, векторы, память и Flash limits); отдельный .ino backend лишь при Arduino-совместимости; неизвестная семантика → отказ." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1870" y="890" width="1430" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e20" value="есть" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n17" target="p5n18">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e21" value="закрыть ограничения" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n18" target="p5n19">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n22" value="&lt;b&gt;Редакторы / навигация&lt;/b&gt;&lt;br&gt;Параллельный поток работ" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFE8FA;strokeColor=#7656A2;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="55" y="1140" width="410" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n23" value="&lt;b&gt;Текущее состояние&lt;/b&gt;&lt;br&gt;Есть: ASM/C++ редакторы, скелеты, grep/Xrefs, overview, граф, Git, UART dock." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="520" y="1140" width="1280" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n24" value="&lt;b&gt;Дальше / критерий&lt;/b&gt;&lt;br&gt;Нужно: параллельные варианты, карта переходов, версии/доказательства и сохранение редактируемого кода без перезаписи." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1870" y="1140" width="1430" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e25" value="есть" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n22" target="p5n23">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e26" value="закрыть ограничения" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n23" target="p5n24">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n27" value="&lt;b&gt;SimulIDE / I/O / CI&lt;/b&gt;&lt;br&gt;Параллельный поток работ" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFE8FA;strokeColor=#7656A2;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="55" y="1390" width="410" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n28" value="&lt;b&gt;Текущее состояние&lt;/b&gt;&lt;br&gt;Есть: pinned SR2 328P/2560, UART0/digital VCD, два HEX, CI smoke, fixtures, PC/IRQ/SP." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="520" y="1390" width="1280" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n29" value="&lt;b&gt;Дальше / критерий&lt;/b&gt;&lt;br&gt;Нужно: контракт функции и наблюдаемых каналов, branch/instruction coverage выбранной функции, негативные мутации поведения, независимый replay, реальная модель устройства/board tests; отделять успех workflow от FAIL результата." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1870" y="1390" width="1430" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e30" value="есть" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n27" target="p5n28">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e31" value="закрыть ограничения" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n28" target="p5n29">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n32" value="&lt;b&gt;Качество / UX / документация&lt;/b&gt;&lt;br&gt;Параллельный поток работ" style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#EFE8FA;strokeColor=#7656A2;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="55" y="1640" width="410" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n33" value="&lt;b&gt;Текущее состояние&lt;/b&gt;&lt;br&gt;Есть: тесты, CI, i18n RU/EN, темы, ленивый рендер графа, карта файлов." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="520" y="1640" width="1280" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n34" value="&lt;b&gt;Дальше / критерий&lt;/b&gt;&lt;br&gt;Нужно: профилировать запуск/память на ПК, исправить README drift (старый C-скелет/Rizin), добавить лицензию, выпускные регрессии и ясные статусы." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1870" y="1640" width="1430" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e35" value="есть" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n32" target="p5n33">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e36" value="закрыть ограничения" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p5n33" target="p5n34">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n37" value="&lt;b&gt;Общее соединение потоков&lt;/b&gt;&lt;br&gt;Кандидат нельзя продвигать по одному модулю: связывание вариантов + versioned build + выбранный функциональный/временной контракт + активные I/O каналы + аппаратные ограничения должны соответствовать ОДНОМУ свежему HEX." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="220" y="1950" width="2900" height="175" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e38" value="интеграция" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p5n19" target="p5n37">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e39" value="интеграция" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p5n24" target="p5n37">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5e40" value="интеграция" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p5n29" target="p5n37">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p5n41" value="&lt;b&gt;Условные обозначения&lt;/b&gt;&lt;br&gt;ЗЕЛЁНЫЙ — реализовано/проверено в ограниченном объёме   •   ЖЁЛТЫЙ — есть, но неполно   •   КРАСНЫЙ — блокер или доказанный FAIL   •   СИНИЙ — план   •   ФИОЛЕТОВЫЙ — внешний/исходный артефакт   •   пунктирная стрелка — необязательное или параллельное влияние" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;fontColor=#28394C;fontSize=13;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="35" y="2280" width="3300" height="65" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="05 · Roadmap и параллельность" id="page6">
+    <mxGraphModel dx="1500" dy="850" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3520" pageHeight="2580" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="p6n1" value="План этапов и зависимости&lt;br&gt;&lt;font style=&quot;font-size:13px;font-weight:normal&quot;&gt;Синяя стрелка = нужно завершить до следующего gate; пунктир = поток идёт параллельно. Переходы основаны на критериях, не на календарной дате.&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="30" y="20" width="3450" height="85" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n2" value="&lt;b&gt;P0 · согласовать базу&lt;/b&gt;&lt;br&gt;Безопасно сверить локальные файлы с удалённым PR/рабочей веткой без потери изменений; зафиксировать текущий функционал, артефакты и статусы. Синхронизировать README и реестр ограничений." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="75" y="190" width="590" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n3" value="Gate 0&lt;br&gt;Ничего не потеряно; исходники и вердикты идентифицированы." style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="785" y="200" width="330" height="180" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e4" value="проверка" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n2" target="p6n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n5" value="&lt;b&gt;P1A · вариантность&lt;/b&gt;&lt;br&gt;Модель artifacts + source address map + provenance + статус STALE; отдельные версии C++/ASM/Ghidra/скетч; UI переходы many-to-many." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1210" y="145" width="600" height="250" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n6" value="&lt;b&gt;P1B · контракты I/O&lt;/b&gt;&lt;br&gt;Согласовать по каналам команды, уровни, дедлайны, coverage, readiness, ISR и hardware load. Обновить fail-closed reports и negative tests." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1210" y="495" width="600" height="250" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n7" value="&lt;b&gt;P1C · инструменты анализа&lt;/b&gt;&lt;br&gt;Rizin/Ghidra предложения, lib/core recognition, ELF exact-Flash maps, code/data ambiguity, cross-function liveness. Только как гипотезы." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1210" y="845" width="600" height="250" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e8" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n3" target="p6n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e9" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n3" target="p6n6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e10" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n3" target="p6n7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n11" value="Gate 1&lt;br&gt;Свежие варианты и тестовые требования привязаны к исходному HEX. Неизвестное → NOT_VERIFIED." style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1960" y="355" width="350" height="270" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e12" value="согласовать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n5" target="p6n11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e13" value="согласовать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n6" target="p6n11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e14" value="согласовать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n7" target="p6n11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n15" value="&lt;b&gt;P2A · нативный AVR блок&lt;/b&gt;&lt;br&gt;Контракт одной функции/блока → дифференциальные тесты и coverage/mutation gate → прямой C/C++ → безопасная интеграция с неизменными исходными байтами → отдельный ELF/HEX; SP/flags/ISR/I/O, Flash/SRAM." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2450" y="145" width="640" height="280" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n16" value="&lt;b&gt;P2B · источники известны&lt;/b&gt;&lt;br&gt;Если пользователь дал .ino — отдельный source build, pinned core/libs, сравнение с настоящим дампом если он доступен. Не «декомпиляция»." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2450" y="535" width="640" height="255" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n17" value="&lt;b&gt;P2C · схема и fixtures&lt;/b&gt;&lt;br&gt;Две оси, STEP/DIR, Servo, limit switches, ошибочные команды, ISR, нагрузка; затем физический стенд/осциллограф." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2450" y="900" width="640" height="255" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e18" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n11" target="p6n15">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e19" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n11" target="p6n16">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e20" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n11" target="p6n17">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n21" value="Gate 2 · отдельный candidate&lt;br&gt;На новом полном HEX: зафиксированы границы функции, инструкции/ветви/мутации/повтор, исходные байты вне разрешённых патчей и ресурсные пределы; затем отдельный whole-image I/O/timing gate. Локальная проверка ≠ выпуск." style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1010" y="1350" width="490" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e22" value="нужен нативный вариант" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n15" target="p6n21">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e23" value="валидная модель" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n17" target="p6n21">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e24" value="спецификация" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p6n6" target="p6n21">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n25" value="&lt;b&gt;P3 · расширять только при доказательстве&lt;/b&gt;&lt;br&gt;Расширять покрытие блоков и периферии, проверять все команды, обе оси, UART и IRQ, ручную правку/регрессию. Если fail — возврат к семантике, НЕ к VCD tuning." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1720" y="1365" width="625" height="240" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e26" value="продолжить / исправить" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n21" target="p6n25">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n27" value="Gate 3 · выпуск&lt;br&gt;Названные функциональные/временные критерии + покрытие + ресурсные ограничения + реальный стенд для опасной нагрузки." style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="2590" y="1380" width="460" height="210" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e28" value="допуск" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n25" target="p6n27">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n29" value="&lt;b&gt;Итог 1 · подтверждённая версия&lt;/b&gt;&lt;br&gt;Можно применять только в границах доказанного сценария, MCU, схемы и аппаратной нагрузки; записать в release manifest." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1800" y="1850" width="620" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n30" value="&lt;b&gt;Итог 2 · честная заготовка&lt;/b&gt;&lt;br&gt;Не прошивать как эквивалентную; сохранять связи, несовпадения и места ручной доработки." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2550" y="1850" width="630" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e31" value="выполнено" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n27" target="p6n29">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6e32" value="FAIL / неполно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p6n27" target="p6n30">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n33" value="&lt;b&gt;Приоритет и запрет ложного оптимизма&lt;/b&gt;&lt;br&gt;Сейчас P0 и P1 → ограниченный P2A. Контрольное convey15 не означает поддержку всех чужих HEX. Узкие O2/O3/guarded trials не устранили ~14 мс GPIO. На изменение продукта — только после независимой семантики и two-HEX." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="55" y="1825" width="1330" height="220" as="geometry" />
+        </mxCell>
+        <mxCell id="p6n34" value="&lt;b&gt;Условные обозначения&lt;/b&gt;&lt;br&gt;ЗЕЛЁНЫЙ — реализовано/проверено в ограниченном объёме   •   ЖЁЛТЫЙ — есть, но неполно   •   КРАСНЫЙ — блокер или доказанный FAIL   •   СИНИЙ — план   •   ФИОЛЕТОВЫЙ — внешний/исходный артефакт   •   пунктирная стрелка — необязательное или параллельное влияние" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;fontColor=#28394C;fontSize=13;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="35" y="2340" width="3350" height="65" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="06 · Требования к готовому результату" id="page7">
+    <mxGraphModel dx="1500" dy="850" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3460" pageHeight="2380" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="p7n1" value="Acceptance checklist · что именно можно считать сделанным&lt;br&gt;&lt;font style=&quot;font-size:13px;font-weight:normal&quot;&gt;Отдельные результаты: точное представление, редактируемая заготовка, нативный кандидат, пригодный к применению HEX.&lt;/font&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="30" y="20" width="3380" height="85" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n2" value="&lt;b&gt;C1 · входной образ&lt;/b&gt;&lt;br&gt;Source SHA, loaded Flash-map SHA, MCU/F_CPU, EEPROM/fuses/bootloader и происхождение дампа; исторический образ ≠ экспериментальная Arduino-сборка." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="100" y="150" width="2040" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n3" value="&lt;b&gt;C2 · точный round-trip&lt;/b&gt;&lt;br&gt;Дизассемблирование/сборка сохраняют карту Flash, код/данные и векторы в заявленных пределах; одна только другая сериализация Intel HEX не считается расхождением." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="100" y="425" width="2040" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p7e4" value="следующий gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p7n2" target="p7n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n5" value="&lt;b&gt;C3 · привязка видов&lt;/b&gt;&lt;br&gt;Для каждого исходного PC явно известны соответствующие ASM/IR/C++ диапазоны или статус «нет надёжной связи»; редактирование инвалидирует зависимый ELF/HEX/отчёт." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="100" y="700" width="2040" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p7e6" value="следующий gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p7n3" target="p7n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n7" value="&lt;b&gt;C4 · нативное состояние&lt;/b&gt;&lt;br&gt;У выбранной функции на указанных входных состояниях совпадают r/flags/SREG/SP/SRAM, порядок I/O и вызовов/ISR; покрытие инструкций и ветвей плюс негативные мутации и независимый replay. Alias и неизвестные IRQ не маскировать. Это не доказательство для всех входов." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="100" y="975" width="2040" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p7e8" value="следующий gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p7n5" target="p7n7">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n9" value="&lt;b&gt;C5 · ресурсы и сборка&lt;/b&gt;&lt;br&gt;Свой ELF/HEX, точные исходники, версия инструментов, Flash/SRAM + stack/heap margin, неизменность испытанного образа, нет переполнения." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="100" y="1250" width="2040" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p7e10" value="следующий gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p7n7" target="p7n9">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n11" value="&lt;b&gt;C6 · контракт I/O&lt;/b&gt;&lt;br&gt;Активные outputs, UART TX/RX, обе оси, ошибки ввода, startup, таймеры, заданные допуски, VCD и физический тест; неполный канал → NOT_VERIFIED." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="100" y="1525" width="2040" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p7e12" value="следующий gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p7n9" target="p7n11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n13" value="&lt;b&gt;C7 · понятный выпуск&lt;/b&gt;&lt;br&gt;У каждого варианта видны OK/FAIL/NOT_VERIFIED/STALE, ограничения симулятора и железа, версии исходного дампа и зависимостей. Не использовать diagnostic SUCCESS как «эквивалентен»." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="100" y="1800" width="2040" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p7e14" value="следующий gate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;" edge="1" parent="1" source="p7n11" target="p7n13">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n15" value="&lt;b&gt;Открытый дефект: convey15 I/O&lt;/b&gt;&lt;br&gt;Для текущего продукта на выбранном сценарии EN P0/P1 ~14.5–14.8 мс позднее, I6/G5 TX ~5.825/16.5065 мс позднее. Текст выбранного UART совпал, но timing FAIL." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2390" y="280" width="900" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n16" value="&lt;b&gt;Открытое покрытие&lt;/b&gt;&lt;br&gt;Неизвестный оригинальный бинарник устройства и его библиотеки, RAMPS/механика, STEP/DIR/Servo/концевики и все G/I-коды. Сырые снимки PC нельзя попарно считать эквивалентным состоянием." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2390" y="665" width="900" height="285" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n17" value="&lt;b&gt;Нет универсального авто-восстановления .ino&lt;/b&gt;&lt;br&gt;Декомпилятор возвращает псевдо-C, не исторический исходник. Из одного HEX нельзя гарантировать типы, библиотечные версии и точное поведение при всех входах. Восстановление — итерация с явными доказательствами." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;fontColor=#28394C;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="2390" y="1110" width="900" height="280" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n18" value="&lt;b&gt;Следующий практический срез&lt;/b&gt;&lt;br&gt;Provenance/контракт → один нативный AVR блок с проверенной семантикой → branch/instruction coverage, мутации реализации и replay → безопасная функция в полном отдельном HEX → two-HEX и стенд. При провале gate — оставить оригинал/NOT_VERIFIED." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2390" y="1580" width="900" height="285" as="geometry" />
+        </mxCell>
+        <mxCell id="p7n19" value="&lt;b&gt;Условные обозначения&lt;/b&gt;&lt;br&gt;ЗЕЛЁНЫЙ — реализовано/проверено в ограниченном объёме   •   ЖЁЛТЫЙ — есть, но неполно   •   КРАСНЫЙ — блокер или доказанный FAIL   •   СИНИЙ — план   •   ФИОЛЕТОВЫЙ — внешний/исходный артефакт   •   пунктирная стрелка — необязательное или параллельное влияние" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;fontColor=#28394C;fontSize=13;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;dashed=1;" vertex="1" parent="1">
+          <mxGeometry x="35" y="2200" width="3310" height="65" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram name="07 · Поэтапная замена функции" id="page8">
+    <mxGraphModel dx="1500" dy="850" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="3540" pageHeight="2730" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="p8n1" value="&lt;b&gt;Одна функция за раз · проверка по примерам и поэтапная интеграция&lt;/b&gt;&lt;br&gt;ЦЕЛЕВОЙ ПРОЦЕСС, НЕ СУЩЕСТВУЮЩИЙ ПРОДУКТОВЫЙ BACKEND. Ограниченные тесты ≠ формальное доказательство или безопасность реального устройства." style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="30" y="20" width="3470" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n2" value="&lt;b&gt;R0 · закрепить образ&lt;/b&gt;&lt;br&gt;Original Flash-map SHA, MCU/F_CPU, схема, исходные PC/векторы, размер Flash/SRAM, baseline I/O. Исходный образ не переписывается." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E2F3E8;strokeColor=#36815B;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="60" y="180" width="430" height="185" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n3" value="&lt;b&gt;R1 · выбрать одну функцию&lt;/b&gt;&lt;br&gt;Входы/выходы, непрямые вызовы, таблицы, external call targets, ISR, возможная реентерабельность, region alias. Неизвестная граница = отказаться от подмены." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="600" y="180" width="455" height="185" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n4" value="&lt;b&gt;R2 · контракт состояния и эффектов&lt;/b&gt;&lt;br&gt;Полный вход: регистры, flags, SP, SRAM и IO, периферия/таймер/IRQ. Выход: возврат, память, последовательность MMIO и вызовов, исключения; сравнивать и порядок, и время там, где это требуется." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1170" y="170" width="490" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n5" value="&lt;b&gt;R3 · TEST_READY?&lt;/b&gt;&lt;br&gt;Планируемый gate: исходные байты в чистых изолированных прогонах покрывают все достижимые инструкции и обе стороны каждого условного перехода/switch. Открытый вызов или непокрытая ветвь → NOT_VERIFIED." style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1780" y="170" width="450" height="215" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n6" value="&lt;b&gt;R4 · локальная нативная реализация&lt;/b&gt;&lt;br&gt;Прямой AVR C/C++ для участка. Остальной образ исходный только при поддержке linker/relocation и правильных границах; до этой инфраструктуры — только отдельные тестовые образы." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2390" y="175" width="470" height="200" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e7" value="выбрать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n2" target="p8n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e8" value="определить" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n3" target="p8n4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e9" value="подготовить" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n4" target="p8n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e10" value="да" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n5" target="p8n6">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n11" value="&lt;b&gt;Нет → сохранить original&lt;/b&gt;&lt;br&gt;Не маскировать неизвестные ветви/вызовы заглушками. Пробовать другие входы или меньший участок; недопустимые предположения → NOT_VERIFIED, не PASS." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2950" y="185" width="490" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e12" value="нет" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n5" target="p8n11">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n13" value="&lt;b&gt;Параллельно A · независимые входы&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="40" y="490" width="1030" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n14" value="&lt;b&gt;Контрольный набор состояний&lt;/b&gt;&lt;br&gt;Границы значений и адресов, обе ветви, switch, разные ISR-моменты, входы через реальные команды и искусственные fixtures; одинаковые reset/stimuli для original и кандидата." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="60" y="600" width="1000" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n15" value="&lt;b&gt;Параллельно B · наблюдение оригинала&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="1180" y="490" width="1070" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n16" value="&lt;b&gt;PC/ветви/эффекты&lt;/b&gt;&lt;br&gt;Снять траекторию original: выполненные инструкции, исходы ветвей, записи памяти, последовательность MMIO/вызовов, регистры/флаги и SP. Нулевой остаток PC в окне ≠ покрытие всей функции." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1195" y="600" width="1040" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n17" value="&lt;b&gt;Параллельно C · прибор и сборка&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#263953;strokeColor=#263953;fontColor=#FFFFFF;fontSize=22;fontStyle=1;align=left;verticalAlign=middle;spacingLeft=18;" vertex="1" parent="1">
+          <mxGeometry x="2360" y="490" width="1070" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n18" value="&lt;b&gt;Изолированный исполнитель + версии&lt;/b&gt;&lt;br&gt;AVR/SimulIDE или независимый AVR fixture для локальной пробы (не утверждать Unicorn для AVR); аттестованные ISA, SHA original/candidate, карта адресов, runner и схема. Stub/неподдержанный эффект → отказ." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2375" y="600" width="1030" height="205" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e19" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n3" target="p8n14">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e20" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n2" target="p8n16">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e21" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n4" target="p8n18">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e22" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n14" target="p8n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e23" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n16" target="p8n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e24" value="параллельно" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n18" target="p8n5">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n25" value="&lt;b&gt;R5 · differential tests&lt;/b&gt;&lt;br&gt;При одинаковых начальных состояниях сравнить return/regs/SREG/SP, memory-write set+values, упорядоченные MMIO/вызовы, состояние периферии. Маскировать лишь явно несущественное контракту." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="90" y="935" width="610" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n26" value="&lt;b&gt;R6 · coverage gate&lt;/b&gt;&lt;br&gt;Все инструкции и обе стороны каждой достижимой ветви/switch — в original и проверенном соответствии с candidate. Отчёт о недостижимых ветках с обоснованием; счетчик PC в одном окне недостаточен." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="850" y="935" width="610" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n27" value="&lt;b&gt;R7 · мутационная чувствительность&lt;/b&gt;&lt;br&gt;Менять ПОВЕДЕНИЕ кандидата: знак ветки, адрес/значение/порядок MMIO, возврат, флаг, SP. Каждый тестируемый дефект должен быть пойман. Порча JSON проверяет только валидатор." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1610" y="935" width="610" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n28" value="&lt;b&gt;R8 · независимый replay&lt;/b&gt;&lt;br&gt;Чистый повтор original bytes и candidate в новых запусках, сверка входов/версий/логов/фронтов и результатов. Не перечитывать лишь сохранённый отчёт как новый эксперимент." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2370" y="935" width="610" height="230" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e29" value="проверять" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n6" target="p8n25">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e30" value="проверять" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n6" target="p8n26">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e31" value="проверять" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n6" target="p8n27">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e32" value="проверять" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n6" target="p8n28">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n33" value="&lt;b&gt;Gate L · AND всех четырёх&lt;/b&gt;&lt;br&gt;R5 ∧ R6 ∧ R7 ∧ R8 с полным контрактом, без stub, truncation и неизвестного alias. Только «совпало на проверенных входах». Любой FAIL/NOT_VERIFIED → назад к R1–R4." style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="1350" y="1265" width="570" height="210" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e34" value="AND" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n25" target="p8n33">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e35" value="AND" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n26" target="p8n33">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e36" value="AND" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n27" target="p8n33">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e37" value="AND" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n28" target="p8n33">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e38" value="нет: сузить/пополнить тесты" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n33" target="p8n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n39" value="&lt;b&gt;R9 · безопасная интеграция&lt;/b&gt;&lt;br&gt;Только после gate L: trampoline/relocations, ABI, векторы и ISR, абсолютные адреса, PROGMEM/данные, стек, bootloader и свободная Flash. Сверить исходные байты ВНЕ явно разрешённых изменений; fallback должен работать." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FDE4E1;strokeColor=#C75047;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="70" y="1640" width="580" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n40" value="&lt;b&gt;R10 · полный новый образ&lt;/b&gt;&lt;br&gt;Каждый шаг = свой ELF/HEX/SHA + manifest замены и точная diff-карта; исходный код сохраняется лишь там, где это фактически доказано. Flash/SRAM/stack/resource gates." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="800" y="1640" width="565" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n41" value="&lt;b&gt;R11 · whole-image two-HEX&lt;/b&gt;&lt;br&gt;Та же схема, MCU и входы; активные GPIO, UART RX/TX, VCD, IRQ и память, проверка времени с заданным допуском и negative controls. Любой новый фронт или timing FAIL сохраняется." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1510" y="1640" width="570" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n42" value="&lt;b&gt;R12 · внешний стенд&lt;/b&gt;&lt;br&gt;Схема драйверов, питание/нагрузка, STEP/DIR, Servo/концевики; logic analyzer, безопасный rollback. SimulIDE не доказывает безопасность на железе." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#E6F0FF;strokeColor=#3D72B5;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="2230" y="1640" width="535" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n43" value="&lt;b&gt;Gate G · решение&lt;/b&gt;&lt;br&gt;Принять только в границах доказанного контрактом и конфигурацией; иначе документированный частичный кандидат без обещания эквивалентности." style="rhombus;whiteSpace=wrap;html=1;fillColor=#E4F5F2;strokeColor=#278B82;fontColor=#1C3348;fontSize=14;fontStyle=1;align=center;verticalAlign=middle;" vertex="1" parent="1">
+          <mxGeometry x="2925" y="1640" width="490" height="245" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e44" value="локальный gate пройден" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n33" target="p8n39">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e45" value="собрать" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n39" target="p8n40">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e46" value="проверить" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n40" target="p8n41">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e47" value="требуется модель/стенд" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n41" target="p8n42">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e48" value="доказательства" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;" edge="1" parent="1" source="p8n42" target="p8n43">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e49" value="FAIL: причина / новый срез" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n41" target="p8n3">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n50" value="&lt;b&gt;Опционально · translation validation / CBMC / SMT · НЕ реализовано&lt;/b&gt;&lt;br&gt;Можно доказать ограниченный блок при одинаковых preconditions и полной ISA/MMIO-модели. Композиция требует совпадения контрактов между блоками, охвата прерываний, динамических адресов, границ управления и времени. Даже локальная формула не заменяет проверку полного образа и физического устройства." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="75" y="2070" width="1530" height="270" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n51" value="&lt;b&gt;Что реально есть сейчас · не завышать статус&lt;/b&gt;&lt;br&gt;Есть bit-exact ASM, IR virtual-C++, two-HEX SimulIDE, same-HEX replay, selected VCD/UART/PC/IRQ/SP, fixtures и тесты порчи отчётов. НЕТ штатной функции R3–R10, общего упорядоченного MMIO/memory контракта, полной branch-coverage и поведенческих мутаций, SMT/CBMC. G26 GPIO/UART timing FAIL сохраняется." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#FFF1CE;strokeColor=#BE8423;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="1780" y="2070" width="1610" height="270" as="geometry" />
+        </mxCell>
+        <mxCell id="p8e52" value="усилить локальную проверку" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;endArrow=block;endFill=1;strokeWidth=2;strokeColor=#52657B;fontColor=#344B61;fontSize=12;labelBackgroundColor=#FFFFFF;dashed=1;dashPattern=6 4;" edge="1" parent="1" source="p8n50" target="p8n33">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="p8n53" value="&lt;b&gt;Условные обозначения&lt;/b&gt;&lt;br&gt;ЗЕЛЁНЫЙ — ограниченно реализовано; ЖЁЛТЫЙ — частично; КРАСНЫЙ — блокер/нет реализации; СИНИЙ — план; БИРЮЗОВЫЙ — gate; пунктир — параллельно/обратная связь. PASS локального gate не означает PASS целого HEX." style="rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F0F2F5;strokeColor=#74808C;strokeWidth=2;fontColor=#192D41;fontSize=14;align=left;verticalAlign=middle;spacingLeft=12;spacingRight=10;spacingTop=8;spacingBottom=8;" vertex="1" parent="1">
+          <mxGeometry x="50" y="2490" width="3380" height="85" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

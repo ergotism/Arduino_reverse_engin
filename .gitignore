@@ -1,0 +1,28 @@
+# Конфигурация и секреты (API-ключи)
+settings.json
+**/settings.json
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+.cache/
+venv/
+env/
+build/
+dist/
+
+# Локальные пользовательские проекты могут содержать дампы Flash/EEPROM
+# и большие базы анализа. Не путать с изолированным Git внутри проекта.
+/workspace/
+
+# Рабочие проекты, прошивки и артефакты тестов
+*.log
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage

@@ -1,0 +1,372 @@
+# Manual, diagnostic-only review of an existing two-HEX artifact. Does not run
+# SimulIDE and never grants a product I/O equivalence verdict.
+name: Review saved two-HEX AVR evidence (diagnostic only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      state_only:
+        description: Review only the independent state fixture and selected G26 saved trial
+        required: false
+        type: boolean
+        default: false
+      diagnostic_run_id:
+        description: Completed two-HEX run ID containing simulide-two-hex-uart-diagnostic
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  review-saved-g26-virtual-state:
+    if: ${{ inputs.state_only }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate source run ID
+        env:
+          DIAGNOSTIC_RUN_ID: ${{ inputs.diagnostic_run_id }}
+        run: |
+          [[ "$DIAGNOSTIC_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::Invalid diagnostic run ID'; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: simulide-two-hex-uart-diagnostic
+          run-id: ${{ inputs.diagnostic_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/saved
+      - name: Fail-closed summary of independent AVR fixture and candidate G26 state
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture="$RUNNER_TEMP/saved/state-probe-fixture/replay/state-probe-smoke.json"
+          trial="$RUNNER_TEMP/saved/g26-virtual-state/summary.json"
+          if test ! -f "$fixture" || test ! -f "$trial"; then
+            echo '::error title=Saved state NOT_VERIFIED::Independent fixture or two-HEX trial missing'
+            exit 1
+          fi
+          jq -e '.status == "diagnostic_only" and .equivalence_proven == false and .same_hex_repeat == true and .observation.total_visits > 0' "$fixture" >/dev/null || {
+            echo '::error title=AVR state fixture NOT_VERIFIED::Known raw bytes not attested'
+            exit 1
+          }
+          echo "::notice title=Independent raw-byte fixture (not cross-HEX proof)::$(jq -c '{firmware_sha256,probe,visits: .observation.total_visits,first_event: .observation.events[0]}' "$fixture" | cut -c1-1400)"
+          if ! jq -e '.status == "diagnostic_only" and .equivalence_proven == false and .selected_gpio_within_tolerance == false and .same_hex_uart_vcd_pc_anchors == true and ([.candidate_windows[]? | .visits] | length == 2 and all(. > 0)) and ([.reference_windows[]? | .visits] == [14,14])' "$trial" >/dev/null; then
+            echo "::error title=G26 raw state NOT_VERIFIED (GPIO FAIL retained)::$(jq -c '{status,reason,probe,selected_gpio_within_tolerance}' "$trial" | cut -c1-1200)"
+            exit 1
+          fi
+          echo "::warning title=G26 raw candidate state only, selected GPIO still FAIL::$(jq -c '{candidate_sha256,probe,selected_gpio_within_tolerance,reference: [.reference_windows[] | {window,visits,first_event: .events[0]}],candidate: [.candidate_windows[] | {window,visits,truncated,first_event: .events[0]}]}' "$trial" | cut -c1-2800)"
+          python -m tools.assess_g26_state_phase \
+            --summary "$trial" \
+            --scenario "$RUNNER_TEMP/saved/g26-virtual-state/scenario.json" \
+            > "$RUNNER_TEMP/phase.json"
+          jq -e '.status == "diagnostic_only" and .selected_gpio_within_tolerance == false and (.candidate_minus_reference_ps | length == 2)' "$RUNNER_TEMP/phase.json" >/dev/null
+          echo "::notice title=Own-time UDR-to-GPIO phase arithmetic, not function cost::$(jq -c '{candidate_sha256,rows: [.rows[] | {side,command,visits,udr_to_first_entry_ps,first_to_last_entry_ps,last_entry_to_gpio_ps,between_entry_gaps}],candidate_minus_reference_ps}' "$RUNNER_TEMP/phase.json" | cut -c1-3200)"
+  review-saved-entry-addresses:
+    if: ${{ !inputs.state_only }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate source run ID
+        env:
+          DIAGNOSTIC_RUN_ID: ${{ inputs.diagnostic_run_id }}
+        run: |
+          [[ "$DIAGNOSTIC_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo '::error::Invalid diagnostic run ID'; exit 1; }
+      - name: Fetch existing two-HEX diagnostic artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: simulide-two-hex-uart-diagnostic
+          run-id: ${{ inputs.diagnostic_run_id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/evidence
+      - name: Inspect exact-Flash sequential variant virtual state symbol availability
+        shell: bash
+        run: |
+          elf="$RUNNER_TEMP/evidence/pc24-atomic-o2-trial/g26-pc-full/source/debug.elf"
+          if test -f "$elf"; then
+            echo "::notice title=Saved exact-Flash ELF symbol inventory::sha=$(sha256sum "$elf" | cut -c1-64) $(readelf -sW "$elf" | grep -E '(_ZN2fw|fw|\.bss)' | head -n 18 | tr '\n' ' ' | cut -c1-1800)"
+          else
+            echo '::warning title=Variant virtual state ELF NOT_VERIFIED::No saved debug ELF'
+          fi
+      - name: Independently inspect saved exact-PC state control and G26 trial
+        shell: bash
+        run: |
+          fixture="$RUNNER_TEMP/evidence/state-probe-fixture/replay/state-probe-smoke.json"
+          trial="$RUNNER_TEMP/evidence/g26-virtual-state/summary.json"
+          if test -f "$fixture"; then
+            echo "::notice title=Saved AVR state fixture (not equivalence)::$(jq -c '{status,equivalence_proven,firmware_sha256,probe,same_hex_repeat,visits: .observation.total_visits,first_event: .observation.events[0]}' "$fixture" | cut -c1-1500)"
+          else
+            echo '::warning title=AVR state fixture NOT_VERIFIED::Independent result missing'
+          fi
+          if test -f "$trial"; then
+            echo "::notice title=Saved two-HEX G26 virtual-state trial (GPIO still FAIL)::$(jq -c '{status,reason,equivalence_proven,candidate_sha256,probe,selected_gpio_within_tolerance,windows: [.candidate_windows[]? | {window,visits,truncated,first_event: .events[0]}]}' "$trial" | cut -c1-2800)"
+          else
+            echo '::warning title=G26 virtual-state trial NOT_VERIFIED::No attested state summary'
+          fi
+      - name: Independently expose saved product selected-I/O verdict before diagnostics
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/evidence/selected-io-verdict.json"; then
+            echo "::warning title=Saved product selected I/O verdict (not full equivalence)::$(jq -c '{status,reason,failures,gpio,uart,tolerance_s}' "$RUNNER_TEMP/evidence/selected-io-verdict.json" | cut -c1-2600)"
+          else
+            echo '::warning title=Saved product selected I/O NOT_VERIFIED::No aggregated evidence artifact'
+          fi
+      - name: Independently surface saved guarded PC24 O3 trial and active axis one
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/evidence/pc24-atomic-o3-trial/combined.json"; then
+            echo "::notice title=Saved guarded PC24 O3 UART/GPIO (NOT product)::$(jq -c '{previous_guarded_o2_sha256,variant_sha256,uart: .uart.commands,active_g26: {selected_gpio_within_tolerance: .active_g26.selected_gpio_within_tolerance,variant_minus_reference: .active_g26.variant_minus_reference}}' "$RUNNER_TEMP/evidence/pc24-atomic-o3-trial/combined.json" | cut -c1-3200)"
+          elif test -f "$RUNNER_TEMP/evidence/pc24-o3-trial.log"; then
+            echo "::warning title=Saved guarded PC24 O3 NOT_VERIFIED::$(tail -n 12 "$RUNNER_TEMP/evidence/pc24-o3-trial.log" | tr '\n' ' ' | cut -c1-1700)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/pc24-atomic-o3-trial/axis1/summary.json"; then
+            echo "::notice title=Saved guarded PC24 O3 active axis one (NOT all-I/O)::$(jq -c '{candidate_sha256,same_hex_uart_and_vcd_exact_repeat,axis0_no_post_input_edges,selected_axis1_within_tolerance,selected_edge_deltas_s}' "$RUNNER_TEMP/evidence/pc24-atomic-o3-trial/axis1/summary.json" | cut -c1-1700)"
+          elif test -f "$RUNNER_TEMP/evidence/pc24-o3-axis1.log"; then
+            echo "::warning title=Saved guarded PC24 O3 axis one NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/pc24-o3-axis1.log" | tr '\n' ' ' | cut -c1-1400)"
+          fi
+      - name: Independently surface saved bounded byte-stack O3 trial and axis one
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/evidence/stack8-o3-trial/experiment.json"; then
+            echo "::notice title=Saved byte-stack O3 compiled HEX identity (NOT a distinct trial)::$(jq -c '{status,baseline_sha256,variant_sha256,change,reason}' "$RUNNER_TEMP/evidence/stack8-o3-trial/experiment.json" | cut -c1-1500)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/stack8-o3-trial/combined.json"; then
+            echo "::notice title=Saved bounded byte-stack O3 UART/GPIO (NOT product)::$(jq -c '{previous_guarded_o2_sha256,variant_sha256,uart: .uart.commands,active_g26: {selected_gpio_within_tolerance: .active_g26.selected_gpio_within_tolerance,variant_minus_reference: .active_g26.variant_minus_reference}}' "$RUNNER_TEMP/evidence/stack8-o3-trial/combined.json" | cut -c1-3200)"
+          elif test -f "$RUNNER_TEMP/evidence/stack8-o3-trial.log"; then
+            echo "::warning title=Saved bounded byte-stack O3 NOT_VERIFIED::$(tail -n 12 "$RUNNER_TEMP/evidence/stack8-o3-trial.log" | tr '\n' ' ' | cut -c1-1700)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/stack8-o3-trial/axis1/summary.json"; then
+            echo "::notice title=Saved bounded byte-stack O3 active axis one (NOT all-I/O)::$(jq -c '{candidate_sha256,same_hex_uart_and_vcd_exact_repeat,axis0_no_post_input_edges,selected_axis1_within_tolerance,selected_edge_deltas_s}' "$RUNNER_TEMP/evidence/stack8-o3-trial/axis1/summary.json" | cut -c1-1700)"
+          elif test -f "$RUNNER_TEMP/evidence/stack8-o3-axis1.log"; then
+            echo "::warning title=Saved bounded byte-stack O3 axis one NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/stack8-o3-axis1.log" | tr '\n' ' ' | cut -c1-1400)"
+          fi
+      - name: Independently surface saved two-site G26 data-guard trial and active axis one
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/evidence/g26-data-guard-trial/combined.json"; then
+            echo "::notice title=Saved two-site G26 data guard UART/GPIO (NOT product)::$(jq -c '{previous_guarded_o2_sha256,variant_sha256,uart: .uart.commands,active_g26: {selected_gpio_within_tolerance: .active_g26.selected_gpio_within_tolerance,variant_minus_reference: .active_g26.variant_minus_reference}}' "$RUNNER_TEMP/evidence/g26-data-guard-trial/combined.json" | cut -c1-3200)"
+          elif test -f "$RUNNER_TEMP/evidence/g26-data-guard-trial.log"; then
+            echo "::warning title=Saved two-site G26 data guard NOT_VERIFIED::$(tail -n 12 "$RUNNER_TEMP/evidence/g26-data-guard-trial.log" | tr '\n' ' ' | cut -c1-1700)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/g26-data-guard-trial/axis1/summary.json"; then
+            echo "::notice title=Saved two-site G26 data guard active axis one (NOT all-I/O)::$(jq -c '{candidate_sha256,same_hex_uart_and_vcd_exact_repeat,axis0_no_post_input_edges,selected_axis1_within_tolerance,selected_edge_deltas_s}' "$RUNNER_TEMP/evidence/g26-data-guard-trial/axis1/summary.json" | cut -c1-1700)"
+          elif test -f "$RUNNER_TEMP/evidence/g26-data-guard-axis1.log"; then
+            echo "::warning title=Saved two-site G26 data guard axis one NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/g26-data-guard-axis1.log" | tr '\n' ' ' | cut -c1-1400)"
+          fi
+      - name: Independently surface saved expanded G26 Y/Z data guard and axis one
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/evidence/g26-data-guard-full-trial/combined.json"; then
+            echo "::notice title=Saved expanded G26 Y/Z data guard UART/GPIO (NOT product)::$(jq -c '{previous_two_read_sha256,variant_sha256,uart: .uart.commands,active_g26: {selected_gpio_within_tolerance: .active_g26.selected_gpio_within_tolerance,variant_minus_reference: .active_g26.variant_minus_reference}}' "$RUNNER_TEMP/evidence/g26-data-guard-full-trial/combined.json" | cut -c1-3200)"
+          elif test -f "$RUNNER_TEMP/evidence/g26-data-guard-full-trial.log"; then
+            echo "::warning title=Saved expanded G26 Y/Z data guard NOT_VERIFIED::$(tail -n 12 "$RUNNER_TEMP/evidence/g26-data-guard-full-trial.log" | tr '\n' ' ' | cut -c1-1700)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/g26-data-guard-full-trial/axis1/summary.json"; then
+            echo "::notice title=Saved expanded G26 Y/Z data guard active axis one (NOT all-I/O)::$(jq -c '{candidate_sha256,same_hex_uart_and_vcd_exact_repeat,axis0_no_post_input_edges,selected_axis1_within_tolerance,selected_edge_deltas_s}' "$RUNNER_TEMP/evidence/g26-data-guard-full-trial/axis1/summary.json" | cut -c1-1700)"
+          elif test -f "$RUNNER_TEMP/evidence/g26-data-guard-full-axis1.log"; then
+            echo "::warning title=Saved expanded G26 Y/Z data guard axis one NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/g26-data-guard-full-axis1.log" | tr '\n' ' ' | cut -c1-1400)"
+          fi
+      - name: Independently surface saved guarded byte-stack experiment gates first
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/evidence/stack8-atomic-fixture/pair/comparison.json"; then
+            echo "::notice title=Saved byte-stack fixture comparison even on failure::$(jq -c '{status,error,mismatch_count,report_path}' "$RUNNER_TEMP/evidence/stack8-atomic-fixture/pair/comparison.json" | cut -c1-1000)"
+            for report in "$RUNNER_TEMP"/evidence/stack8-atomic-fixture/pair/*/report.json; do
+              if test -f "$report"; then
+                echo "::notice title=Saved byte-stack fixture observed pins even on failure::$(jq -c '{matched_observations,mismatch_count,original: .original.signals["mega2560-63-PORTD7"],reconstructed: .reconstructed.signals["mega2560-63-PORTD7"]}' "$report" | cut -c1-2000)"
+              fi
+            done
+          fi
+          for target in stack8-atomic-fixture/summary.json stack8-atomic-trial/axis1/summary.json; do
+            if test -f "$RUNNER_TEMP/evidence/$target"; then
+              echo "::notice title=Saved byte-stack $target (NOT product equivalence)::$(jq -c '{status,reason,baseline_sha256,guarded_sha256,candidate_sha256,same_hex_exact_repeat,selected_gpio_matched_within_tolerance,selected_edges,same_hex_uart_and_vcd_exact_repeat,selected_axis1_within_tolerance,selected_edge_deltas_s}' "$RUNNER_TEMP/evidence/$target" | cut -c1-2400)"
+            else
+              log=stack8-atomic-axis1.log
+              if test "$target" = stack8-atomic-fixture/summary.json; then log=stack8-atomic-fixture.log; fi
+              if test -f "$RUNNER_TEMP/evidence/$log"; then
+                echo "::warning title=Saved byte-stack $target NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/$log" | tr '\n' ' ' | cut -c1-1800)"
+              else
+                echo "::warning title=Saved byte-stack $target NOT_VERIFIED::Missing result and log"
+              fi
+            fi
+          done
+      - name: Independently cross-read selected original G26 IR PCs from saved full replay
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/hot-function-lines.json"; then
+            RUNNER_TEMP="$RUNNER_TEMP/evidence" python -m tools.audit_g26_original_ir_visits
+          fi
+      - name: Show saved complete helper-PC interval budget, without cost attribution
+        shell: bash
+        run: |
+          if test -f "$RUNNER_TEMP/evidence/uart-command-pc/full/helper-pc-intervals.json"; then
+            echo "::notice title=Saved I6/G5 helper PC location budgets (NOT function costs)::$(jq -c '{status,candidate_sha256,symbol_pc_intervals,rows,reason}' "$RUNNER_TEMP/evidence/uart-command-pc/full/helper-pc-intervals.json" | cut -c1-3500)"
+          else
+            echo '::warning title=Helper PC interval budget NOT_VERIFIED::Missing saved diagnostic artifact'
+          fi
+          if test -f "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/summary.json"; then
+            echo "::notice title=Saved G26 helper-PC location budget (NOT exclusive costs)::$(jq -c '{status,reason,candidate_sha256,same_hex_exact_repeat,selected_gpio_within_tolerance,rows}' "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/summary.json" | cut -c1-3500)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/cycle-residual.json"; then
+            echo "::notice title=Saved G26 conditional cycle floor (NOT speedup)::$(jq -c '{status,reason,candidate_sha256,rows}' "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/cycle-residual.json" | cut -c1-3500)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/hot-function-lines.json"; then
+            echo "::notice title=Saved G26 hot PC source associations (NOT costs)::$(jq -c '{status,reason,candidate_sha256,target,rows}' "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/hot-function-lines.json" | cut -c1-3500)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/original-ir-visits.json"; then
+            echo "::notice title=Saved original G26 IR PC visits (NOT equivalence)::$(jq -c '{status,reason,rows}' "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/original-ir-visits.json" | cut -c1-3500)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/current-candidate/generated.cpp" && test -f "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/hot-function-lines.json"; then
+            python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          base = Path(os.environ['RUNNER_TEMP']) / 'evidence'
+          report = json.loads((base / 'terminal-gpio-contract/pc-full/hot-function-lines.json').read_text())
+          source = (base / 'current-candidate/generated.cpp').read_bytes()
+          if report['status'] == 'diagnostic_only' and report['target'] == 'fw::fn_sub_1068()' and hashlib.sha256(source).hexdigest() == report['source_sha256']:
+              text = source.decode('utf-8').splitlines()
+              runtime = [line.strip() for line in text if line.strip().startswith(('static volatile uint8_t r[32];', 'static uint8_t r[32];', 'static volatile uint8_t sr;', 'static uint8_t sr;'))]
+              print('::notice title=SHA-checked product virtual register qualifiers (NOT causality)::' + repr(runtime))
+              markers = [i for i, line in enumerate(text) if line.strip() == 'static uint32_t fn_sub_1068() {']
+              if len(markers) == 1:
+                  start = markers[0]
+                  stop = next((i for i in range(start + 1, min(start + 100, len(text))) if text[i] == '}'), None)
+                  if stop is not None:
+                      snippet = [f'{i+1}: {text[i].strip()}' for i in range(start, stop + 1)]
+                      print('::notice title=SHA-checked G26 generated function body (NOT cost)::' + ' | '.join(snippet)[:6200])
+          PY
+          fi
+          if test -f "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/nonhelper-pc-regions.json"; then
+            echo "::notice title=Saved G26 nonhelper PC locations (NOT function costs)::$(jq -c '{status,reason,rows: [.rows[] | {command,groups,top_named_other_pc_locations: .top_named_other_pc_locations[:6]}]}' "$RUNNER_TEMP/evidence/terminal-gpio-contract/pc-full/nonhelper-pc-regions.json" | cut -c1-3500)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/pc24-atomic-o2-trial/combined.json"; then
+            echo "::notice title=Saved sequential guarded PC24 plus O2 UART/GPIO (NOT product proof)::$(jq -c '{prior_guarded_sha256,variant_sha256,uart: .uart.commands,active_g26: {selected_gpio_within_tolerance: .active_g26.selected_gpio_within_tolerance,variant_minus_reference: .active_g26.variant_minus_reference}}' "$RUNNER_TEMP/evidence/pc24-atomic-o2-trial/combined.json" | cut -c1-3200)"
+          elif test -f "$RUNNER_TEMP/evidence/pc24-atomic-o2-trial.log"; then
+            echo "::warning title=Saved guarded PC24 plus O2 NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/pc24-atomic-o2-trial.log" | tr '\n' ' ' | cut -c1-1900)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/pc24-atomic-o2-trial/g26-pc-full/summary.json"; then
+            echo "::notice title=Saved sequential guarded PC24 plus O2 G26 full-PC residual (NOT costs)::$(jq -c '{status,reason,candidate_sha256,rows,variant_source_associations}' "$RUNNER_TEMP/evidence/pc24-atomic-o2-trial/g26-pc-full/summary.json" | cut -c1-3500)"
+          elif test -f "$RUNNER_TEMP/evidence/pc24-o2-g26-pc.log"; then
+            echo "::warning title=Saved guarded PC24 plus O2 G26 PC NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/pc24-o2-g26-pc.log" | tr '\n' ' ' | cut -c1-1800)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/stack8-atomic-trial/g26-pc-full/summary.json"; then
+            echo "::notice title=Saved byte-stack exact-Flash G26 full-PC (NOT exclusive costs)::$(jq -c '{status,reason,candidate_sha256,trial_dir,rows,variant_source_associations}' "$RUNNER_TEMP/evidence/stack8-atomic-trial/g26-pc-full/summary.json" | cut -c1-5500)"
+          elif test -f "$RUNNER_TEMP/evidence/stack8-g26-pc.log"; then
+            echo "::warning title=Saved byte-stack G26 full-PC NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/stack8-g26-pc.log" | tr '\n' ' ' | cut -c1-1500)"
+          fi
+          echo "::notice title=Byte-stack saved artifact inventory::$(for p in stack8-atomic-trial/combined.json stack8-atomic-fixture/summary.json stack8-atomic-trial/axis1/summary.json stack8-atomic-fixture.log stack8-atomic-axis1.log; do if test -f "$RUNNER_TEMP/evidence/$p"; then printf '%s=present ' "$p"; else printf '%s=missing ' "$p"; fi; done)"
+          if test -f "$RUNNER_TEMP/evidence/stack8-atomic-trial/combined.json"; then
+            echo "::notice title=Saved guarded byte-stack trial UART/GPIO (NOT product)::$(jq -c '{previous_pc24_o2_sha256,variant_sha256,uart: .uart.commands,active_g26: {selected_gpio_within_tolerance: .active_g26.selected_gpio_within_tolerance,variant_minus_reference: .active_g26.variant_minus_reference}}' "$RUNNER_TEMP/evidence/stack8-atomic-trial/combined.json" | cut -c1-3200)"
+          elif test -f "$RUNNER_TEMP/evidence/stack8-atomic-trial.log"; then
+            echo "::warning title=Saved guarded byte-stack trial NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/stack8-atomic-trial.log" | tr '\n' ' ' | cut -c1-1700)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/stack8-atomic-fixture/summary.json"; then
+            echo "::notice title=Saved independent byte-stack Timer0 fixture (NOT product)::$(jq -c '{status,baseline_sha256,guarded_sha256,same_hex_exact_repeat,selected_gpio_matched_within_tolerance,selected_edges}' "$RUNNER_TEMP/evidence/stack8-atomic-fixture/summary.json" | cut -c1-1800)"
+          elif test -f "$RUNNER_TEMP/evidence/stack8-atomic-fixture.log"; then
+            echo "::warning title=Saved byte-stack fixture NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/stack8-atomic-fixture.log" | tr '\n' ' ' | cut -c1-1700)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/stack8-atomic-trial/axis1/summary.json"; then
+            echo "::notice title=Saved guarded byte-stack active axis-1 (NOT all I/O)::$(jq -c '{candidate_sha256,same_hex_uart_and_vcd_exact_repeat,selected_axis1_within_tolerance,selected_edge_deltas_s}' "$RUNNER_TEMP/evidence/stack8-atomic-trial/axis1/summary.json" | cut -c1-1600)"
+          elif test -f "$RUNNER_TEMP/evidence/stack8-atomic-axis1.log"; then
+            echo "::warning title=Saved byte-stack axis-1 NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/stack8-atomic-axis1.log" | tr '\n' ' ' | cut -c1-1500)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/pc24-atomic-o2-trial/axis1/summary.json"; then
+            echo "::notice title=Saved sequential guarded PC24 plus O2 axis-1 (NOT all-I/O)::$(jq -c '{candidate_sha256,same_hex_uart_and_vcd_exact_repeat,axis0_no_post_input_edges,selected_axis1_within_tolerance,selected_edge_deltas_s}' "$RUNNER_TEMP/evidence/pc24-atomic-o2-trial/axis1/summary.json" | cut -c1-1900)"
+          elif test -f "$RUNNER_TEMP/evidence/pc24-atomic-o2-axis1.log"; then
+            echo "::warning title=Saved guarded PC24 plus O2 axis-1 NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/pc24-atomic-o2-axis1.log" | tr '\n' ' ' | cut -c1-1700)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/pc24-atomic-trial/axis1/summary.json"; then
+            echo "::notice title=Saved PC24 axis-1 active GPIO and quiet axis-0 (NOT all-I/O)::$(jq -c '{candidate_sha256,same_hex_uart_and_vcd_exact_repeat,axis0_no_post_input_edges,same_hex_inconclusive_channels,selected_axis1_within_tolerance,selected_edge_deltas_s,product_selected_edge_deltas_s}' "$RUNNER_TEMP/evidence/pc24-atomic-trial/axis1/summary.json" | cut -c1-1900)"
+          elif test -f "$RUNNER_TEMP/evidence/pc24-axis1.log"; then
+            echo "::warning title=Saved PC24 axis-1 NOT_VERIFIED::$(tail -n 12 "$RUNNER_TEMP/evidence/pc24-axis1.log" | tr '\n' ' ' | cut -c1-1900)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/pc24-independent-fixture/summary.json"; then
+            echo "::notice title=Saved independent Mega PC24 active GPIO control (NOT product proof)::$(jq -c '{status,baseline_sha256,guarded_sha256,same_hex_exact_repeat,selected_gpio_matched_within_tolerance,selected_edges}' "$RUNNER_TEMP/evidence/pc24-independent-fixture/summary.json" | cut -c1-2500)"
+          elif test -f "$RUNNER_TEMP/evidence/pc24-independent-fixture.log"; then
+            echo "::warning title=Saved PC24 Mega fixture NOT_VERIFIED::$(tail -n 12 "$RUNNER_TEMP/evidence/pc24-independent-fixture.log" | tr '\n' ' ' | cut -c1-1900)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/pc24-atomic-trial/combined.json"; then
+            echo "::notice title=Saved guarded atomic PC24 trial (NOT product/equivalence)::$(jq -c '{variant_sha256,uart: .uart.commands,active_g26: {selected_gpio_within_tolerance: .active_g26.selected_gpio_within_tolerance,variant_minus_product_selected_edges_s: .active_g26.variant_minus_product_selected_edges_s,variant_minus_reference: .active_g26.variant_minus_reference}}' "$RUNNER_TEMP/evidence/pc24-atomic-trial/combined.json" | cut -c1-3300)"
+          elif test -f "$RUNNER_TEMP/evidence/pc24-atomic-trial.log"; then
+            echo "::warning title=Saved guarded atomic PC24 trial NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/pc24-atomic-trial.log" | tr '\n' ' ' | cut -c1-1500)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/pc24-inline-trial/combined.json"; then
+            echo "::notice title=Saved PC24 wrapper trial (NOT product/equivalence)::$(jq -c '{variant_sha256,uart: .uart.commands,active_g26: {selected_gpio_within_tolerance: .active_g26.selected_gpio_within_tolerance,variant_minus_product_selected_edges_s: .active_g26.variant_minus_product_selected_edges_s,variant_minus_reference: .active_g26.variant_minus_reference}}' "$RUNNER_TEMP/evidence/pc24-inline-trial/combined.json" | cut -c1-3300)"
+          elif test -f "$RUNNER_TEMP/evidence/pc24-inline-trial.log"; then
+            echo "::warning title=Saved PC24 wrapper trial NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/pc24-inline-trial.log" | tr '\n' ' ' | cut -c1-1500)"
+          fi
+          if test -f "$RUNNER_TEMP/evidence/whole-o2-trial/combined.json"; then
+            echo "::notice title=Saved full-O2 cross-workload trial (NOT product/equivalence)::$(jq -c '{variant_sha256,uart: .uart.commands,active_g26: {selected_gpio_within_tolerance: .active_g26.selected_gpio_within_tolerance,variant_minus_product_selected_edges_s: .active_g26.variant_minus_product_selected_edges_s,variant_minus_reference: .active_g26.variant_minus_reference}}' "$RUNNER_TEMP/evidence/whole-o2-trial/combined.json" | cut -c1-3300)"
+          elif test -f "$RUNNER_TEMP/evidence/whole-o2-trial.log"; then
+            echo "::warning title=Saved full-O2 trial NOT_VERIFIED::$(tail -n 10 "$RUNNER_TEMP/evidence/whole-o2-trial.log" | tr '\n' ' ' | cut -c1-1500)"
+          fi
+      - name: Audit exact-Flash helper arguments and independent fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m tools.summarize_avr_entry_address_evidence \
+            --root "$RUNNER_TEMP/evidence" --output "$RUNNER_TEMP/address-review.json"
+          echo "::notice title=I6/G5 observed helper argument bins (NOT costs/equivalence)::$(jq -c '{candidate_sha256,fixture_sha256,observations}' "$RUNNER_TEMP/address-review.json" | cut -c1-3500)"
+          {
+            echo '## Exact-Flash helper entry argument bins (diagnostic only)'
+            echo 'These are input values, not exclusive cycles or cross-HEX I/O equivalence.'
+            echo '```json'
+            cat "$RUNNER_TEMP/address-review.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if test -f "$RUNNER_TEMP/evidence/mem-read-region-trial/summary.json"; then
+            python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from tools.summarize_avr_mem_read_region_trial import audit
+          root = Path(os.environ['RUNNER_TEMP'])
+          result = audit(root / 'evidence')
+          (root / 'read-order-review.json').write_text(json.dumps(result, indent=2) + '\n')
+          print('::notice title=Isolated data-first read trial (NOT cost/equivalence)::' +
+                json.dumps({k: result[k] for k in ('variant_sha256', 'uart', 'active_g26',
+                            'selected_gpio_within_tolerance')}, separators=(',', ':'))[:3300])
+          with (Path(os.environ['GITHUB_STEP_SUMMARY'])).open('a') as output:
+              output.write('## Isolated data-first mem_read trial (diagnostic only)\n```json\n'
+                           + json.dumps(result, indent=2) + '\n```\n')
+          PY
+          fi
+          if test -f "$RUNNER_TEMP/evidence/mem-write-stack-trial/summary.json"; then
+            python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from tools.summarize_avr_mem_read_region_trial import audit
+          root = Path(os.environ['RUNNER_TEMP'])
+          result = audit(root / 'evidence', trial_dir='mem-write-stack-trial')
+          (root / 'write-order-review.json').write_text(json.dumps(result, indent=2) + '\n')
+          print('::notice title=Isolated stack-first write trial (NOT cost/equivalence)::' +
+                json.dumps({k: result[k] for k in ('variant_sha256', 'uart', 'active_g26',
+                            'selected_gpio_within_tolerance')}, separators=(',', ':'))[:3300])
+          with (Path(os.environ['GITHUB_STEP_SUMMARY'])).open('a') as output:
+              output.write('## Isolated stack-first mem_write trial (diagnostic only)\n```json\n'
+                           + json.dumps(result, indent=2) + '\n```\n')
+          PY
+          fi
+          python - <<'PY'
+          import json, os
+          from pathlib import Path
+          from tools.summarize_avr_virtual_stack_trial import audit
+          root = Path(os.environ['RUNNER_TEMP'])
+          result = audit(root / 'evidence')
+          (root / 'stack-o2-review.json').write_text(json.dumps(result, indent=2) + '\n')
+          print('::notice title=Same stack-O2 HEX across selected GPIO/UART (NOT all-I/O)::' +
+                json.dumps(result, separators=(',', ':'))[:3400])
+          with (Path(os.environ['GITHUB_STEP_SUMMARY'])).open('a') as output:
+              output.write('## Same isolated stack-O2 HEX on selected I6/G5 and G26 (diagnostic only)\n'
+                           + '```json\n' + json.dumps(result, indent=2) + '\n```\n')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avr-entry-address-review
+          path: |
+            ${{ runner.temp }}/address-review.json
+            ${{ runner.temp }}/read-order-review.json
+            ${{ runner.temp }}/write-order-review.json
+            ${{ runner.temp }}/stack-o2-review.json
+          if-no-files-found: error

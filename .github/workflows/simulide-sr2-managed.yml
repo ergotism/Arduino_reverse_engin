@@ -1,0 +1,465 @@
+# Experimental source-build validation. Does not install or replace stock SimulIDE.
+name: Managed SimulIDE SR2 AVR smoke
+
+on:
+  push:
+    branches:
+      - arena/7996ce83-mcu-reconstruction-ide
+    paths:
+      - '.github/workflows/simulide-sr2-managed.yml'
+      - 'integrations/simulide_sr2/**'
+      - 'core/emulator/simulide_*.py'
+      - 'core/hex_utils.py'
+      - 'tests/test_simulide_sr2_smoke.py'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  linux-avr:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Qt 5 build dependencies
+        run: |
+          timeout 180s sudo apt-get update
+          timeout 240s sudo apt-get install -y --no-install-recommends \
+            build-essential gdb gcc-avr avr-libc binutils-avr qtbase5-dev qt5-qmake qttools5-dev-tools \
+            libqt5svg5-dev libqt5serialport5-dev qtmultimedia5-dev libgl1-mesa-dev
+      - name: Prepare SR2 source and patch
+        shell: bash
+        run: |
+          git clone https://github.com/EvonyMaster/SimulIDE-FreeBSD.git "$RUNNER_TEMP/simulide-sr2"
+          cd "$RUNNER_TEMP/simulide-sr2"
+          git checkout --detach f0d26330790b783c2929a01c2f7b10c565af63b9
+          git apply --check "$GITHUB_WORKSPACE/integrations/simulide_sr2/automation.patch"
+          git apply "$GITHUB_WORKSPACE/integrations/simulide_sr2/automation.patch"
+      - name: Compile separate managed executable
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/simulide-sr2"
+          mkdir build-managed
+          cd build-managed
+          if ! qmake ../SimulIDE.pro > "$RUNNER_TEMP/simulide-qmake.log" 2>&1; then
+            tail -n 50 "$RUNNER_TEMP/simulide-qmake.log"
+            echo "::error title=SR2 qmake::$(tail -n 3 "$RUNNER_TEMP/simulide-qmake.log" | tr '\n' ' ' | cut -c1-900)"
+            exit 1
+          fi
+          if ! make -j2 > "$RUNNER_TEMP/simulide-make.log" 2>&1; then
+            tail -n 70 "$RUNNER_TEMP/simulide-make.log"
+            grep -Ei 'error:|fatal error:|Error [0-9]|No rule to make' "$RUNNER_TEMP/simulide-make.log" | tail -n 8 | while IFS= read -r line; do
+              echo "::error title=SR2 compile::${line:0:900}"
+            done
+            exit 1
+          fi
+          test -x executables/SimulIDE_1.1.0-SR2/simulide
+          test -d executables/SimulIDE_1.1.0-SR2/data
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Prepare Python harness
+        run: python -m pip install intelhex pytest
+      - name: AVR two-channel real simulator smoke
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: bash
+        run: |
+          if ! python integrations/simulide_sr2/smoke.py \
+            --source-tree "$RUNNER_TEMP/simulide-sr2" \
+            --runner "$RUNNER_TEMP/simulide-sr2/build-managed/executables/SimulIDE_1.1.0-SR2/simulide" \
+            --output "$RUNNER_TEMP/avr-smoke" > "$RUNNER_TEMP/simulide-smoke.log" 2>&1; then
+            cat "$RUNNER_TEMP/simulide-smoke.log"
+            echo "::error title=Linux AVR smoke::$(tail -n 9 "$RUNNER_TEMP/simulide-smoke.log" | tr '\n' ' ' | cut -c1-1300)"
+            python - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP']) / 'avr-smoke'
+          circuits = list(root.glob('same/*/original/circuit.sim1'))
+          if circuits:
+              circuit = circuits[0].resolve()
+              firmware = (root / 'normal.hex').resolve()
+              request = dict(protocol='mcu-ide-simulide-runner-v1', circuit=str(circuit),
+                  circuit_sha256=hashlib.sha256(circuit.read_bytes()).hexdigest(),
+                  firmware=str(firmware), firmware_sha256=hashlib.sha256(firmware.read_bytes()).hexdigest(),
+                  mcu='atmega328p', circ_id='mega328-109',
+                  output_vcd=str(circuit.parent / 'capture.vcd'),
+                  scenario=dict(duration_s=.006, tolerance_s=.00002,
+                      inputs=[dict(time_s=t, pinid='Voltage Source-900-outPin', value=v)
+                              for t,v in ((0,0),(.002,1),(.004,0))],
+                      channels={name:name for name in ('mega328-109-PORTB0','mega328-109-PORTB1')}))
+              (Path(os.environ['RUNNER_TEMP']) / 'debug_request.json').write_text(json.dumps(request))
+          PY
+            if test -f "$RUNNER_TEMP/debug_request.json"; then
+              timeout 30s gdb -batch -ex 'set pagination off' -ex run -ex 'bt 25' \
+                --args "$RUNNER_TEMP/simulide-sr2/build-managed/executables/SimulIDE_1.1.0-SR2/simulide" \
+                --mcu-ide-run < "$RUNNER_TEMP/debug_request.json" > "$RUNNER_TEMP/simulide-gdb.log" 2>&1 || true
+              tail -n 50 "$RUNNER_TEMP/simulide-gdb.log"
+              echo "::error title=Linux runner backtrace::$(grep -E '^#[0-9]+' "$RUNNER_TEMP/simulide-gdb.log" | head -n 10 | tr '\n' ' ' | cut -c1-1300)"
+            fi
+            exit 1
+          fi
+      - name: Mega 2560 GPIO smoke (not convey15)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          if ! python integrations/simulide_sr2/mega_smoke.py \
+            --source-tree "$RUNNER_TEMP/simulide-sr2" \
+            --runner "$RUNNER_TEMP/simulide-sr2/build-managed/executables/SimulIDE_1.1.0-SR2/simulide" \
+            --output "$RUNNER_TEMP/mega-smoke" > "$RUNNER_TEMP/mega-smoke.log" 2>&1; then
+            cat "$RUNNER_TEMP/mega-smoke.log"
+            echo "::error title=Mega GPIO smoke::$(tail -n 9 "$RUNNER_TEMP/mega-smoke.log" | tr '\n' ' ' | cut -c1-1300)"
+            exit 1
+          fi
+      - name: Mega UART0 echo smoke (not convey15)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/uart-hex"
+          for mode in 0 1; do
+            avr-gcc -mmcu=atmega2560 -std=gnu11 -Os -DF_CPU=16000000UL -DINVERT="$mode" \
+              integrations/simulide_sr2/uart_smoke.c -o "$RUNNER_TEMP/uart-hex/uart-$mode.elf"
+            avr-objcopy -O ihex -R .eeprom "$RUNNER_TEMP/uart-hex/uart-$mode.elf" \
+              "$RUNNER_TEMP/uart-hex/uart-$mode.hex"
+          done
+          if ! python integrations/simulide_sr2/uart_smoke.py \
+            --source-tree "$RUNNER_TEMP/simulide-sr2" \
+            --runner "$RUNNER_TEMP/simulide-sr2/build-managed/executables/SimulIDE_1.1.0-SR2/simulide" \
+            --normal "$RUNNER_TEMP/uart-hex/uart-0.hex" \
+            --inverse "$RUNNER_TEMP/uart-hex/uart-1.hex" \
+            --output "$RUNNER_TEMP/uart-smoke" > "$RUNNER_TEMP/uart-smoke.log" 2>&1; then
+            cat "$RUNNER_TEMP/uart-smoke.log"
+            echo "::error title=Mega UART smoke::$(tail -n 10 "$RUNNER_TEMP/uart-smoke.log" | tr '\n' ' ' | cut -c1-1300)"
+            exit 1
+          fi
+      - name: Check selected PC cycle counters on independent 328P and Mega HEX fixtures
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: bash
+        run: |
+          set -euo pipefail
+          runner="$RUNNER_TEMP/simulide-sr2/build-managed/executables/SimulIDE_1.1.0-SR2/simulide"
+          mkdir -p "$RUNNER_TEMP/pc-cycle-smoke"
+          if ! python integrations/simulide_sr2/pc_cycle_smoke.py \
+            --runner "$runner" --circuit "$RUNNER_TEMP/avr-smoke/circuit.sim1" \
+            --firmware "$RUNNER_TEMP/avr-smoke/normal.hex" \
+            --output "$RUNNER_TEMP/pc-cycle-smoke/328p" \
+            --mcu atmega328p --circ-id mega328-109 --channel mega328-109-PORTB0 \
+            --source-pin "Voltage Source-900-outPin" \
+            > "$RUNNER_TEMP/pc-cycle-smoke/328p.log" 2>&1; then
+            echo "::error title=Independent 328P scheduled PC cycles NOT_VERIFIED::$(tail -n 15 "$RUNNER_TEMP/pc-cycle-smoke/328p.log" | tr '\n' ' ' | cut -c1-2500)"
+            exit 1
+          fi
+          if ! python integrations/simulide_sr2/pc_cycle_smoke.py \
+            --runner "$runner" --circuit "$RUNNER_TEMP/uart-smoke/circuit.sim1" \
+            --firmware "$RUNNER_TEMP/uart-hex/uart-0.hex" \
+            --output "$RUNNER_TEMP/pc-cycle-smoke/mega" \
+            --mcu atmega2560 --circ-id mega2560-63 --channel mega2560-63-PORTE1 \
+            --serial-terminal-id SerialTerm-901 \
+            > "$RUNNER_TEMP/pc-cycle-smoke/mega.log" 2>&1; then
+            echo "::error title=Independent Mega scheduled PC cycles NOT_VERIFIED::$(tail -n 15 "$RUNNER_TEMP/pc-cycle-smoke/mega.log" | tr '\n' ' ' | cut -c1-2500)"
+            exit 1
+          fi
+          echo "::notice title=Independent AVR same-HEX cycle histograms and IRQ partitions (NOT cross-HEX equivalence)::$(jq -sc '[.[] | {mcu,total_steps,total_scheduled_cycles,other_steps,other_scheduled_cycles,same_hex_cycle_histogram_repeatable,irq_partition}]' "$RUNNER_TEMP/pc-cycle-smoke/328p/cycle-smoke.json" "$RUNNER_TEMP/pc-cycle-smoke/mega/cycle-smoke.json" | cut -c1-2500)"
+      - name: Exercise active timer interrupt on independent synthetic 328P HEX
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: bash
+        run: |
+          set -euo pipefail
+          avr-gcc -mmcu=atmega328p -Os -Wall -Wextra \
+            -o "$RUNNER_TEMP/pc-cycle-smoke/irq328p.elf" integrations/simulide_sr2/avr_irq_fixture.c
+          avr-objcopy -O ihex -R .eeprom "$RUNNER_TEMP/pc-cycle-smoke/irq328p.elf" \
+            "$RUNNER_TEMP/pc-cycle-smoke/irq328p.hex"
+          if ! python integrations/simulide_sr2/pc_cycle_smoke.py \
+            --runner "$RUNNER_TEMP/simulide-sr2/build-managed/executables/SimulIDE_1.1.0-SR2/simulide" \
+            --circuit "$RUNNER_TEMP/avr-smoke/circuit.sim1" \
+            --firmware "$RUNNER_TEMP/pc-cycle-smoke/irq328p.hex" \
+            --output "$RUNNER_TEMP/pc-cycle-smoke/irq328p" \
+            --mcu atmega328p --circ-id mega328-109 --channel mega328-109-PORTB0 \
+            --source-pin "Voltage Source-900-outPin" \
+            > "$RUNNER_TEMP/pc-cycle-smoke/irq328p.log" 2>&1; then
+            echo "::error title=Independent active-IRQ 328P same-HEX NOT_VERIFIED::$(tail -n 15 "$RUNNER_TEMP/pc-cycle-smoke/irq328p.log" | tr '\n' ' ' | cut -c1-2500)"
+            exit 1
+          fi
+          jq -e '.same_hex_cycle_histogram_repeatable == true and .irq_partition.entries > 0 and .irq_partition.exits > 0 and (.irq_partition.irq_interior | any(.steps > 0 and .scheduled_cycles >= .steps)) and .irq_partition.foreground_steps > 0' \
+            "$RUNNER_TEMP/pc-cycle-smoke/irq328p/cycle-smoke.json" >/dev/null || {
+              echo "::error title=Independent active-IRQ 328P unexercised::Timer ISR must execute in selected window"
+              exit 1
+            }
+          echo "::notice title=Independent synthetic 328P active-IRQ same-HEX partition (NOT general firmware equivalence)::$(jq -c '{firmware_sha256,total_steps,total_scheduled_cycles,irq_partition}' "$RUNNER_TEMP/pc-cycle-smoke/irq328p/cycle-smoke.json" | cut -c1-1800)"
+      - name: Exercise both outcomes of an independent 328P BRxx decision
+        env:
+          QT_QPA_PLATFORM: offscreen
+        shell: bash
+        run: |
+          set -euo pipefail
+          avr-gcc -mmcu=atmega328p -o "$RUNNER_TEMP/pc-cycle-smoke/branch328p.elf" \
+            integrations/simulide_sr2/avr_branch_fixture.S
+          avr-objcopy -O ihex -R .eeprom "$RUNNER_TEMP/pc-cycle-smoke/branch328p.elf" \
+            "$RUNNER_TEMP/pc-cycle-smoke/branch328p.hex"
+          if ! python integrations/simulide_sr2/branch_decision_smoke.py \
+            --runner "$RUNNER_TEMP/simulide-sr2/build-managed/executables/SimulIDE_1.1.0-SR2/simulide" \
+            --circuit "$RUNNER_TEMP/avr-smoke/circuit.sim1" \
+            --firmware "$RUNNER_TEMP/pc-cycle-smoke/branch328p.hex" \
+            --elf "$RUNNER_TEMP/pc-cycle-smoke/branch328p.elf" \
+            --output "$RUNNER_TEMP/pc-cycle-smoke/branch328p" \
+            > "$RUNNER_TEMP/pc-cycle-smoke/branch328p.log" 2>&1; then
+            echo "::error title=Independent 328P BRxx decisions NOT_VERIFIED::$(tail -n 15 "$RUNNER_TEMP/pc-cycle-smoke/branch328p.log" | tr '\n' ' ' | cut -c1-2600)"
+            exit 1
+          fi
+          echo "::notice title=Independent 328P both BRxx paths and same-HEX repeat (NOT C++ helper semantics)::$(jq -c '{firmware_sha256,decision,same_hex_repeat}' "$RUNNER_TEMP/pc-cycle-smoke/branch328p/branch-smoke.json" | cut -c1-1400)"
+      - name: Fetch pinned convey15 reference HEX from successful source-build job
+        uses: actions/download-artifact@v4
+        with:
+          name: convey15-mega2560-reference-experimental
+          run-id: 51313623532
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/convey15-reference
+      - name: Exercise two convey15 UART commands on minimal Mega jig (same HEX twice)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          echo '582b1f7b6bc0a127c8511026fe260550dbf19a8a2a87d306463b948677cde395  convey15.ino' | sha256sum -c -
+          cd "$RUNNER_TEMP/convey15-reference"
+          sha256sum -c SHA256SUMS.txt
+          cd "$GITHUB_WORKSPACE"
+          if ! python integrations/simulide_sr2/convey15_smoke.py \
+            --source-tree "$RUNNER_TEMP/simulide-sr2" \
+            --runner "$RUNNER_TEMP/simulide-sr2/build-managed/executables/SimulIDE_1.1.0-SR2/simulide" \
+            --firmware "$RUNNER_TEMP/convey15-reference/convey15.hex" \
+            --output "$RUNNER_TEMP/convey15-smoke" > "$RUNNER_TEMP/convey15-smoke.log" 2>&1; then
+            cat "$RUNNER_TEMP/convey15-smoke.log"
+            echo "::error title=convey15 reference UART smoke::$(tail -n 10 "$RUNNER_TEMP/convey15-smoke.log" | tr '\n' ' ' | cut -c1-1300)"
+            exit 1
+          fi
+          echo "::notice title=Independent reference same-HEX IRQ and foreground partition (NOT C++ equivalence)::$(jq -c '.same_hex_irq_partition' "$RUNNER_TEMP/convey15-smoke.log" | cut -c1-1800)"
+      - name: Publish smoke reports (not firmware equivalence proof)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sr2-avr-smoke-reports
+          path: |
+            ${{ runner.temp }}/avr-smoke/**
+            ${{ runner.temp }}/pc-cycle-smoke/**
+            ${{ runner.temp }}/mega-smoke/**
+            ${{ runner.temp }}/uart-smoke/**
+            ${{ runner.temp }}/convey15-smoke/**
+          if-no-files-found: ignore
+
+  windows-avr:
+    runs-on: windows-2022
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install isolated UCRT64 Qt 5 toolchain
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-make
+            mingw-w64-ucrt-x86_64-qt5-base
+            mingw-w64-ucrt-x86_64-qt5-svg
+            mingw-w64-ucrt-x86_64-qt5-serialport
+            mingw-w64-ucrt-x86_64-qt5-multimedia
+            mingw-w64-ucrt-x86_64-qt5-tools
+      - name: Build patched SR2 in temporary directory
+        shell: msys2 {0}
+        run: |
+          set -Eeuo pipefail
+          trap 'echo "::error title=Windows SR2 command::line $LINENO: $BASH_COMMAND"' ERR
+          root="$(cygpath -u "$RUNNER_TEMP")/simulide-sr2"
+          patch="$(cygpath -u "$GITHUB_WORKSPACE")/integrations/simulide_sr2/automation.patch"
+          git -c core.autocrlf=false clone https://github.com/EvonyMaster/SimulIDE-FreeBSD.git "$root"
+          cd "$root"
+          git config core.autocrlf false
+          git checkout --detach f0d26330790b783c2929a01c2f7b10c565af63b9
+          # GitHub's Windows checkout may convert the patch itself to CRLF.
+          sed -i 's/\r$//' "$patch"
+          if ! git apply --check "$patch" > apply.log 2>&1; then
+            cat apply.log
+            echo "::error title=Windows SR2 patch::$(tail -n 7 apply.log | tr '\n' ' ' | cut -c1-1300)"
+            exit 1
+          fi
+          git apply "$patch"
+          mkdir build-managed
+          cd build-managed
+          # MSYS2 names Qt 5 tools with a -qt5 suffix to coexist with Qt 6.
+          if ! command -v lrelease > /dev/null; then
+            cp "$(command -v lrelease-qt5)" /ucrt64/bin/lrelease.exe
+          fi
+          if ! qmake-qt5 ../SimulIDE.pro > qmake.log 2>&1; then
+            tail -n 50 qmake.log
+            echo "::error title=Windows SR2 qmake::$(tail -n 3 qmake.log | tr '\n' ' ' | cut -c1-900)"
+            exit 1
+          fi
+          if ! mingw32-make -j2 > make.log 2>&1; then
+            tail -n 70 make.log
+            echo "::error title=Windows SR2 build tail::$(tail -n 5 make.log | tr '\n' ' ' | cut -c1-900)"
+            grep -Ei 'error:|fatal error:|Error [0-9]|No rule to make' make.log | tail -n 8 | while IFS= read -r line; do
+              echo "::error title=Windows SR2 compile::${line:0:900}"
+            done || true
+            exit 1
+          fi
+          exe="$root/build-managed/executables/SimulIDE_1.1.0-SR2/simulide.exe"
+          test -f "$exe"
+          test -d "$root/build-managed/executables/SimulIDE_1.1.0-SR2/data"
+          echo "runner=$(cygpath -w "$exe")" >> "$(cygpath -u "$GITHUB_OUTPUT")"
+        id: build
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install Python test dependencies
+        run: python -m pip install intelhex pytest
+      - name: Exercise actual AVR runner on Windows
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          MANAGED_EXE: ${{ steps.build.outputs.runner }}
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $env:Path = "$env:MSYS2_LOCATION\ucrt64\bin;$env:Path"
+          python integrations/simulide_sr2/smoke.py `
+            --source-tree "$env:RUNNER_TEMP\simulide-sr2" `
+            --runner "$env:MANAGED_EXE" `
+            --output "$env:RUNNER_TEMP\avr-smoke-windows" 2>&1 | Tee-Object "$env:RUNNER_TEMP\windows-smoke.log"
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content "$env:RUNNER_TEMP\windows-smoke.log" -Tail 9) -join ' '
+            Write-Output "::error title=Windows AVR smoke::$tail"
+            exit 1
+          }
+      - name: Mega 2560 GPIO smoke on Windows (not convey15)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          MANAGED_EXE: ${{ steps.build.outputs.runner }}
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $env:Path = "$env:MSYS2_LOCATION\ucrt64\bin;$env:Path"
+          python integrations/simulide_sr2/mega_smoke.py `
+            --source-tree "$env:RUNNER_TEMP\simulide-sr2" `
+            --runner "$env:MANAGED_EXE" `
+            --output "$env:RUNNER_TEMP\mega-smoke-windows" 2>&1 | Tee-Object "$env:RUNNER_TEMP\mega-smoke-windows.log"
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content "$env:RUNNER_TEMP\mega-smoke-windows.log" -Tail 9) -join ' '
+            Write-Output "::error title=Windows Mega GPIO smoke::$tail"
+            exit 1
+          }
+      - name: Fetch pinned convey15 reference for Windows UART check
+        uses: actions/download-artifact@v4
+        with:
+          name: convey15-mega2560-reference-experimental
+          run-id: 51313623532
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: ${{ runner.temp }}/convey15-reference
+      - name: Exercise convey15 UART commands on Windows (same HEX twice)
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+          MANAGED_EXE: ${{ steps.build.outputs.runner }}
+          MSYS2_LOCATION: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          # Linux verifies the pinned source hash. Windows checkout may convert
+          # .ino line endings to CRLF, changing its byte hash without changing code.
+          $reference = "$env:RUNNER_TEMP\convey15-reference"
+          $expected = ((Get-Content "$reference\SHA256SUMS.txt" -Raw).Split(' ')[0]).ToLower()
+          if ((Get-FileHash "$reference\convey15.hex" -Algorithm SHA256).Hash.ToLower() -ne $expected) {
+            Write-Output '::error title=Reference HEX::Digest mismatch'
+            exit 1
+          }
+          $env:Path = "$env:MSYS2_LOCATION\ucrt64\bin;$env:Path"
+          python integrations/simulide_sr2/convey15_smoke.py `
+            --source-tree "$env:RUNNER_TEMP\simulide-sr2" `
+            --runner "$env:MANAGED_EXE" --firmware "$reference\convey15.hex" `
+            --output "$env:RUNNER_TEMP\convey15-smoke-windows" 2>&1 | Tee-Object "$env:RUNNER_TEMP\convey15-windows.log"
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content "$env:RUNNER_TEMP\convey15-windows.log" -Tail 10) -join ' '
+            Write-Output "::error title=Windows convey15 UART smoke::$tail"
+            exit 1
+          }
+      - name: Assemble portable candidate with Qt runtime
+        shell: msys2 {0}
+        run: |
+          set -Eeuo pipefail
+          trap 'echo "::error title=Windows packaging::line $LINENO: $BASH_COMMAND"' ERR
+          root="$(cygpath -u "$RUNNER_TEMP")/simulide-sr2"
+          bundle="$(cygpath -u "$RUNNER_TEMP")/simulide-sr2-managed"
+          mkdir -p "$bundle"
+          cp -R "$root/build-managed/executables/SimulIDE_1.1.0-SR2/." "$bundle/"
+          if ! windeployqt-qt5 --release --no-translations --no-compiler-runtime "$bundle/simulide.exe" > "$bundle/deploy.log" 2>&1; then
+            echo "::warning title=Qt deployment fallback::$(tail -n 4 "$bundle/deploy.log" | tr '\n' ' ' | cut -c1-900)"
+          fi
+          offscreen="$(find /ucrt64 -path '*/platforms/qoffscreen.dll' -print -quit)"
+          test -n "$offscreen"
+          plugin_root="$(dirname "$(dirname "$offscreen")")"
+          for plugins in platforms imageformats iconengines styles sqldrivers multimedia mediaservice audio position printsupport; do
+            if test -d "$plugin_root/$plugins"; then
+              mkdir -p "$bundle/$plugins"
+              cp "$plugin_root/$plugins/"*.dll "$bundle/$plugins/" 2>/dev/null || true
+            fi
+          done
+          # Copy only DLLs actually imported by the exe, Qt libraries or plugins.
+          # No MSYS2 runtime path should be required on the user's machine.
+          for round in $(seq 1 20); do
+            copied=0
+            while IFS= read -r binary; do
+              while IFS= read -r dep; do
+                if test -f "$bundle/$dep"; then continue; fi
+                available="$(find /ucrt64/bin -maxdepth 1 -type f -iname "$dep" -print -quit)"
+                if test -n "$available"; then
+                  cp "$available" "$bundle/"
+                  copied=1
+                fi
+              done < <(objdump -p "$binary" 2>/dev/null | sed -n 's/^[[:space:]]*DLL Name: //p')
+            done < <(find "$bundle" -type f \( -iname '*.exe' -o -iname '*.dll' \))
+            if test "$copied" -eq 0; then break; fi
+          done
+          cp "$root/COPYING" "$bundle/COPYING"
+          cp "$(cygpath -u "$GITHUB_WORKSPACE")/integrations/simulide_sr2/automation.patch" "$bundle/source-changes.patch"
+          cp "$(cygpath -u "$GITHUB_WORKSPACE")/integrations/simulide_sr2/README.md" "$bundle/BUILD-AND-SOURCE.md"
+          test -f "$bundle/platforms/qoffscreen.dll"
+      - name: Verify packaged Windows runner without Qt on PATH
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          $python = (Get-Command python).Source
+          $bundle = "$env:RUNNER_TEMP\simulide-sr2-managed"
+          $env:Path = "$bundle;$env:SystemRoot\System32;$env:SystemRoot"
+          & $python integrations/simulide_sr2/smoke.py `
+            --source-tree "$env:RUNNER_TEMP\simulide-sr2" `
+            --runner "$bundle\simulide.exe" `
+            --output "$env:RUNNER_TEMP\avr-smoke-portable" 2>&1 | Tee-Object "$env:RUNNER_TEMP\portable-smoke.log"
+          if ($LASTEXITCODE -ne 0) {
+            $tail = (Get-Content "$env:RUNNER_TEMP\portable-smoke.log" -Tail 9) -join ' '
+            Write-Output "::error title=Portable Windows AVR smoke::$tail"
+            exit 1
+          }
+      - name: Publish Windows AVR smoke reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sr2-windows-avr-smoke-reports
+          path: |
+            ${{ runner.temp }}/avr-smoke-windows/**
+            ${{ runner.temp }}/avr-smoke-portable/**
+            ${{ runner.temp }}/mega-smoke-windows/**
+            ${{ runner.temp }}/convey15-smoke-windows/**
+          if-no-files-found: ignore
+      - name: Publish managed Windows candidate only after portable smoke passes
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulide-sr2-managed-windows-avr-experimental
+          path: ${{ runner.temp }}/simulide-sr2-managed/**
+          if-no-files-found: error
