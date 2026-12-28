@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import (
@@ -22,10 +23,10 @@ from core.analysis.ir_exact_emitter import emit_exact_cpp
 from core.analysis.ir_listing import render_asm_skeleton, render_ir_listing
 from core.analysis.ir_program import IRProgram, build_ir_program
 from core.i18n import tr
-from gui.highlighters import AsmHighlighter
+from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.widgets.code_editor import CodeEditor, FindReplaceBar
 
-ASM_SKELETON_TAB, IR_SKELETON_TAB, CPP_TAB = 0, 1, 2
+ASM_SKELETON_TAB, IR_SKELETON_TAB, CPP_TAB, ARDUINO_TAB = 0, 1, 2, 3
 
 
 class IrTabsMixin:
@@ -91,12 +92,15 @@ class IrTabsMixin:
         self._skeleton_status_timer.timeout.connect(self._update_skeleton_status)
         self.asm_editor.textChanged.connect(self._skeleton_status_timer.start)
 
+        arduino_page = self._make_arduino_page(theme_name)
+
         self.right_tabs = QTabWidget()
         self.right_tabs.setUsesScrollButtons(True)
         self.right_tabs.setMinimumWidth(260)
         self.right_tabs.addTab(asm_page, tr("tab_asm_skeleton"))
         self.right_tabs.addTab(ir_page, tr("tab_ir_skeleton"))
         self.right_tabs.addTab(cpp_page, tr("tab_cpp"))
+        self.right_tabs.addTab(arduino_page, tr("tab_arduino"))
         self.right_tabs.setCurrentIndex(CPP_TAB)
         self._pipeline_actions.extend([self.btn_cpp_from_ir, self.btn_cpp_exact, self.btn_cpp_io])
         self._clear_skeletons()
@@ -114,6 +118,11 @@ class IrTabsMixin:
         self.right_tabs.setTabText(ASM_SKELETON_TAB, tr("tab_asm_skeleton"))
         self.right_tabs.setTabText(IR_SKELETON_TAB, tr("tab_ir_skeleton"))
         self.right_tabs.setTabText(CPP_TAB, tr("tab_cpp"))
+        self.right_tabs.setTabText(ARDUINO_TAB, tr("tab_arduino"))
+        self.btn_arduino_evidence.setText(tr("btn_arduino_evidence"))
+        self.btn_arduino_generate.setText(tr("btn_arduino_generate"))
+        self.btn_arduino_compile.setText(tr("btn_arduino_compile"))
+        self._update_arduino_board_label()
         self.btn_build_asm_skeleton.setText(tr("btn_build_skeletons"))
         self.btn_build_ir_skeleton.setText(tr("btn_build_skeletons"))
         self.btn_cpp_from_ir.setText(tr("btn_cpp_from_ir"))
@@ -123,8 +132,12 @@ class IrTabsMixin:
         self._update_skeleton_status()
 
     def _apply_skeleton_theme(self, theme_name: str) -> None:
-        for editor in (self.asm_skeleton_editor, self.ir_skeleton_editor):
-            editor.apply_theme(theme_name)
+        for editor in (self.asm_skeleton_editor, self.ir_skeleton_editor,
+                       getattr(self, "arduino_editor", None)):
+            if editor is not None:
+                editor.apply_theme(theme_name)
+        if getattr(self, "arduino_highlighter", None) is not None:
+            self.arduino_highlighter.set_theme(theme_name)
         self.asm_skeleton_highlighter.set_theme(theme_name)
         self.ir_skeleton_highlighter.set_theme(theme_name)
 
@@ -185,6 +198,10 @@ class IrTabsMixin:
         )
         self._skeleton_source = (raw_asm, self.current_mcu, self.current_f_cpu)
         self._update_skeleton_status()
+        self._update_arduino_board_label()
+        debug_dock = getattr(self, "debug_monitor_widget", None)
+        if debug_dock is not None:
+            debug_dock.bind_program(program)
         return program, result
 
     def _jump_from_skeleton(self, token: str) -> None:
@@ -300,6 +317,124 @@ class IrTabsMixin:
         note = f"{status} Прежний код: {backup}." if backup else status
         self.statusBar().showMessage(note)
         self._request_pin_list(note=note)
+
+
+    # -- Реформа R2/R3: вкладка Arduino (отдельный артефакт .ino) -------------------
+    def _make_arduino_page(self, theme_name: str) -> QWidget:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        header = QHBoxLayout()
+        header.setContentsMargins(4, 2, 6, 2)
+        header.setSpacing(4)
+        self.btn_arduino_evidence = QPushButton(tr("btn_arduino_evidence"))
+        self.btn_arduino_evidence.setToolTip(tr("tip_arduino_tab"))
+        self.btn_arduino_evidence.clicked.connect(lambda _=False: self.action_arduino_evidence())
+        self.btn_arduino_generate = QPushButton(tr("btn_arduino_generate"))
+        self.btn_arduino_generate.setToolTip(tr("tip_arduino_tab"))
+        self.btn_arduino_generate.clicked.connect(lambda _=False: self.action_arduino_generate())
+        self.btn_arduino_compile = QPushButton(tr("btn_arduino_compile"))
+        self.btn_arduino_compile.setToolTip(tr("tip_arduino_tab"))
+        self.btn_arduino_compile.clicked.connect(lambda _=False: self.action_arduino_compile())
+        for button in (self.btn_arduino_evidence, self.btn_arduino_generate, self.btn_arduino_compile):
+            button.setStyleSheet("padding: 1px 6px; font-size: 11px;")
+            header.addWidget(button)
+        self.lbl_arduino_board = QLabel()
+        self.lbl_arduino_board.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        header.addWidget(self.lbl_arduino_board, 1)
+        layout.addLayout(header)
+
+        self.arduino_editor = CodeEditor(theme_name=theme_name, comment_prefix="//")
+        self.arduino_editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.arduino_editor.setPlaceholderText(tr("ph_arduino"))
+        self.arduino_highlighter = CppHighlighter(self.arduino_editor.document(), theme_name=theme_name)
+        layout.addWidget(self.arduino_editor, 1)
+        self._pipeline_actions.extend([
+            self.btn_arduino_evidence, self.btn_arduino_generate, self.btn_arduino_compile])
+        return page
+
+    def _update_arduino_board_label(self) -> None:
+        label = getattr(self, "lbl_arduino_board", None)
+        if label is None:
+            return
+        from core.mcu_profiles import board_fqbn
+        board = self.current_board_id or "—"
+        fqbn = board_fqbn(self.current_board_id or "") or "FQBN не выбран"
+        label.setText(f"{board} · {fqbn}")
+        label.setToolTip(tr("tip_arduino_tab"))
+
+    def _arduino_project_name(self) -> str:
+        if self.current_project_dir:
+            return self.current_project_dir.name
+        return "sketch"
+
+    def _arduino_kwargs(self) -> dict:
+        names, _hypotheses = self._function_names_for_analysis()
+        return {
+            "raw_asm": self._get_raw_asm(),
+            "mcu_type": self.current_mcu,
+            "f_cpu": self.current_f_cpu,
+            "board_id": self.current_board_id or "",
+            "project_name": self._arduino_project_name(),
+            "function_names": names,
+            "project_dir": str(self.current_project_dir) if self.current_project_dir else None,
+            "project_manager": self.pm,
+            "original_sha256": (self.pm.get_metadata().get("sha256") or "")
+            if self.current_project_dir else "",
+        }
+
+    def action_arduino_evidence(self) -> None:
+        if not self._get_raw_asm().strip():
+            QMessageBox.information(self, tr("tab_arduino"), tr("ph_arduino"))
+            return
+        self._start_worker("arduino_evidence", tr("status_arduino_evidence"), **self._arduino_kwargs())
+
+    def action_arduino_generate(self) -> None:
+        if not self._get_raw_asm().strip():
+            QMessageBox.information(self, tr("tab_arduino"), tr("ph_arduino"))
+            return
+        self._start_worker("arduino_generate", tr("status_arduino_generated"), **self._arduino_kwargs())
+
+    def action_arduino_compile(self) -> None:
+        from core.mcu_profiles import board_fqbn
+        fqbn = board_fqbn(self.current_board_id or "")
+        if not fqbn:
+            QMessageBox.warning(
+                self, tr("btn_arduino_compile"),
+                "Не выбран FQBN платы. Выберите плату Arduino (Uno/Nano/Mega…), "
+                "чтобы сборка .ino была определённой.")
+            return
+        text = self.arduino_editor.toPlainText()
+        if not text.strip():
+            QMessageBox.information(self, tr("tab_arduino"), tr("ph_arduino"))
+            return
+        sketch_name = self._arduino_project_name()
+        if self.current_project_dir:
+            sketch_dir = self.pm.get_sketch_dir(sketch_name)
+        else:
+            import tempfile
+            sketch_dir = Path(tempfile.gettempdir()) / "mcu-ide-sketch" / sketch_name
+        output_dir = (self.current_project_dir / "verification" / "arduino" / "output"
+                      if self.current_project_dir else sketch_dir.parent / "output")
+        self._start_worker(
+            "arduino_compile", tr("status_arduino_compiled"),
+            sketch_dir=str(sketch_dir), ino_text=text, fqbn=fqbn,
+            output_dir=str(output_dir), board_id=self.current_board_id or "",
+            original_sha256=self._arduino_kwargs()["original_sha256"],
+        )
+
+    def action_auto_reconstruct(self) -> None:
+        """Реформа R4: последовательный конвейер одной кнопкой."""
+        if not self._get_raw_asm().strip():
+            QMessageBox.information(self, tr("tab_arduino"), tr("ph_arduino"))
+            return
+        kwargs = self._arduino_kwargs()
+        kwargs["build_sketch"] = True
+        self._start_worker("auto_reconstruct", tr("status_reconstruct_progress"), **kwargs)
+
+    def _show_arduino_tab(self) -> None:
+        self.right_tabs.setCurrentIndex(ARDUINO_TAB)
 
 
 def _bullet_list(reasons: list) -> str:

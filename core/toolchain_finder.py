@@ -36,6 +36,7 @@ class ToolchainPaths:
     avrdude: Optional[Path] = None
     avrdude_conf: Optional[Path] = None
     simavr: Optional[Path] = None
+    arduino_cli: Optional[Path] = None
 
     def is_avr_complete(self) -> bool:
         """Проверка наличия минимального набора для дизассемблирования и сборки."""
@@ -234,6 +235,7 @@ class ToolchainFinder:
         custom_bin_dir: Optional[Union[str, Path]] = None,
         custom_avrdude_path: Optional[Union[str, Path]] = None,
         custom_simavr_path: Optional[Union[str, Path]] = None,
+        custom_arduino_cli_path: Optional[Union[str, Path]] = None,
         force_refresh: bool = False,
     ) -> ToolchainPaths:
         """Ищет все доступные утилиты AVR в системе (с кэшированием и единым обходом каталогов)."""
@@ -241,6 +243,7 @@ class ToolchainFinder:
             _normalize_opt_path(custom_bin_dir),
             _normalize_opt_path(custom_avrdude_path),
             _normalize_opt_path(custom_simavr_path),
+            _normalize_opt_path(custom_arduino_cli_path),
         )
         if not force_refresh and cache_key in _TOOLS_CACHE:
             cached = _TOOLS_CACHE[cache_key]
@@ -262,6 +265,10 @@ class ToolchainFinder:
         paths.simavr = (
             _resolve_custom_executable("simavr", custom_simavr_path)
             or _find_tool_in_dirs("simavr", custom_bin_dir, extra_dirs)
+        )
+        paths.arduino_cli = (
+            _resolve_custom_executable("arduino-cli", custom_arduino_cli_path)
+            or _find_tool_in_dirs("arduino-cli", custom_bin_dir, extra_dirs)
         )
 
         if paths.avrdude:
@@ -286,12 +293,14 @@ def check_avr_toolchain(
     custom_bin_dir: Optional[Union[str, Path]] = None,
     custom_avrdude_path: Optional[Union[str, Path]] = None,
     custom_simavr_path: Optional[Union[str, Path]] = None,
+    custom_arduino_cli_path: Optional[Union[str, Path]] = None,
     force_refresh: bool = False,
 ) -> ToolchainPaths:
     return ToolchainFinder.find_all_tools(
         custom_bin_dir=custom_bin_dir,
         custom_avrdude_path=custom_avrdude_path,
         custom_simavr_path=custom_simavr_path,
+        custom_arduino_cli_path=custom_arduino_cli_path,
         force_refresh=force_refresh,
     )
 
@@ -300,11 +309,13 @@ def find_avr_toolchain(
     custom_bin_dir: Optional[Union[str, Path]] = None,
     custom_avrdude_path: Optional[Union[str, Path]] = None,
     custom_simavr_path: Optional[Union[str, Path]] = None,
+    custom_arduino_cli_path: Optional[Union[str, Path]] = None,
     force_refresh: bool = False,
 ) -> ToolchainPaths:
     return ToolchainFinder.find_all_tools(
         custom_bin_dir=custom_bin_dir,
         custom_avrdude_path=custom_avrdude_path,
         custom_simavr_path=custom_simavr_path,
+        custom_arduino_cli_path=custom_arduino_cli_path,
         force_refresh=force_refresh,
     )

@@ -166,6 +166,15 @@ class SettingsDialog(QDialog):
         h3.addWidget(btn_browse_simavr)
         tools_lay.addRow("Путь к simavr:", h3)
 
+        self.arduino_cli_path = QLineEdit(str(config.get("custom_arduino_cli_path", "")))
+        self.arduino_cli_path.setPlaceholderText("Автопоиск arduino-cli, если пусто (офлайн-сборка .ino)")
+        btn_browse_arduino = QPushButton("Обзор...")
+        btn_browse_arduino.clicked.connect(lambda: self._browse_file(self.arduino_cli_path, "arduino-cli"))
+        h3c = QHBoxLayout()
+        h3c.addWidget(self.arduino_cli_path)
+        h3c.addWidget(btn_browse_arduino)
+        tools_lay.addRow("Путь к arduino-cli (Arduino):", h3c)
+
         self.simulide_path = QLineEdit(str(config.get("custom_simulide_path", "")))
         self.simulide_path.setPlaceholderText("Необязательно: simulide.exe")
         btn_browse_simulide = QPushButton("Обзор...")
@@ -417,6 +426,7 @@ class SettingsDialog(QDialog):
             "custom_toolchain_dir": self.toolchain_dir.text().strip(),
             "custom_avrdude_path": self.avrdude_path.text().strip(),
             "custom_simavr_path": self.simavr_path.text().strip(),
+            "custom_arduino_cli_path": self.arduino_cli_path.text().strip(),
             "custom_simulide_path": self.simulide_path.text().strip(),
             "simulide_automation_runner": self.simulide_runner.text().strip(),
             "simulide_circuit_path": self.simulide_circuit.text().strip(),

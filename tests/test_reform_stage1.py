@@ -1,0 +1,417 @@
+"""Реформа R1–R6: артефакты/STALE, офлайн Arduino, evidence→скетч, конвейер,
+отладчик/монитор, IR-графы. GUI-часть пропускается без QtWidgets (libGL)."""
+import os
+import stat
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from core.analysis.arduino_emitter import emit_sketch
+from core.analysis.arduino_evidence import (
+    CERT_HINT, CERT_PIN_EXPLORER, EvidenceBundle, build_evidence, scan_ubrr_baud,
+)
+from core.analysis.flow_graphs import (
+    build_cfg_blocks, build_interrupt_graph, build_ir_call_graph,
+)
+from core.analysis.ir_program import build_ir_program
+from core.analysis.pin_usage import analyze_pins
+from core.arduino_compiler import (
+    ArduinoCliCompiler, fqbn_for_board, stale_sketch_reason,
+)
+from core.artifacts import (
+    ArtifactRegistry, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
+    VERDICT_STALE, combine_verdicts, sha256_text,
+)
+from core.debugger import STOP_BREAKPOINT, STOP_STEP_OVER, STOP_UNSUPPORTED, AvrDebugger
+from core.mcu_profiles import board_fqbn
+from core.pipeline import PipelineOptions, ReconstructionPipeline
+from core.system_monitor import SystemMonitor
+from core.toolchain_finder import ToolchainPaths
+
+FIXTURE = Path(__file__).parent / "fixtures" / "ir_timer_table.asm"
+RESET, ISR, PICK, MAIN = 0x006C, 0x0094, 0x00B6, 0x00C4
+
+
+def _program():
+    return build_ir_program(FIXTURE.read_text(encoding="utf-8"),
+                            mcu_type="atmega328p", f_cpu=16_000_000)
+
+
+def _evidence(**kwargs):
+    kwargs.setdefault("board_id", "uno_r3")
+    prog = _program()
+    pins = analyze_pins(prog, FIXTURE.read_text(encoding="utf-8"), kwargs["board_id"])
+    return build_evidence(prog, FIXTURE.read_text(encoding="utf-8"),
+                          pin_report=pins, **kwargs)
+
+
+# --- пресеты / FQBN ------------------------------------------------------------
+
+def test_p0_presets_have_fqbn():
+    expected = {
+        "uno_r3": "arduino:avr:uno",
+        "nano_new": "arduino:avr:nano:cpu=atmega328",
+        "nano_old": "arduino:avr:nano:cpu=atmega328old",
+        "pro_mini_5v": "arduino:avr:pro:cpu=16MHzatmega328",
+        "pro_mini_3v3": "arduino:avr:pro:cpu=8MHzatmega328",
+        "mega_2560": "arduino:avr:mega:cpu=atmega2560",
+    }
+    for board_id, fqbn in expected.items():
+        assert board_fqbn(board_id) == fqbn
+        assert fqbn_for_board(board_id) == fqbn
+    assert board_fqbn("attiny85_8mhz") is None  # нет официального core — честный None
+    assert board_fqbn("nope") is None
+
+
+# --- ArduinoCliCompiler с fake-исполняемым файлом -------------------------------
+
+FAKE_CLI = r'''
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+if args[:1] == ["version"]:
+    print("arduino-cli  Version: 1.6.1 Commit: deadbeef")
+elif args[:2] == ["core", "list"]:
+    print("ID             Installed Latest Name")
+    print("arduino:avr    1.8.8     1.8.8  Arduino AVR Boards")
+elif args[:1] == ["compile"]:
+    out = Path(args[args.index("--output-dir") + 1]); out.mkdir(parents=True, exist_ok=True)
+    sketch = Path(args[-1])
+    (out / "argv.json").write_text(json.dumps(args))
+    hex_text = ":020000040000FA\n:00000001FF\n"
+    (out / f"{sketch.name}.ino.hex").write_text(hex_text)
+    (out / f"{sketch.name}.ino.elf").write_bytes(b"\x7fELF-fake")
+else:
+    print("unexpected", args, file=sys.stderr); sys.exit(9)
+'''
+
+
+@pytest.fixture()
+def fake_cli(tmp_path):
+    script = tmp_path / "arduino-cli"
+    script.write_text("#!/usr/bin/env python3\n" + FAKE_CLI, encoding="utf-8")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    return script
+
+
+@pytest.fixture()
+def sketch_dir(tmp_path):
+    root = tmp_path / "my_sketch"
+    root.mkdir()
+    (root / "my_sketch.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+    return root
+
+
+def test_arduino_compile_offline_argv_and_manifest(fake_cli, sketch_dir, tmp_path):
+    compiler = ArduinoCliCompiler(custom_arduino_cli_path=fake_cli)
+    assert compiler.check_tools()
+    assert compiler.cli_version() == "1.6.1"
+    assert compiler.core_installed("arduino:avr")
+    out = tmp_path / "out"
+    result = compiler.compile_sketch(sketch_dir, "arduino:avr:uno", out,
+                                     original_sha256="abc123", board_id="uno_r3")
+    assert result["success"], result
+    argv = (out / "argv.json").read_text(encoding="utf-8")
+    import json as _json
+    argv_list = _json.loads(argv)
+    assert argv_list[0] == "compile"
+    assert "--fqbn" in argv_list and "arduino:avr:uno" in argv_list
+    # NFR-1: ни одной сетевой подкоманды в команде сборки
+    joined = " ".join(argv_list)
+    for forbidden in ("update-index", "install", "search", "download"):
+        assert forbidden not in joined
+    assert stale_sketch_reason(result["hex_path"], sketch_dir,
+                               fqbn="arduino:avr:uno", original_sha256="abc123") is None
+    # правка скетча -> STALE
+    (sketch_dir / "my_sketch.ino").write_text("void setup() {}\nvoid loop() { }\n", encoding="utf-8")
+    assert "изменились после сборки" in stale_sketch_reason(result["hex_path"], sketch_dir)
+    # другая плата/FQBN -> STALE
+    (sketch_dir / "my_sketch.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+    assert stale_sketch_reason(result["hex_path"], sketch_dir, fqbn="arduino:avr:mega:cpu=atmega2560")
+
+
+def test_arduino_compile_safety_blocks_before_tool(fake_cli, sketch_dir, tmp_path):
+    (sketch_dir / "my_sketch.ino").write_text('#include "../evil.h"\nvoid setup(){}\n', encoding="utf-8")
+    compiler = ArduinoCliCompiler(custom_arduino_cli_path=fake_cli)
+    result = compiler.compile_sketch(sketch_dir, "arduino:avr:uno", tmp_path / "out")
+    assert not result["success"]
+    assert result["stage"] == "security_check"
+    assert not (tmp_path / "out" / "argv.json").exists()  # тулчейн даже не запускался
+
+
+def test_arduino_doctor_hint_when_cli_missing(tmp_path):
+    compiler = ArduinoCliCompiler(custom_arduino_cli_path=tmp_path / "absent" / "arduino-cli")
+    assert not compiler.check_tools()
+    hint = compiler.doctor_hint("arduino:avr:uno")
+    assert "1.6.1" in hint and "core install" in hint  # инструкция человеку, не сетевой вызов IDE
+
+
+def test_sketch_dir_name_must_match_ino(fake_cli, tmp_path):
+    root = tmp_path / "wrong_name"
+    root.mkdir()
+    (root / "other.ino").write_text("void setup(){}\n", encoding="utf-8")
+    compiler = ArduinoCliCompiler(custom_arduino_cli_path=fake_cli)
+    result = compiler.compile_sketch(root, "arduino:avr:uno", tmp_path / "out")
+    assert not result["success"] and "wrong_name.ino" in result["error"]
+
+
+# --- реестр артефактов -----------------------------------------------------------
+
+def test_registry_stale_and_verdicts(tmp_path):
+    registry = ArtifactRegistry(tmp_path)
+    target = tmp_path / "sketch.ino"
+    target.write_text("void setup(){}\n", encoding="utf-8")
+    inputs = {"asm": sha256_text("asm-v1")}
+    artifact = registry.register_file("sketch_ino", target, inputs=inputs)
+    registry.record_verification(artifact.id, "build", VERDICT_PASS, inputs=inputs)
+    assert registry.verdict_for(artifact.id, "build", inputs) == VERDICT_PASS
+    changed = {"asm": sha256_text("asm-v2")}
+    assert registry.verdict_for(artifact.id, "build", changed) == VERDICT_STALE
+    assert registry.stale_reason(artifact.id, changed)
+    assert registry.stale_reason(artifact.id, inputs) is None
+    registry.save()
+    loaded = ArtifactRegistry.load(tmp_path)
+    assert loaded.get(artifact.id) is not None
+    assert loaded.by_kind("sketch_ino")[0].sha256 == artifact.sha256
+
+
+def test_combine_verdicts_fail_closed():
+    assert combine_verdicts(["PASS", "FAIL"]) == VERDICT_FAIL
+    assert combine_verdicts(["PASS"], required=2) == VERDICT_NOT_VERIFIED
+    assert combine_verdicts(["BUILD_OK", "PASS"], required=2) == VERDICT_PASS
+
+
+# --- EvidenceBundle ----------------------------------------------------------------
+
+def test_evidence_from_fixture_pins_and_board():
+    evidence = _evidence()
+    assert evidence.board_candidates[0]["board_id"] == "uno_r3"
+    assert evidence.board_candidates[0]["confidence"] == 0.9
+    pin_modes = [c for c in evidence.generating_api_calls() if c["api"] == "pinMode"]
+    assert {c["pin"] for c in pin_modes} == {8, 9, 10, 11}
+    assert all(c["certainty"] == CERT_PIN_EXPLORER for c in pin_modes)
+    assert evidence.arduino_core["present"] is False  # без сигнатур/имён Core не выдумываем
+    assert evidence.vectors and evidence.vectors[0]["name"] == "TIMER2_COMPA"
+
+
+def test_evidence_board_conflict_blocks_generation():
+    evidence = _evidence(board_id="mega_2560")  # mega-пресет при atmega328p прошивке
+    assert evidence.conflicts
+    result = emit_sketch(evidence, project_name="demo")
+    assert result.problems  # конфликт назван
+    assert "pinMode(8" not in (result.ino_code or "")  # API-подстановок при конфликте нет
+
+
+def test_evidence_core_from_trusted_names_and_signatures():
+    evidence = _evidence(trusted_function_names={MAIN: "loop"},
+                         signature_matches=[{"name": "millis", "address": "0x0100", "confidence": 0.9}])
+    assert evidence.arduino_core["present"] is True
+    assert evidence.arduino_core["loop"] == "0x00C4"
+    assert any(c["api"] == "millis" for c in evidence.generating_api_calls())
+
+
+def _stub_program_with_ubrr(ubrr_low: int, ubrr_high: int = 0):
+    records = {}
+    addresses = []
+    specs = [
+        ("ldi", ["r24", f"0x{ubrr_high:02X}"]),
+        ("sts", ["0x00C4", "r24"]),
+        ("ldi", ["r24", str(ubrr_low)]),
+        ("sts", ["0x00C5", "r24"]),
+        ("ret", []),
+    ]
+    base = 0x0100
+    for i, (mnemonic, operands) in enumerate(specs):
+        addr = base + 2 * i
+        addresses.append(addr)
+        records[addr] = {"address": f"0x{addr:04X}", "mnemonic": mnemonic,
+                         "operands": operands, "size_bytes": 2, "successors": []}
+    function = SimpleNamespace(entry=base, name="uart_init", addresses=addresses,
+                               is_reset=False, is_isr=False, callees=set(), callers=set(),
+                               indirect={}, tail_calls={})
+    return SimpleNamespace(mcu_type="atmega328p", f_cpu=16_000_000, reset_address=0,
+                           functions={base: function}, vectors=[], records=records,
+                           flash={}, problems=[])
+
+
+def test_ubrr_scan_proves_serial_begin_9600():
+    prog = _stub_program_with_ubrr(103)  # 16e6/(16*104) ≈ 9615 -> 9600
+    candidates = scan_ubrr_baud(prog)  # type: ignore[arg-type]
+    assert candidates and candidates[0]["baud"] == 9600
+    evidence = build_evidence(prog, "", mcu_type="atmega328p", f_cpu=16_000_000)  # type: ignore[arg-type]
+    begin = [c for c in evidence.api_calls if c["api"] == "Serial.begin"]
+    assert begin and begin[0]["baud"] == 9600 and begin[0]["certainty"] == "pattern"
+
+
+# --- Arduino-emitter ------------------------------------------------------------------
+
+def test_emitter_only_proven_calls_and_partial_status():
+    evidence = _evidence()
+    evidence.api_calls.append({"api": "tone", "certainty": CERT_HINT, "sites": ["0x0100"]})
+    result = emit_sketch(evidence, project_name="demo", wrap_without_core=True)
+    assert result.ino_code is not None
+    assert "pinMode(8, OUTPUT)" in result.ino_code
+    assert "tone(" not in result.ino_code
+    assert "tone" not in result.used_api
+    assert result.status == "PARTIAL"
+    assert "PARTIAL_SKETCH" in result.ino_code
+    assert "DDRB" in result.native_code  # D8..D11 на Uno = PB0..PB3
+
+
+def test_emitter_refuses_ino_without_core_by_default():
+    evidence = _evidence()
+    result = emit_sketch(evidence, project_name="demo", wrap_without_core=False)
+    assert result.ino_code is None
+    assert result.native_code  # native артефакт всё равно честный
+    assert any("Core не доказан" in p for p in result.problems)
+
+
+def test_emitter_is_deterministic():
+    evidence = _evidence()
+    first = emit_sketch(evidence, project_name="demo", wrap_without_core=True)
+    second = emit_sketch(evidence, project_name="demo", wrap_without_core=True)
+    assert first.ino_code == second.ino_code
+    assert first.native_code == second.native_code
+
+
+# --- IR-графы ---------------------------------------------------------------------------
+
+def test_interrupt_and_call_graphs_from_ir():
+    program = _program()
+    interrupts = build_interrupt_graph(program)
+    assert any(n.role == "isr" for n in interrupts.nodes.values())
+    assert any(e.kind == "isr" for e in interrupts.edges)
+    calls = build_ir_call_graph(program)
+    assert (f"fn_{MAIN:04X}", f"fn_{PICK:04X}") in {(e.src, e.dst) for e in calls.edges}
+
+
+def test_cfg_blocks_have_loop_edges():
+    cfg = build_cfg_blocks(_program(), MAIN)
+    assert len(cfg["blocks"]) >= 2
+    assert cfg["loop_edges"], cfg["edges"]
+
+
+# --- отладчик и монитор ------------------------------------------------------------------
+
+def test_debugger_breakpoint_and_coverage():
+    debugger = AvrDebugger(_program(), start_entry=MAIN)
+    debugger.set_breakpoint(0x00EA)
+    stop = debugger.continue_run(max_steps=10_000)
+    assert stop.reason == STOP_BREAKPOINT
+    assert debugger.breakpoints[0x00EA].hit_count == 1
+    coverage = debugger.coverage(MAIN)
+    assert coverage["instructions_executed"] > 0
+    assert coverage["instructions_total"] >= coverage["instructions_executed"]
+
+
+def test_debugger_step_over_call_and_stack():
+    debugger = AvrDebugger(_program(), start_entry=MAIN)
+    stop = None
+    for _ in range(200):
+        record = _program().records.get(debugger.pc)
+        if record and record["mnemonic"] in {"rcall", "call"}:
+            depth_before = len(debugger.call_stack)
+            stop = debugger.step_over()
+            assert len(debugger.call_stack) == depth_before  # вызов не оставил кадр
+            break
+        stop = debugger.step()
+        assert stop.reason != STOP_UNSUPPORTED, stop
+    assert stop is not None and stop.reason in {STOP_STEP_OVER, "step"}
+
+
+def test_debugger_unsupported_instruction_stops_honestly():
+    function = SimpleNamespace(entry=0x0100, name="stub", addresses=[0x0100],
+                               is_reset=False, is_isr=False)
+    program = SimpleNamespace(
+        mcu_type="atmega328p", f_cpu=16_000_000, reset_address=0x0100,
+        functions={0x0100: function}, vectors=[], flash={},
+        records={0x0100: {"address": "0x0100", "mnemonic": "mul",
+                          "operands": ["r16", "r17"], "size_bytes": 2, "successors": []}},
+    )
+    debugger = AvrDebugger(program)  # type: ignore[arg-type]
+    stop = debugger.step()
+    assert stop.reason == STOP_UNSUPPORTED
+    assert debugger.pc == 0x0100  # состояние не «проскочило» инструкцию молча
+
+
+def test_system_monitor_snapshot_and_diff():
+    debugger = AvrDebugger(_program(), start_entry=MAIN)
+    monitor = SystemMonitor(debugger, watch_memory=(0x5F,))
+    for _ in range(5):
+        debugger.step()
+        monitor.snapshot()
+    assert len(monitor.history) >= 6
+    diff = monitor.diff_latest()
+    assert diff is not None and diff["steps_delta"] == 1
+    assert "PC=" in monitor.render_text()
+
+
+# --- последовательный конвейер --------------------------------------------------------------
+
+def test_pipeline_sequential_report_and_artifacts(tmp_path):
+    raw_asm = FIXTURE.read_text(encoding="utf-8")
+    pipeline = ReconstructionPipeline(
+        raw_asm, mcu_type="atmega328p", f_cpu=16_000_000, project_dir=tmp_path,
+        options=PipelineOptions(project_name="demo", board_id="uno_r3",
+                                wrap_sketch_without_core=True))
+    report = pipeline.run()
+    stages = [s.stage for s in report.stages]
+    assert stages[:4] == ["ir_build", "pin_analysis", "evidence", "generate_sketch"]
+    assert report.verdict == VERDICT_NOT_VERIFIED  # без SimulIDE PASS не обещаем
+    sketch_dir = tmp_path / "reconstructed_src" / "sketch" / "demo"
+    assert (sketch_dir / "demo.ino").is_file()
+    assert (sketch_dir / "native.cpp").is_file()
+    assert (sketch_dir / "evidence.json").is_file()
+    assert (tmp_path / "artifacts.json").is_file()
+    assert (tmp_path / "verification" / "reconstruction_report.json").is_file()
+
+
+def test_pipeline_stops_on_bad_asm(tmp_path):
+    pipeline = ReconstructionPipeline(
+        "это вообще не ASM", mcu_type="atmega328p", f_cpu=16_000_000, project_dir=tmp_path)
+    report = pipeline.run()
+    assert report.verdict == VERDICT_FAIL
+    assert [s.stage for s in report.stages] == ["ir_build"]
+
+
+def test_pipeline_with_fake_simulide_verifier(tmp_path):
+    raw_asm = FIXTURE.read_text(encoding="utf-8")
+
+    def verifier(original_hex, candidate_hex, evidence):
+        return {"verdict": "PASS", "detail": "fake: каналы совпали"}
+
+    pipeline = ReconstructionPipeline(
+        raw_asm, mcu_type="atmega328p", f_cpu=16_000_000, project_dir=tmp_path,
+        options=PipelineOptions(project_name="demo", board_id="uno_r3",
+                                wrap_sketch_without_core=True,
+                                simulide_verifier=verifier))
+    report = pipeline.run()
+    verify_stage = next(s for s in report.stages if s.stage == "verify_simulide")
+    # HEX кандидата не собран -> верификатор честно не запускался
+    assert verify_stage.status == "not_verified"
+
+
+# --- GUI-оболочка (пропуск без QtWidgets) --------------------------------------------------------
+
+def test_gui_arduino_tab_and_debug_dock(tmp_path):
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:
+        pytest.skip(f"QtWidgets недоступен в этой среде: {exc}")
+    from gui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        assert win.right_tabs.count() == 4
+        assert win.arduino_editor is not None
+        assert win.act_m_arduino_generate is not None
+        assert win.act_m_auto_reconstruct is not None
+        assert win.debug_monitor_widget is not None
+        assert win.btn_arduino_generate is not None
+    finally:
+        win.close()
+        app.processEvents()

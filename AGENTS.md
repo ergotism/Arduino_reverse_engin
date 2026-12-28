@@ -40,6 +40,13 @@
 - `core/ai/tools.py` — `AgentToolRegistry` и Pydantic-валидируемые инструменты внутреннего агента (read-only + write строго в слой `"ai"`).
 - `core/ai/firmware_agent.py` — отдельный внутренний AI-агент `FirmwareAgent` (`native_tools` / `json_loop` / `auto`, транзакционный запуск в `AnalysisDB`, кооперативная отмена, переиспользование политики `local_only` / HTTPS из `AIOrchestrator`).
 - `core/ai/ai_orchestrator.py` — `AIOrchestrator` (по умолчанию `ai_provider="offline"`, блокирует сетевые вызовы LLM `PermissionError`; Pydantic-валидация, строгая изоляция ключей по провайдерам, политика `local_only`, префиксы LiteLLM).
+- `core/artifacts.py` — реестр артефактов проекта (`artifacts.json`): Artifact (kind/path/SHA/inputs/generator), VerificationRecord с вердиктами слоёв (`PASS/FAIL/NOT_VERIFIED/STALE/EXACT_IMAGE/...`), `stale_reason`/`verdict_for` по входным SHA. Реформа R1: прежний PASS не переносится на изменённые входы.
+- `core/arduino_compiler.py` — офлайн `ArduinoCliCompiler` (arduino-cli compile; сетевые подкоманды запрещены тестом состава команды), манифест `<hex>.arduino.build.json`, `stale_sketch_reason`, доктор-подсказки с закреплёнными версиями CI (CLI 1.6.1, `arduino:avr@1.8.8`).
+- `core/analysis/arduino_evidence.py` — `EvidenceBundle` (плата/Core/API/библиотеки/конфликты) из IR+pin+сигнатур+UBRR-скана; уровни `user>imported>fingerprint>pattern/pin_explorer>hint`; конфликт блокирует генерацию API.
+- `core/analysis/arduino_emitter.py` — `.ino`+`native.cpp` только по доказанным вызовам (`PARTIAL` в v1; тело loop() — TODO с адресами); без Core `.ino` требует явного `wrap_without_core`.
+- `core/pipeline.py` (+ `tools/reconstruct.py`) — последовательный конвейер IR→пины→evidence→генерация→сборка→verify с отчётом по этапам; fail-closed, Qt-независимый.
+- `core/debugger.py` + `core/system_monitor.py` + док `gui/widgets/debug_monitor_dock.py` — хост-отладчик (breakpoints, step/step-over/step-out, call stack, coverage) поверх `avr_executor` и история снимков монитора; неподдержанная инструкция — явный стоп, не пропуск.
+- `core/analysis/flow_graphs.py` — IR-графы: вызовы с корнями reset/ISR, прерывания (вектор→обработчик→вызовы), блок-схема CFG функции с обратными рёбрами; GUI-режимы в `GraphWidget`.
 - `core/cpp_compiler.py` — сборка восстановленного C++ и быстрая проверка синтаксиса `check_syntax()` (`-fsyntax-only`) с проверкой директив `check_cpp_safety()`.
 - `core/emulator/emulator_engine.py` — запуск `simavr`; при его отсутствии возвращает `is_mock=True, success=False` (запрещены фиктивные 100% PASS).
 - `core/emulator/simulide_controller.py` — файловый адаптер SimulIDE SR2: копии `.sim1/.simu` с указанным HEX, явная проверка MCU, запуск внешнего окна; в SR2 нет удалённого API для автоматического сравнения I/O.

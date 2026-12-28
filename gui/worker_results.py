@@ -613,6 +613,47 @@ class WorkerResultsMixin:
                     f"I/O Верификация: {match_pct:.1f}% ({reason or 'есть расхождения'})."
                 )
 
+        elif w_type == "arduino_evidence":
+            text = str(res.get("evidence_text") or "")
+            self.statusBar().showMessage(tr("status_arduino_evidence"))
+            if text:
+                QMessageBox.information(self, tr("tab_arduino"), text)
+
+        elif w_type == "arduino_generate":
+            code = str(res.get("ino_code") or "")
+            if code:
+                self.arduino_editor.setPlainText(code)
+                self._show_arduino_tab()
+            problems = res.get("problems") or []
+            self.statusBar().showMessage(
+                f"{tr('status_arduino_generated')} Статус: {res.get('status', '')}")
+            if problems:
+                QMessageBox.warning(self, tr("btn_arduino_generate"),
+                                    "\n".join(str(p) for p in problems[:5]))
+
+        elif w_type == "arduino_compile":
+            if res.get("success"):
+                hex_path = res.get("hex_path") or ""
+                self.statusBar().showMessage(f"{tr('status_arduino_compiled')} {hex_path}")
+                QMessageBox.information(
+                    self, tr("btn_arduino_compile"),
+                    f"{tr('status_arduino_compiled')}\n\nHEX: {hex_path}")
+            else:
+                error = str(res.get("error") or "ошибка сборки")
+                self.statusBar().showMessage(f"Сборка Arduino не удалась: {error[:160]}")
+                QMessageBox.warning(self, tr("btn_arduino_compile"), error)
+
+        elif w_type == "auto_reconstruct":
+            code = str(res.get("ino_code") or "")
+            if code:
+                self.arduino_editor.setPlainText(code)
+                self._show_arduino_tab()
+            text = str(res.get("text") or "")
+            self.statusBar().showMessage(f"Конвейер реконструкции: {res.get('verdict', '')}")
+            QMessageBox.information(
+                self, tr("menu_auto_reconstruct"),
+                (text + f"\nОбщий вердикт: {res.get('verdict', '')}").strip())
+
     def _on_worker_error(self, err_msg: str):
         self.statusBar().showMessage(f"Ошибка: {err_msg}")
         QMessageBox.critical(self, "Ошибка исполнения", err_msg)
