@@ -462,6 +462,9 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert len(gen_texts) == 6
         assert win.act_t_cpp_from_ir in win.toolbar_generate.actions()
         assert win.act_t_cpp_io in win.toolbar_generate.actions()
+        # генерация скетчей — во втором ряду (в ряду генерации на узких окнах обрезались)
+        assert win.act_t_arduino_generate in win.toolbar_pipeline.actions()
+        assert win.act_t_arduino_semantic in win.toolbar_pipeline.actions()
         assert win.act_m_build_ir_skeleton is not None
         assert win.arduino_overview is not None  # карта кода скетчей
         # верхняя панель: только модель МК, git и свёртка доков (без дублей меню «Файл»)

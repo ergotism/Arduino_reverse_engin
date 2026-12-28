@@ -38,6 +38,8 @@ TRANSLATIONS = {
         "tbtn_verify_io": "I/O simavr",
         "tbtn_rizin": "rz-ghidra",
         "tbtn_cpp_io": "C++ I/O",
+        "tbtn_arduino": "Скетч",
+        "tbtn_arduino_semantic": "Семант.",
         "btn_settings": "Настройки",
 
         "tab_asm": "ASM (GNU)",
@@ -208,6 +210,8 @@ TRANSLATIONS = {
         "tbtn_verify_io": "IO simavr",
         "tbtn_rizin": "rz-ghidra",
         "tbtn_cpp_io": "C++ I/O",
+        "tbtn_arduino": "Sketch",
+        "tbtn_arduino_semantic": "Semant.",
         "btn_settings": "Settings",
 
         "tab_asm": "ASM (GNU)",
