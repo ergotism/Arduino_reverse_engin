@@ -134,6 +134,10 @@ def _fn_name(entry: int) -> str:
 class NativeLiftResult:
     code: str
     statuses: list[dict[str, Any]] = field(default_factory=list)
+    # Сайдкар для SMT-проверки (S3): entry -> записи инструкций в порядке
+    # лифтинга с ровно теми строками C++, что породил emit_one. Побочный
+    # продукт: код при этом не меняется.
+    sidecar: dict[int, list[dict[str, Any]]] = field(default_factory=dict)
 
 
 def _sfr_maps(mcu_type: str) -> tuple[dict[int, str], dict[int, str]]:
@@ -391,6 +395,7 @@ class _FnEmit:
     uses_lpm: bool = False
     sram_addrs: set[int] = field(default_factory=set)
     decls: list[str] = field(default_factory=list)  # строки объявлений переменных тела
+    sidecar: list[dict[str, Any]] = field(default_factory=list)  # см. NativeLiftResult.sidecar
 
 
 def _def_use(mnemonic: str, ops: list[str]) -> tuple[set[int], set[int]]:
@@ -409,12 +414,15 @@ def _def_use(mnemonic: str, ops: list[str]) -> tuple[set[int], set[int]]:
     if mnemonic == "movw" and len(ops) == 2:
         return _pair(ops[0]), _pair(ops[1])
     if mnemonic == "clr":
-        return _regs(ops[:1]) | {_CARRY_REG}, set()
+        return _regs(ops[:1]), set()  # clr (eor rd,rd): C не изменяется
     if mnemonic == "ser":
         return _regs(ops[:1]), set()  # ser флаги не трогает
-    if mnemonic in ("inc", "dec", "com", "swap"):
+    if mnemonic in ("inc", "dec", "swap"):
         regs = _regs(ops[:1])
         return regs, regs  # C не трогают
+    if mnemonic == "com":
+        regs = _regs(ops[:1])
+        return regs | {_CARRY_REG}, regs  # com устанавливает C=1
     if mnemonic in ("neg", "lsl", "lsr", "asr"):
         regs = _regs(ops[:1])
         return regs | {_CARRY_REG}, regs
@@ -423,14 +431,18 @@ def _def_use(mnemonic: str, ops: list[str]) -> tuple[set[int], set[int]]:
         return regs | {_CARRY_REG}, regs | {_CARRY_REG}
     if mnemonic == "tst":
         return set(), _regs(ops[:1])  # C не трогает
-    if mnemonic in ("add", "sub", "and", "or", "eor"):
+    if mnemonic in ("add", "sub"):
         return _regs(ops[:1]) | {_CARRY_REG}, _regs(ops[:2])
+    if mnemonic in ("and", "or", "eor"):
+        return _regs(ops[:1]), _regs(ops[:2])  # логические C не трогают
     if mnemonic in ("adc", "sbc"):
         return _regs(ops[:1]) | {_CARRY_REG}, _regs(ops[:2]) | {_CARRY_REG}
     if mnemonic == "cpc":
         return {_CARRY_REG}, _regs(ops[:2]) | {_CARRY_REG}
-    if mnemonic in ("subi", "andi", "ori", "eori", "sbr", "cbr"):
+    if mnemonic == "subi":
         return _regs(ops[:1]) | {_CARRY_REG}, _regs(ops[:1])
+    if mnemonic in ("andi", "ori", "eori", "sbr", "cbr"):
+        return _regs(ops[:1]), _regs(ops[:1])  # C не трогают
     if mnemonic == "sbci":
         return _regs(ops[:1]) | {_CARRY_REG}, _regs(ops[:1]) | {_CARRY_REG}
     if mnemonic == "cpi":
@@ -1229,8 +1241,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             reg = _reg(ops[0])
             if reg is not None:
                 out.append(f"{dn(i, reg)} = {_imm8(0xFF if mnemonic == 'ser' else 0)};")
-                if mnemonic == "clr":
-                    carry_line("0")  # clr сбрасывает C
+                # clr (eor rd,rd) и ser флаг C не изменяют
             else:
                 todo()
         elif mnemonic == "nop":
@@ -1362,8 +1373,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                     carry_line(f"(uint8_t)(((uint16_t){rn(i, dst)} + {rn(i, src)}) > 0xFF)")
                 elif mnemonic == "sub":
                     carry_line(f"(uint8_t)({rn(i, dst)} < {rn(i, src)})")
-                else:
-                    carry_line("0")  # логические сбрасывают C
+                # логические C не трогают (avr_semantics: flags пишут S/V/N/Z)
             else:
                 todo()
         elif mnemonic in ("adc", "sbc") and len(ops) == 2:
@@ -1390,8 +1400,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} {op} {_imm8(imm)});")
                 if mnemonic == "subi":
                     carry_line(f"(uint8_t)({rn(i, dst)} < {_imm8(imm)})")
-                else:
-                    carry_line("0")
+                # andi/ori/eori C не трогают
             else:
                 todo()
         elif mnemonic == "sbci" and len(ops) == 2:
@@ -1409,14 +1418,14 @@ def _lift_function_body(program: Any, entry: int, insns: list,
             dst, imm = _reg(ops[0]), _num(ops[1])
             if dst is not None and imm is not None:
                 out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} | {_imm8(imm)});")
-                carry_line("0")
+                # sbr (ori) C не трогает
             else:
                 todo()
         elif mnemonic == "cbr" and len(ops) == 2:
             dst, imm = _reg(ops[0]), _num(ops[1])
             if dst is not None and imm is not None:
                 out.append(f"{dn(i, dst)} = (uint8_t)({rn(i, dst)} & ~{_imm8(imm)});")
-                carry_line("0")
+                # cbr (andi ~K) C не трогает
             else:
                 todo()
         elif mnemonic in ("inc", "dec", "neg", "com", "swap") and ops:
@@ -1432,6 +1441,7 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 carry_line(f"(uint8_t)({rn(i, reg)} != 0)")
             elif mnemonic == "com":
                 out.append(f"{dn(i, reg)} = (uint8_t)~{rn(i, reg)};")
+                carry_line("1")  # com устанавливает C=1
             else:
                 out.append(
                     f"{dn(i, reg)} = (uint8_t)((({rn(i, reg)} & 0x0F) << 4)"
@@ -1664,7 +1674,12 @@ def _lift_function_body(program: Any, entry: int, insns: list,
                 continue
             if not labeled or force_label:
                 out += label_line(i, indent)
-            out += [pad(indent) + stmt for stmt in emit_one(i)]
+            _stmts = emit_one(i)
+            emit.sidecar.append({
+                "address": insns[i][0], "mnemonic": insns[i][1],
+                "operands": list(insns[i][2]), "cpp": list(_stmts),
+            })
+            out += [pad(indent) + stmt for stmt in _stmts]
             if renamer is not None:
                 # Копии на fallthrough-ребре в join-блок: выполняются только
                 # когда поток действительно проваливается сюда.
@@ -1907,4 +1922,5 @@ def lift_program(program: Any, semantic: bool = False) -> NativeLiftResult:
         lines += emitted[entry][1]
         lines.append("}")
     code = "\n".join(lines) + "\n"
-    return NativeLiftResult(code=code, statuses=statuses)
+    sidecar = {entry: list(emitted[entry][0].sidecar) for entry in sorted(emitted)}
+    return NativeLiftResult(code=code, statuses=statuses, sidecar=sidecar)

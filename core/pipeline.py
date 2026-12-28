@@ -29,16 +29,21 @@ from typing import Any, Callable, Mapping, Optional
 from core.analysis.arduino_emitter import emit_sketch
 from core.analysis.arduino_semantic import emit_semantic_sketch
 from core.analysis.arduino_evidence import EvidenceBundle, build_evidence
+from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_cpp_emitter import emit_cpp
 from core.analysis.ir_listing import render_ir_listing
+from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pin_usage import PinReport, analyze_pins
+from core.analysis.pseudo_c import build_pseudo_c
 from core.artifacts import (
-    ArtifactRegistry, KIND_ASM, KIND_EVIDENCE, KIND_IR, KIND_SKETCH,
+    ArtifactRegistry, KIND_ASM, KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
+    KIND_EVIDENCE, KIND_IR, KIND_PSEUDO_C, KIND_SKETCH, KIND_SMT_REPORT,
     KIND_SKETCH_NATIVE, KIND_SKETCH_SEMANTIC, KIND_CPP_IR, KIND_REPORT, KIND_ARDUINO_HEX,
     VERDICT_BUILD_OK, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
     sha256_file, sha256_text,
 )
+from core.verification.block_smt import check_blocks
 
 PIPELINE_GENERATOR = "reconstruction_pipeline"
 PIPELINE_GENERATOR_VERSION = "1"
@@ -76,6 +81,14 @@ class PipelineOptions:
     generate_ir_cpp: bool = False
     generate_sketch: bool = True
     generate_semantic: bool = False
+    # План v2 (S1-rev): режимы двух треков — strict | heuristic | parallel
+    # (предлагаемый умолчанием parallel; владелец решает после пилота S2).
+    # strict — только доказанный лифтинг; heuristic — только полная
+    # эвристическая программа; parallel — оба артефакта рядом.
+    mode: str = "parallel"
+    generate_pseudo_c: bool = True
+    run_smt_blocks: bool = True
+    smt_timeout_ms: int = 5000
     wrap_sketch_without_core: bool = False
     build_sketch: bool = False
     original_sha256: str = ""
@@ -93,6 +106,9 @@ class PipelineReport:
     evidence: Optional[dict[str, Any]] = None
     sketch_status: str = ""
     semantic_status: str = ""
+    mode: str = ""
+    dual_track: dict[str, Any] = field(default_factory=dict)
+    smt: dict[str, Any] = field(default_factory=dict)
     sketch_dir: str = ""
     hex_path: str = ""
     summary: str = ""
@@ -106,6 +122,9 @@ class PipelineReport:
             "evidence": self.evidence,
             "sketch_status": self.sketch_status,
             "semantic_status": self.semantic_status,
+            "mode": self.mode,
+            "dual_track": self.dual_track,
+            "smt": self.smt,
             "sketch_dir": self.sketch_dir,
             "hex_path": self.hex_path,
         }
@@ -304,7 +323,8 @@ class ReconstructionPipeline:
                     artifact = self.registry.register_text(
                         KIND_SKETCH, sketch.ino_code,
                         inputs={**inputs, "evidence": sha256_text(evidence_text)},
-                        generator="arduino_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu, board_id=opts.board_id)
+                        generator="arduino_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id)
                     generated_ids.append(artifact.id)
                     sketch_id = artifact.id
                 self._stage("generate_sketch", STAGE_OK, VERDICT_BUILD_OK,
@@ -360,6 +380,121 @@ class ReconstructionPipeline:
                             f"UNVERIFIED: догадок {len(semantic.idioms)}; "
                             f"API: {', '.join(semantic.used_api) or '—'}",
                             semantic_id, started)
+
+        # 4c) План v2 S1-rev: два C++-трека + псевдо-C -------------------------------
+        started = time.monotonic()
+        self.report.mode = opts.mode
+        dual_inputs = {**inputs, "evidence": sha256_text(evidence_text), "mode": opts.mode}
+        strict_lift = None
+        dual_detail: list[str] = []
+        dual_ok = True
+        if opts.mode not in ("strict", "heuristic", "parallel"):
+            dual_ok = False
+            dual_detail.append(f"неизвестный режим {opts.mode!r} (strict|heuristic|parallel)")
+        else:
+            try:
+                if opts.mode in ("strict", "parallel"):
+                    strict_lift = lift_program(self.program, semantic=False)
+                    strict_counts: dict[str, int] = {}
+                    for _st in strict_lift.statuses or []:
+                        key = str(_st.get("status") or "?")
+                        strict_counts[key] = strict_counts.get(key, 0) + 1
+                    self.report.dual_track["strict_statuses"] = strict_counts
+                    if self.report.sketch_dir:
+                        strict_path = Path(self.report.sketch_dir) / "strict.cpp"
+                        strict_path.write_text(strict_lift.code, encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_CPP_STRICT, strict_path, inputs=dual_inputs,
+                            generator="ir_native_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id)
+                    else:
+                        self.registry.register_text(
+                            KIND_CPP_STRICT, strict_lift.code, inputs=dual_inputs,
+                            generator="ir_native_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id)
+                    dual_detail.append(
+                        f"strict: native_ok={strict_counts.get('native_ok', 0)} "
+                        f"partial={strict_counts.get('native_partial', 0)} "
+                        f"fallback={strict_counts.get('fallback_ir', 0)}")
+                if opts.mode in ("heuristic", "parallel"):
+                    heuristic = build_heuristic_cpp(self.program, f_cpu=self.f_cpu)
+                    self.report.dual_track["heuristic"] = heuristic.as_dict()
+                    if self.report.sketch_dir:
+                        heur_path = Path(self.report.sketch_dir) / "heuristic.cpp"
+                        heur_path.write_text(heuristic.code, encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_CPP_HEURISTIC, heur_path, inputs=dual_inputs,
+                            generator="heuristic_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    else:
+                        self.registry.register_text(
+                            KIND_CPP_HEURISTIC, heuristic.code, inputs=dual_inputs,
+                            generator="heuristic_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    dual_detail.append(
+                        f"heuristic: догадок {len(heuristic.guesses)}, "
+                        f"TODO(native) {'остались' if heuristic.has_todo() else 'отсутствуют'}")
+                if opts.generate_pseudo_c and strict_lift is not None:
+                    pseudo_code = build_pseudo_c(self.program, strict_lift)
+                    if self.report.sketch_dir:
+                        pseudo_path = Path(self.report.sketch_dir) / "pseudo.c"
+                        pseudo_path.write_text(pseudo_code, encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_PSEUDO_C, pseudo_path, inputs=dual_inputs,
+                            generator="pseudo_c", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    else:
+                        self.registry.register_text(
+                            KIND_PSEUDO_C, pseudo_code, inputs=dual_inputs,
+                            generator="pseudo_c", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    dual_detail.append("pseudo-C: есть")
+            except Exception as exc:  # треки не должны хоронить остальные этапы
+                dual_ok = False
+                dual_detail.append(f"исключение треков: {exc}")
+        self._stage("dual_track_cpp", STAGE_OK if dual_ok else STAGE_NOT_VERIFIED,
+                    VERDICT_BUILD_OK if dual_ok else VERDICT_NOT_VERIFIED,
+                    "; ".join(dual_detail), started=started)
+
+        # 4d) S3: SMT-эквивалентность блоков строгого трека --------------------------
+        started = time.monotonic()
+        if strict_lift is None or not opts.run_smt_blocks:
+            self._stage("smt_blocks", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "SMT не запускался (нет строгого трека или отключён опцией)",
+                        started=started)
+        else:
+            try:
+                smt_report = check_blocks(strict_lift.sidecar,
+                                          timeout_ms=opts.smt_timeout_ms,
+                                          program=self.program)
+                self.report.smt = smt_report.as_dict()
+                smt_text = json.dumps(self.report.smt, ensure_ascii=False, indent=2) + "\n"
+                if self.report.sketch_dir:
+                    smt_path = Path(self.report.sketch_dir) / "smt_report.json"
+                    smt_path.write_text(smt_text, encoding="utf-8")
+                    smt_id = self.registry.register_file(
+                        KIND_SMT_REPORT, smt_path, inputs=dual_inputs,
+                        generator="block_smt", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified").id
+                else:
+                    smt_id = self.registry.register_text(
+                        KIND_SMT_REPORT, smt_text, inputs=dual_inputs,
+                        generator="block_smt", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified").id
+                _c = smt_report.counts
+                _summary = (f"блоков proven={_c.get('SMT_PROVEN', 0)} "
+                            f"refuted={_c.get('SMT_REFUTED', 0)} unknown={_c.get('UNKNOWN', 0)}")
+                if _c.get("SMT_REFUTED"):
+                    self._stage("smt_blocks", STAGE_FAILED, VERDICT_FAIL,
+                                _summary + " — контрпримеры в smt_report", smt_id, started)
+                elif smt_report.z3_available:
+                    self._stage("smt_blocks", STAGE_OK, VERDICT_BUILD_OK, _summary, smt_id, started)
+                else:
+                    self._stage("smt_blocks", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                                _summary + "; z3 недоступен — SMT UNKNOWN", smt_id, started)
+            except Exception as exc:
+                self._stage("smt_blocks", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            f"SMT не выполнился: {exc}", started=started)
 
         # 5) Сборка скетча ------------------------------------------------------------
         started = time.monotonic()

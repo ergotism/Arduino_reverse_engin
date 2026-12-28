@@ -390,7 +390,7 @@ def _translit_stmts(ctx: dict, index: int, addr: int, mnemonic: str,
                    f"_H = (({d} & 0x0F) < (({src_expr}{carry}) & 0x0F));"]
         else:  # логические
             symbol = {"and": "&", "or": "|", "eor": "^"}[kind]
-            out = [f"_t = (uint8_t)({d} {symbol} {src_expr});", "_C = 0;", "_V = 0;"]
+            out = [f"_t = (uint8_t)({d} {symbol} {src_expr});", "_V = 0;"]  # логические C не трогают
         out += flags_zsn
         if assign:
             out.append(f"{d} = _t;")
@@ -415,7 +415,7 @@ def _translit_stmts(ctx: dict, index: int, addr: int, mnemonic: str,
         d = reg(0)
         if d is None:
             return [";"]
-        return [f"{rn(d)} = 0;", "_C = 0;", "_Z = 1;", "_N = 0;", "_V = 0;", "_S = 0;"]
+        return [f"{rn(d)} = 0;", "_Z = 1;", "_N = 0;", "_V = 0;", "_S = 0;"]  # clr (eor rd,rd) C не трогает
     if mn in ("add", "adc"):
         d, s = reg(0), reg(1)
         return binop(d, rn(s), mn) if None not in (d, s) else [";"]
@@ -435,7 +435,7 @@ def _translit_stmts(ctx: dict, index: int, addr: int, mnemonic: str,
         d = reg(0)
         if d is None:
             return [";"]
-        return [f"_t = {rn(d)};", "_C = 0;", "_V = 0;", *flags_zsn]
+        return [f"_t = {rn(d)};", "_V = 0;", *flags_zsn]  # tst C не трогает
     if mn in ("and", "or", "eor"):
         d, s = reg(0), reg(1)
         return binop(d, rn(s), mn) if None not in (d, s) else [";"]
@@ -458,7 +458,7 @@ def _translit_stmts(ctx: dict, index: int, addr: int, mnemonic: str,
         d = reg(0)
         if d is None:
             return [";"]
-        return [f"_t = (uint8_t)(~{rn(d)});", "_C = 0;", "_V = 0;", *flags_zsn, f"{rn(d)} = _t;"]
+        return [f"_t = (uint8_t)(~{rn(d)});", "_C = 1;", "_V = 0;", *flags_zsn, f"{rn(d)} = _t;"]  # com: C=1
     if mn == "neg":
         d = reg(0)
         if d is None:

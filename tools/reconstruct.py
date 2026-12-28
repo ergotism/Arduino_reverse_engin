@@ -48,6 +48,12 @@ def main(argv: list[str] | None = None) -> int:
                         help="дополнительно семантический скетч (UNVERIFIED): диагностика, не продуктовый .ino")
     parser.add_argument("--build-sketch", action="store_true",
                         help="собрать скетч локальным arduino-cli после генерации")
+    parser.add_argument("--mode", choices=["strict", "heuristic", "parallel"], default="parallel",
+                        help="треки плана v2: strict / heuristic / parallel (по умолчанию)")
+    parser.add_argument("--no-pseudo-c", action="store_true", help="не генерировать pseudo.c")
+    parser.add_argument("--no-smt", action="store_true", help="не запускать SMT-проверку блоков (S3)")
+    parser.add_argument("--smt-timeout-ms", type=int, default=5000,
+                        help="таймаут SMT на блок, мс")
     parser.add_argument("--json-out", type=Path, default=None, help="куда записать JSON-отчёт")
     args = parser.parse_args(argv)
 
