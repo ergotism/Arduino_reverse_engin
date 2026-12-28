@@ -477,6 +477,11 @@ def main(argv: list[str] | None = None) -> int:
                   f"jaccard={group['jaccard_vs_first']}")
         print("ИТОГ: " + ("все отпечатки устойчивы на двух платах" if report["stable"]
                           else "есть неустойчивые отпечатки (детекторы по ним — только hint)"))
+        if not report["stable"]:
+            bad = [f"{name}(boards={g['boards']}, отпечатков={len(g['digests'])}, "
+                   f"jaccard={g['jaccard_vs_first']})"
+                   for name, g in report["groups"].items() if not g["stable"]]
+            print("::error::неустойчивые отпечатки: " + "; ".join(bad))
         return 0 if report["stable"] else 1
 
     if not args.arduino_cli or not Path(args.arduino_cli).is_file():
