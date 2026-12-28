@@ -65,6 +65,47 @@ KIND_REPORT = "report"
 KIND_SIMULIDE_REPORT = "simulide_report"
 KIND_TRACE = "trace"
 
+# Стадии конвейера реконструкции (GUI-кнопки «перегенерировать»): каждая
+# стадия имеет канонический файл в дереве проекта. Имена внутри каталога
+# скетча повторяют файлы, которые пишет ReconstructionPipeline
+# (strict.cpp/heuristic.cpp/pseudo.c/merged.cpp/<имя>.ino), чтобы ручная
+# перегенерация из GUI ничего не дублировала и не расходилась с конвейером.
+STAGE_ASM = "asm"
+STAGE_ASM_SKELETON = "asm_skeleton"
+STAGE_IR_SKELETON = "ir_skeleton"
+STAGE_SKETCH = "sketch"
+STAGE_CPP_STRICT = "cpp_strict"
+STAGE_CPP_HEURISTIC = "cpp_heuristic"
+STAGE_PSEUDO_C = "pseudo_c"
+STAGE_MERGED_CPP = "merged_cpp"
+
+STAGES = (
+    STAGE_ASM, STAGE_ASM_SKELETON, STAGE_IR_SKELETON, STAGE_SKETCH,
+    STAGE_CPP_STRICT, STAGE_CPP_HEURISTIC, STAGE_PSEUDO_C, STAGE_MERGED_CPP,
+)
+
+
+def stage_relpath(stage: str, project_name: str = "sketch") -> str | None:
+    """Относительный путь файла стадии в проекте (None — стадия неизвестна).
+
+    `project_name` — имя скетча (каталог внутри reconstructed_src/sketch/);
+    вызывающий обязан передать уже валидированное имя (см.
+    ProjectManager.get_sketch_dir).
+    """
+    name = project_name or "sketch"
+    sketch_dir = f"reconstructed_src/sketch/{name}"
+    paths = {
+        STAGE_ASM: "disasm/firmware.asm",
+        STAGE_ASM_SKELETON: f"{sketch_dir}/asm_skeleton.asm",
+        STAGE_IR_SKELETON: f"{sketch_dir}/ir_skeleton.txt",
+        STAGE_SKETCH: f"{sketch_dir}/{name}.ino",
+        STAGE_CPP_STRICT: f"{sketch_dir}/strict.cpp",
+        STAGE_CPP_HEURISTIC: f"{sketch_dir}/heuristic.cpp",
+        STAGE_PSEUDO_C: f"{sketch_dir}/pseudo.c",
+        STAGE_MERGED_CPP: f"{sketch_dir}/merged.cpp",
+    }
+    return paths.get(stage)
+
 
 def sha256_file(path: str | Path) -> str:
     """SHA-256 файла в нижнем регистре (правило проекта)."""

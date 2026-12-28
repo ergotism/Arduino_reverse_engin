@@ -24,6 +24,7 @@ from core.analysis.ir_listing import render_asm_skeleton, render_ir_listing
 from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pseudo_c import build_pseudo_c
+from core.artifacts import stage_relpath
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
 from core.verification.sketch_ready import build_ready_sketch
@@ -102,7 +103,7 @@ class IrTabsMixin:
         layout.addLayout(body, 1)
         return page, editor, find_bar, highlighter, status
 
-    def _make_track_page(self, theme_name: str) -> tuple:
+    def _make_track_page(self, theme_name: str, regen_button: QPushButton | None = None) -> tuple:
         """Страница трека плана v2: read-only C++-редактор + статусная строка."""
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -114,6 +115,9 @@ class IrTabsMixin:
         status = QLabel()
         status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         header.addWidget(status, 1)
+        if regen_button is not None:
+            regen_button.setStyleSheet("padding: 1px 6px; font-size: 11px;")
+            header.addWidget(regen_button)
         layout.addLayout(header)
         editor = CodeEditor(theme_name=theme_name, comment_prefix="//")
         editor.setReadOnly(True)
@@ -148,23 +152,43 @@ class IrTabsMixin:
         self.btn_merged_track.clicked.connect(lambda _=False: self.action_show_merged_track())
         self._set_cpp_button_tips()
 
+        # Кнопки перегенерации стадий: пересчёт из текущего ASM + запись
+        # файла стадии в папку проекта (см. action_regenerate_stage).
+        def _regen_button(stage: str, attr: str) -> QPushButton:
+            btn = QPushButton(tr("btn_regen_stage"))
+            btn.setToolTip(tr("tip_regen_stage"))
+            btn.clicked.connect(lambda _=False, s=stage: self.action_regenerate_stage(s))
+            setattr(self, attr, btn)
+            return btn
+
+        self.btn_regen_asm_skeleton = _regen_button("asm_skeleton", "btn_regen_asm_skeleton")
+        self.btn_regen_ir_skeleton = _regen_button("ir_skeleton", "btn_regen_ir_skeleton")
+        btn_regen_strict = _regen_button("cpp_strict", "btn_regen_cpp_strict")
+        btn_regen_heuristic = _regen_button("cpp_heuristic", "btn_regen_cpp_heuristic")
+        btn_regen_pseudo = _regen_button("pseudo_c", "btn_regen_pseudo_c")
+        btn_regen_merged = _regen_button("merged_cpp", "btn_regen_merged_cpp")
+
         asm_skel_page, self.asm_skeleton_editor, self.asm_skeleton_find_bar, \
             self.asm_skeleton_highlighter, self.lbl_asm_skeleton = self._make_skeleton_page(
-                theme_name, [self.btn_build_asm_skeleton])
+                theme_name, [self.btn_build_asm_skeleton, self.btn_regen_asm_skeleton])
         ir_skel_page, self.ir_skeleton_editor, self.ir_skeleton_find_bar, \
             self.ir_skeleton_highlighter, self.lbl_ir_skeleton = self._make_skeleton_page(
                 theme_name, [self.btn_build_ir_skeleton,
                              self.btn_cpp_strict_track,
                              self.btn_cpp_heuristic_track, self.btn_pseudo_c_track,
-                             self.btn_merged_track])
+                             self.btn_merged_track, self.btn_regen_ir_skeleton])
         strict_page, self.cpp_strict_editor, self.cpp_strict_find_bar, \
-            self.cpp_strict_highlighter, self.lbl_cpp_strict = self._make_track_page(theme_name)
+            self.cpp_strict_highlighter, self.lbl_cpp_strict = self._make_track_page(
+                theme_name, btn_regen_strict)
         heur_page, self.cpp_heuristic_editor, self.cpp_heuristic_find_bar, \
-            self.cpp_heuristic_highlighter, self.lbl_cpp_heuristic = self._make_track_page(theme_name)
+            self.cpp_heuristic_highlighter, self.lbl_cpp_heuristic = self._make_track_page(
+                theme_name, btn_regen_heuristic)
         pseudo_page, self.pseudo_c_editor, self.pseudo_c_find_bar, \
-            self.pseudo_c_highlighter, self.lbl_pseudo_c = self._make_track_page(theme_name)
+            self.pseudo_c_highlighter, self.lbl_pseudo_c = self._make_track_page(
+                theme_name, btn_regen_pseudo)
         merged_page, self.merged_cpp_editor, self.merged_cpp_find_bar, \
-            self.merged_cpp_highlighter, self.lbl_merged_cpp = self._make_track_page(theme_name)
+            self.merged_cpp_highlighter, self.lbl_merged_cpp = self._make_track_page(
+                theme_name, btn_regen_merged)
         self._skeleton_source: tuple | None = None
         self._skeleton_status_timer = QTimer(self)
         self._skeleton_status_timer.setSingleShot(True)
@@ -223,7 +247,10 @@ class IrTabsMixin:
         self._doc_editors: list = []
         self._doc_theme_name = theme_name
         self._pipeline_actions.extend([self.btn_cpp_strict_track, self.btn_cpp_heuristic_track,
-                                       self.btn_pseudo_c_track, self.btn_merged_track])
+                                       self.btn_pseudo_c_track, self.btn_merged_track,
+                                       self.btn_regen_asm_skeleton, self.btn_regen_ir_skeleton,
+                                       btn_regen_strict, btn_regen_heuristic,
+                                       btn_regen_pseudo, btn_regen_merged])
         self._clear_skeletons()
         # Производные артефакты сразу пишутся файлами проекта (v2):
         # строки — strings.txt (граф файлом не является — постоянная вкладка).
@@ -247,6 +274,49 @@ class IrTabsMixin:
             return True
         except OSError:
             return False
+
+    def _write_stage_file(self, stage: str, text: str) -> Path | None:
+        """Записать результат стадии в её канонический файл проекта.
+
+        Путь — core.artifacts.stage_relpath (те же имена, что пишет
+        конвейер). Без открытого проекта — молча None: генерация в
+        редакторах от этого не страдает.
+        """
+        root = self._project_root()
+        if root is None or not text:
+            return None
+        rel = stage_relpath(stage, self._arduino_project_name())
+        if rel is None:
+            return None
+        path = root / rel
+        self._write_if_changed(path, text)
+        if path.is_file():
+            self._refresh_project_files()
+            return path
+        return None
+
+    def _report_stage_regenerated(self, stage: str, written: Path | None) -> None:
+        """Статус-бар после перегенерации: стадия + куда записан файл."""
+        tab_keys = {
+            "asm": "tab_asm", "asm_skeleton": "tab_asm_skeleton",
+            "ir_skeleton": "tab_ir_skeleton", "sketch": "tab_arduino",
+            "cpp_strict": "tab_cpp_strict", "cpp_heuristic": "tab_cpp_heuristic",
+            "pseudo_c": "tab_pseudo_c", "merged_cpp": "tab_merged_cpp",
+        }
+        title = tr(tab_keys.get(stage, "tab_asm"))
+        msg = f"{tr('status_stage_regenerated')}: {title}"
+        if written is not None:
+            root = self._project_root()
+            try:
+                rel = str(written.relative_to(root)) if root is not None else str(written)
+            except ValueError:
+                rel = str(written)
+            msg += f" — {rel}"
+        elif self._project_root() is None:
+            msg += f" ({tr('status_stage_no_project')})"
+        else:
+            msg += f" ({tr('status_stage_write_failed')})"
+        self.statusBar().showMessage(msg)
 
     def _on_strings_changed(self, text: str) -> None:
         """Список строк обновился → файл strings.txt проекта."""
@@ -513,6 +583,15 @@ class IrTabsMixin:
         self._update_arduino_board_label()
         self.btn_build_asm_skeleton.setText(tr("btn_build_skeletons"))
         self.btn_build_ir_skeleton.setText(tr("btn_build_skeletons"))
+        for _btn in (getattr(self, "btn_regen_asm_skeleton", None),
+                     getattr(self, "btn_regen_ir_skeleton", None),
+                     getattr(self, "btn_regen_cpp_strict", None),
+                     getattr(self, "btn_regen_cpp_heuristic", None),
+                     getattr(self, "btn_regen_pseudo_c", None),
+                     getattr(self, "btn_regen_merged_cpp", None)):
+            if _btn is not None:
+                _btn.setText(tr("btn_regen_stage"))
+                _btn.setToolTip(tr("tip_regen_stage"))
         self.btn_cpp_strict_track.setText(tr("btn_cpp_strict_track"))
         self.btn_cpp_heuristic_track.setText(tr("btn_cpp_heuristic_track"))
         self.btn_pseudo_c_track.setText(tr("btn_pseudo_c_track"))
@@ -618,11 +697,16 @@ class IrTabsMixin:
         match = re.fullmatch(r"L_([0-9A-F]{4,6})", token)
         self._jump_to_asm_target(f"0x{match.group(1)}" if match else token)
 
-    def action_build_skeletons(self, show_tab: str = ASM_SKELETON_TAB) -> None:
+    def action_build_skeletons(self, show_tab: str = ASM_SKELETON_TAB) -> bool:
         if self._build_ir() is None:
-            return
+            return False
+        # скелеты — стадии конвейера: их файлы в папке проекта обновляются
+        # при каждом построении (как strict.cpp и т.д. у треков)
+        self._write_stage_file("asm_skeleton", self.asm_skeleton_editor.toPlainText())
+        self._write_stage_file("ir_skeleton", self.ir_skeleton_editor.toPlainText())
         self.ensure_main_page(str(show_tab) or ASM_SKELETON_TAB)
         self.statusBar().showMessage(tr("status_skeletons_built"))
+        return True
 
 
 
@@ -631,13 +715,14 @@ class IrTabsMixin:
         built = self._build_ir()
         return built
 
-    def action_show_strict_track(self) -> None:
+    def action_show_strict_track(self) -> bool:
         """Строгий трек плана v2: доказанный лифтинг + SMT по блокам (вкладка)."""
         program = self._dual_track_program()
         if program is None:
-            return
+            return False
         lift = lift_program(program, semantic=False)
         self.cpp_strict_editor.setPlainText(lift.code)
+        self._write_stage_file("cpp_strict", lift.code)
         counts = {"native_ok": 0, "native_partial": 0, "fallback_ir": 0}
         for st in lift.statuses or []:
             key = str(st.get("status") or "")
@@ -658,27 +743,32 @@ class IrTabsMixin:
             f"partial={counts['native_partial']} fallback={counts['fallback_ir']}" + smt_text)
         self.ensure_main_page(CPP_STRICT_TAB)
         self.statusBar().showMessage(tr("tab_cpp_strict"))
+        return True
 
-    def action_show_heuristic_track(self) -> None:
+    def action_show_heuristic_track(self) -> bool:
         """Эвристический трек: полная программа с догадками GUESS (вкладка)."""
         program = self._dual_track_program()
         if program is None:
-            return
+            return False
         heur = build_heuristic_cpp(program, f_cpu=self.current_f_cpu)
         self.cpp_heuristic_editor.setPlainText(heur.code)
+        self._write_stage_file("cpp_heuristic", heur.code)
         self.lbl_cpp_heuristic.setText(
             f"Эвристический трек (UNVERIFIED): догадок {len(heur.guesses)}, "
             f"TODO(native) {'есть' if heur.has_todo() else 'отсутствуют'}")
         self.ensure_main_page(CPP_HEURISTIC_TAB)
         self.statusBar().showMessage(tr("tab_cpp_heuristic"))
+        return True
 
-    def action_show_pseudo_c_track(self) -> None:
-        """Псевдо-C: строгий трек для чтения с ASM-аннотациями (вкладка)."""
+    def action_show_pseudo_c_track(self) -> bool:
+        """Псевдо-C: читаемое представление прошивки (вкладка)."""
         program = self._dual_track_program()
         if program is None:
-            return
+            return False
         lift = lift_program(program, semantic=False)
-        self.pseudo_c_editor.setPlainText(build_pseudo_c(program, lift))
+        pseudo_code = build_pseudo_c(program, lift)
+        self.pseudo_c_editor.setPlainText(pseudo_code)
+        self._write_stage_file("pseudo_c", pseudo_code)
         counts = {"native_ok": 0, "native_partial": 0, "fallback_ir": 0}
         for st in lift.statuses or []:
             key = str(st.get("status") or "")
@@ -689,20 +779,22 @@ class IrTabsMixin:
             f"⚠={counts['native_partial']} ?={counts['fallback_ir']}")
         self.ensure_main_page(PSEUDO_C_TAB)
         self.statusBar().showMessage(tr("tab_pseudo_c"))
+        return True
 
-    def action_show_merged_track(self) -> None:
+    def action_show_merged_track(self) -> bool:
         """Merged-трек DREAD-1/2/3 (вкладка): синхронно, кап мутантов ограничен."""
         program = self._dual_track_program()
         if program is None:
-            return
+            return False
         try:
             strict_lift = lift_program(program, semantic=False)
             heur = build_heuristic_cpp(program, f_cpu=self.current_f_cpu)
             report = run_dread(program, strict_lift, heur, max_mutants=60)
         except Exception as exc:
             QMessageBox.critical(self, tr("tab_merged_cpp"), str(exc))
-            return
+            return False
         self.merged_cpp_editor.setPlainText(report["merged_code"])
+        self._write_stage_file("merged_cpp", report["merged_code"])
         d2 = report.get("dread2") or {}
         d3 = report.get("dread3") or {}
         sketch_note = ""
@@ -719,6 +811,121 @@ class IrTabsMixin:
             f"мутантов {d3.get('killed', 0)}/{d3.get('evaluated', 0)}{sketch_note}")
         self.ensure_main_page(MERGED_CPP_TAB)
         self.statusBar().showMessage(tr("tab_merged_cpp"))
+        return True
+
+    # -- Перегенерация стадий и пересборка папок проекта ----------------------
+
+    def action_regenerate_stage(self, stage: str) -> None:
+        """Кнопка «Перегенерировать» стадии: пересчёт из текущего ASM, показ
+        вкладки и запись результата в папку проекта (пути файла стадии —
+        core.artifacts.stage_relpath; те же имена, что у конвейера)."""
+        if stage == "asm":
+            self.ensure_main_page("asm")
+            self._regenerate_asm_stage()
+            return
+        if stage == "sketch":
+            self.action_arduino_generate()
+            return
+        if stage in ("asm_skeleton", "ir_skeleton"):
+            if self._build_ir() is None:
+                return
+            editor = (self.asm_skeleton_editor if stage == "asm_skeleton"
+                      else self.ir_skeleton_editor)
+            written = self._write_stage_file(stage, editor.toPlainText())
+            self.ensure_main_page(ASM_SKELETON_TAB if stage == "asm_skeleton"
+                                  else IR_SKELETON_TAB)
+            self._report_stage_regenerated(stage, written)
+            return
+        show = {
+            "cpp_strict": self.action_show_strict_track,
+            "cpp_heuristic": self.action_show_heuristic_track,
+            "pseudo_c": self.action_show_pseudo_c_track,
+            "merged_cpp": self.action_show_merged_track,
+        }.get(stage)
+        editors = {
+            "cpp_strict": "cpp_strict_editor",
+            "cpp_heuristic": "cpp_heuristic_editor",
+            "pseudo_c": "pseudo_c_editor",
+            "merged_cpp": "merged_cpp_editor",
+        }
+        if show is None or stage not in editors:
+            return
+        if not show():  # действие само показало диалог ошибки
+            return
+        editor = getattr(self, editors[stage], None)
+        text = editor.toPlainText() if editor is not None else ""
+        written = self._write_stage_file(stage, text)
+        self._report_stage_regenerated(stage, written)
+
+    def _regenerate_asm_stage(self) -> None:
+        """Стадия ASM: если в проекте есть оригинал прошивки — повторное
+        дизассемблирование (воркер дизассемблера; он же пишет
+        disasm/firmware.asm и проверяет бит-в-бит). Без HEX-оригинала —
+        перерендер текущего листинга (overlay/подмены заново) и запись
+        сырого ASM в disasm/firmware.asm."""
+        pm = getattr(self, "pm", None)
+        orig = None
+        if pm is not None and getattr(self, "current_project_dir", None):
+            try:
+                orig = pm.get_original_firmware_path()
+            except Exception:
+                orig = None
+        if orig is not None:
+            self.action_disasm_verify()
+            return
+        raw = self._get_raw_asm()
+        if not raw.strip():
+            QMessageBox.information(
+                self, tr("tab_asm"),
+                "ASM пуст: откройте HEX прошивки или .asm файл проекта.")
+            return
+        self._set_raw_asm(raw)
+        written = self._write_stage_file("asm", raw)
+        self._report_stage_regenerated("asm", written)
+
+    def action_rebuild_project_folders(self) -> None:
+        """Пересборка папок проекта: все стадии подряд, файлы перезаписываются.
+
+        Синхронные стадии (скелеты, скетч-основа IR, строгий трек, эвристика,
+        псевдо-C, merged) пересчитываются здесь же; скетч (.ino/native.cpp)
+        генерирует воркер arduino_generate, как по кнопке «Скетч». Файл
+        стадии ASM перезаписывается текущим листингом (повторное
+        дизассемблирование — отдельная кнопка на вкладке ASM).
+        """
+        if not self._get_raw_asm().strip():
+            QMessageBox.information(
+                self, tr("tab_asm"),
+                "ASM пуст: откройте HEX прошивки или .asm файл проекта.")
+            return
+        written: list[str] = []
+
+        def _note(stage: str, text: str) -> None:
+            path = self._write_stage_file(stage, text)
+            if path is not None:
+                written.append(path.name)
+
+        if self._build_ir() is None:
+            return  # диалог ошибки уже показан; без IR остальные стадии бессмысленны
+        _note("asm_skeleton", self.asm_skeleton_editor.toPlainText())
+        _note("ir_skeleton", self.ir_skeleton_editor.toPlainText())
+        _note("asm", self._get_raw_asm())
+        for stage, show, editor_name in (
+                ("cpp_strict", self.action_show_strict_track, "cpp_strict_editor"),
+                ("cpp_heuristic", self.action_show_heuristic_track, "cpp_heuristic_editor"),
+                ("pseudo_c", self.action_show_pseudo_c_track, "pseudo_c_editor"),
+                ("merged_cpp", self.action_show_merged_track, "merged_cpp_editor")):
+            if show():
+                editor = getattr(self, editor_name, None)
+                if editor is not None:
+                    _note(stage, editor.toPlainText())
+        self.action_arduino_generate()
+        self._refresh_project_files()
+        note = tr("status_folders_rebuilt")
+        if written:
+            note += f": {', '.join(sorted(set(written)))}"
+        if self._project_root() is None:
+            note += f" ({tr('status_stage_no_project')})"
+        self.statusBar().showMessage(note)
 
 
 
