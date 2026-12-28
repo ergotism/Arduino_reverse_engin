@@ -167,20 +167,57 @@ def parse_objdump_headers(output: str) -> list[tuple[int, str]]:
     return headers
 
 
+_NM_PLAIN_RE = re.compile(r"^([0-9a-fA-F]+)\s+([A-Za-z])\s+(\S+)$")
+
+
+def parse_nm_plain(output: str) -> dict[str, int]:
+    """Классический avr-nm (без -S): адрес+тип+имя есть у всех символов,
+    в отличие от колонки размеров, которую avr-gcc 7.3 печатает редко."""
+    starts: dict[str, int] = {}
+    duplicates: set[str] = set()
+    for line in (output or "").splitlines():
+        match = _NM_PLAIN_RE.match(line.strip())
+        if not match:
+            continue
+        addr, name = int(match.group(1), 16), match.group(3)
+        if addr % 2:
+            continue
+        if name in starts:
+            duplicates.add(name)
+        else:
+            starts[name] = addr
+    for name in duplicates:
+        starts.pop(name, None)
+    return starts
+
+
 def elf_symbols(bin_dir: Path, elf: Path) -> tuple[dict[str, tuple[int, int]], str]:
-    """(символы, диагностика): readelf первичен, nm -S — fallback."""
+    """(символы с размерами, диагностика).
+
+    Источники: readelf (размеры из st_size — где проставлены), классический
+    nm (адреса всех символов). Размер 0 допустим: граница функции тогда
+    берётся по следующему заголовку objdump в build_catalog."""
+    readelf_symbols: dict[str, tuple[int, int]] = {}
+    diag_parts: list[str] = []
     readelf = bin_dir / "avr-readelf"
     if readelf.is_file():
         res = _run([str(readelf), "-sW", str(elf)])
-        symbols = parse_readelf_symbols(res.stdout)
-        if symbols:
-            return symbols, f"readelf_rc={res.returncode} symbols={len(symbols)}"
-        diag = f"readelf_rc={res.returncode} symbols=0"
-    else:
-        diag = "readelf отсутствует"
-    res = _run([str(bin_dir / "avr-nm"), "-S", str(elf)])
-    symbols = parse_nm_symbols(res.stdout, min_size=2)
-    return symbols, f"{diag} nm_rc={res.returncode} symbols={len(symbols)}"
+        readelf_symbols = parse_readelf_symbols(res.stdout)
+        diag_parts.append(f"readelf={len(readelf_symbols)}")
+        if len(readelf_symbols) < 10:  # диагностика по сырым строкам readelf
+            pulse = [l.strip() for l in (res.stdout or "").splitlines()
+                     if "pulse" in l.lower()][:3]
+            diag_parts.append(f"readelf_pulse_lines={pulse}")
+    nm_res = _run([str(bin_dir / "avr-nm"), str(elf)])
+    starts = parse_nm_plain(nm_res.stdout)
+    diag_parts.append(f"nm_plain={len(starts)}")
+    symbols: dict[str, tuple[int, int]] = {}
+    for name, addr in starts.items():
+        raddr, rsize = readelf_symbols.get(name, (addr, 0))
+        symbols[name] = (raddr if raddr else addr, rsize)
+    for name, value in readelf_symbols.items():
+        symbols.setdefault(name, value)
+    return symbols, " ".join(diag_parts)
 
 
 def parse_objdump_insns(output: str) -> list[tuple[int, str, str]]:

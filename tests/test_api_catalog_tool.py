@@ -132,6 +132,21 @@ def test_parse_readelf_symbols():
     assert "crt1.S" not in symbols  # FILE-строки не попадают
 
 
+NM_PLAIN_OUTPUT = """\
+00000100 T pulseIn
+00000122 T pulseInLong
+00000162 T shiftOut
+00000100 T pulseIn
+"""
+
+
+def test_parse_nm_plain_finds_all_and_drops_duplicates():
+    starts = catalog_tool.parse_nm_plain(NM_PLAIN_OUTPUT)
+    assert starts["pulseInLong"] == 0x0122
+    assert starts["shiftOut"] == 0x0162
+    assert "pulseIn" not in starts  # дубликат имени неоднозначен — выброшен
+
+
 def test_probe_sketches_cover_plan_apis():
     for api in ("pulseIn", "pulseInLong", "shiftOut", "shiftIn", "SoftwareSerial", "__empty__"):
         assert api in catalog_tool.PROBE_SKETCHES
