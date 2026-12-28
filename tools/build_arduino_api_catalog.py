@@ -296,9 +296,14 @@ def build_catalog(*, arduino_cli: str, arduino_data: Path | None,
                 wanted += sorted(n for n in symbols if substring in n)
             missing = [s for s in probe.get("symbols") or [] if s not in symbols]
             if missing:
+                similar = [s for s in symbols
+                           if any(m.lower() in s.lower() for m in missing)
+                           or "pulse" in s.lower() or "shift" in s.lower() or "count" in s.lower()]
+                nm_head = " | ".join((nm_res.stdout or "").splitlines()[:3])
                 raise RuntimeError(
                     f"проба {api} ({fqbn}): символы не найдены в ELF: {missing}; "
-                    f"доступные похожие: {[s for s in symbols if any(m in s for m in missing)][:5]}")
+                    f"elf={elf} nm_rc={nm_res.returncode} nm_symbols_total={len(symbols)} "
+                    f"похожие={similar[:8]} nm_head=[{nm_head}] nm_err=[{(nm_res.stderr or '')[:200]}]")
             dis_res = _run([objdump, "-d", "--no-show-raw-insn", str(elf)], timeout=180)
             insns = parse_objdump_insns(dis_res.stdout)
             sram_start = AVR_SRAM_BOUNDS.get(mcu, (0x0100, 2048))[0]
