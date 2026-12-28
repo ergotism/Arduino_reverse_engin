@@ -20,6 +20,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional
 
+from core.analysis.avr_hardware_defs import get_hardware_defs
 from core.analysis.ir_program import IRProgram
 from core.analysis.pin_usage import PinReport
 from core.mcu_profiles import ARDUINO_BOARD_PRESETS
@@ -146,6 +147,408 @@ def scan_ubrr_baud(program: IRProgram) -> list[dict[str, Any]]:
     return candidates
 
 
+# --- Волны 2–3 каталога API: детекторы по регистрам (PR-6, docs/new_api_waves_2_3.md) ---
+#
+# Доказуемо по SFR: инициализация SPI (SPCR SPE|MSTR), Wire/TWI (TWCR TWEN +
+# TWBR/TWSR → SCL), доступы EEPROM (EEAR/EEDR + EEMPE→EEPE / EERE), отпечаток
+# tone() (Timer2 COMPA ISR без аппаратного toggle), отпечаток Servo (Timer1 +
+# константы 544/2400), attachInterrupt (EIMSK/EICR + вектор).
+# pulseIn/shiftOut/shiftIn эвристиками НЕ детектируются: план требует
+# компиляторных проб на двух платах — в офлайн-контуре их нет, выдумывать
+# структуру скомпилированного ядра нельзя.
+
+_WAVE_REG_NAMES = (
+    "SPCR", "SPSR", "SPDR", "TWBR", "TWSR", "TWDR", "TWCR",
+    "TCCR2A", "TCCR2B", "OCR2A", "TIMSK2",
+    "TCCR1A", "TCCR1B", "OCR1AL", "OCR1AH", "TIMSK1",
+    "EECR", "EEDR", "EEARL", "EEARH",
+    "EIMSK", "EICRA", "EICRB",
+)
+
+_SPCR_SPE, _SPCR_MSTR = 6, 4
+_SPSR_SPI2X = 0
+_TWCR_TWEN = 2
+_TIMSK_OCIE = 1  # OCIE2A в TIMSK2 и OCIE1A в TIMSK1 — оба бит 1
+_EECR_EERE, _EECR_EEPE, _EECR_EEMPE = 0, 1, 2
+
+_SERVO_CONSTANTS = (544, 2400, 20000)
+
+_WRITE_FIRST_OP = {
+    "add", "adc", "sub", "sbc", "and", "or", "eor", "mov", "clr", "ser",
+    "inc", "dec", "com", "neg", "swap", "lsl", "lsr", "rol", "ror", "asr",
+    "ldi", "pop", "mul", "muls", "mulu", "fmul", "fmuls", "fmulsu",
+}
+
+# ISCn1:0 -> режим Arduino attachInterrupt (LOW=0, CHANGE=1, FALLING=2, RISING=3
+# в кодировке ISC: 00 LOW, 01 CHANGE, 10 FALLING, 11 RISING).
+_EXTINT_MODES = {0: "LOW", 1: "CHANGE", 2: "FALLING", 3: "RISING"}
+
+
+def _wave_register_maps(mcu_type: str) -> tuple[dict[int, str], dict[int, str]]:
+    """(data_addr -> имя, io_addr -> имя) только для целевых регистров волн 2–3."""
+    try:
+        defs = get_hardware_defs(mcu_type)
+    except Exception:
+        return {}, {}
+    wanted = set(_WAVE_REG_NAMES)
+    data_map = {int(a): info.name for a, info in defs.mem_regs.items() if info.name in wanted}
+    io_map = {int(a): info.name for a, info in defs.io_regs.items() if info.name in wanted}
+    if defs.io_mem_offset:
+        for addr, name in io_map.items():
+            data_map.setdefault(addr + defs.io_mem_offset, name)
+    return data_map, io_map
+
+
+def _scan_wave_registers(program: IRProgram) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Линейный проход по функциям (в духе `scan_ubrr_baud`): события записей в
+    целевые SFR. Отслеживаются ldi/mov-константы и известные биты регистров
+    (sbi/cbi, in→sbr/cbr/andi→out); вызовы сбрасывают знания. Запись через
+    указатель (`std`) доказательством не считается.
+
+    Событие: {reg, value (int|None), bits (снимок известных бит ПОСЛЕ события),
+    site, function}. Второй результат: {"u16": {значение: сайт}} — собранные
+    в функциях 16-битные константы Servo (544/2400/20000).
+    """
+    data_map, io_map = _wave_register_maps(program.mcu_type)
+    if not data_map and not io_map:
+        return [], {"u16": {}}
+
+    def name_data(addr: Optional[int]) -> Optional[str]:
+        return data_map.get(addr) if addr is not None else None
+
+    def name_io(addr: Optional[int]) -> Optional[str]:
+        if addr is None:
+            return None
+        return io_map.get(addr) or data_map.get(addr)
+
+    events: list[dict[str, Any]] = []
+    u16: dict[int, str] = {}
+    for entry in sorted(program.functions):
+        function = program.functions[entry]
+        consts: dict[int, int] = {}
+        alias: dict[int, str] = {}
+        pending: dict[int, list[int]] = {}
+        bits: dict[str, dict[int, int]] = {}
+        ldi_values: dict[int, str] = {}
+
+        def clear_reg(reg: int) -> None:
+            consts.pop(reg, None)
+            alias.pop(reg, None)
+            pending.pop(reg, None)
+
+        for address in function.addresses:
+            record = program.records.get(address)
+            if not record:
+                continue
+            mnemonic = str(record.get("mnemonic", "")).lower()
+            ops = [str(op) for op in record.get("operands", [])]
+            site = _hex(address)
+            if mnemonic == "ldi" and len(ops) == 2:
+                reg, imm = _reg_num(ops[0]), _parse_number(ops[1])
+                if reg is not None and imm is not None:
+                    consts[reg] = imm & 0xFF
+                    alias.pop(reg, None)
+                    pending.pop(reg, None)
+                    ldi_values.setdefault(imm & 0xFF, site)
+                continue
+            if mnemonic in ("clr", "ser") and ops:
+                reg = _reg_num(ops[0])
+                if reg is not None and mnemonic == "clr":
+                    consts[reg] = 0
+                    alias.pop(reg, None)
+                    pending.pop(reg, None)
+                elif reg is not None:
+                    clear_reg(reg)
+                continue
+            if mnemonic == "mov" and len(ops) == 2:
+                dst, src = _reg_num(ops[0]), _reg_num(ops[1])
+                if dst is not None:
+                    if src is not None and src in consts:
+                        consts[dst] = consts[src]
+                    else:
+                        consts.pop(dst, None)
+                    alias.pop(dst, None)
+                    pending.pop(dst, None)
+                continue
+            if mnemonic in ("in", "lds") and len(ops) == 2:
+                reg = _reg_num(ops[0])
+                addr = _parse_number(ops[1])
+                if reg is not None:
+                    clear_reg(reg)
+                    target = name_io(addr) if mnemonic == "in" else name_data(addr)
+                    if target:
+                        alias[reg] = target
+                        pending[reg] = [0, 0]
+                continue
+            if mnemonic in ("sbr", "ori", "cbr", "andi") and len(ops) == 2:
+                reg, imm = _reg_num(ops[0]), _parse_number(ops[1])
+                if reg is not None and imm is not None:
+                    if mnemonic in ("sbr", "ori"):
+                        setmask, clearmask = imm & 0xFF, 0
+                    elif mnemonic == "cbr":
+                        setmask, clearmask = 0, imm & 0xFF
+                    else:  # andi: в маске операнда биты, которые ОСТАЮТСЯ
+                        setmask, clearmask = 0, (~imm) & 0xFF
+                    if reg in alias:
+                        slot = pending.setdefault(reg, [0, 0])
+                        slot[0] |= setmask
+                        slot[1] |= clearmask
+                    if reg in consts:
+                        value = consts[reg]
+                        if setmask:
+                            value |= setmask
+                        if clearmask:
+                            value &= (~clearmask) & 0xFF
+                        consts[reg] = value
+                continue
+            if mnemonic in ("out", "sts") and len(ops) == 2:
+                addr, reg = _parse_number(ops[0]), _reg_num(ops[1])
+                target = name_io(addr) if mnemonic == "out" else name_data(addr)
+                if target:
+                    value = consts.get(reg) if reg is not None else None
+                    if value is not None:
+                        bits[target] = {b: (value >> b) & 1 for b in range(8)}
+                    elif reg is not None and alias.get(reg) == target:
+                        setmask, clearmask = pending.get(reg, [0, 0])
+                        cur = bits.setdefault(target, {})
+                        for b in range(8):
+                            if setmask & (1 << b):
+                                cur[b] = 1
+                            if clearmask & (1 << b):
+                                cur[b] = 0
+                    else:
+                        bits[target] = {}
+                    events.append({"reg": target, "value": value,
+                                   "bits": dict(bits.get(target, {})),
+                                   "site": site, "function": _hex(entry)})
+                continue
+            if mnemonic in ("sbi", "cbi") and len(ops) == 2:
+                addr, bit = _parse_number(ops[0]), _parse_number(ops[1])
+                target = name_io(addr)
+                if target and bit is not None and 0 <= bit <= 7:
+                    bits.setdefault(target, {})[bit] = 1 if mnemonic == "sbi" else 0
+                    events.append({"reg": target, "value": None,
+                                   "bits": dict(bits.get(target, {})),
+                                   "site": site, "function": _hex(entry)})
+                continue
+            if mnemonic in ("call", "rcall", "icall", "eicall"):
+                consts.clear()
+                alias.clear()
+                pending.clear()
+                bits.clear()
+                continue
+            if mnemonic in _WRITE_FIRST_OP and ops:
+                reg = _reg_num(ops[0])
+                if reg is not None:
+                    clear_reg(reg)
+        for value in _SERVO_CONSTANTS:
+            if (value & 0xFF) in ldi_values and ((value >> 8) & 0xFF) in ldi_values:
+                u16.setdefault(value, ldi_values[value & 0xFF])
+    return events, {"u16": u16}
+
+
+def _wave_vector_handler(program: IRProgram, name: str) -> Optional[str]:
+    for vector in getattr(program, "vectors", None) or []:
+        if isinstance(vector, Mapping):
+            vname, handler = vector.get("name"), vector.get("handler")
+        else:
+            vname, handler = getattr(vector, "name", None), getattr(vector, "handler", None)
+        if vname == name and handler is not None:
+            return _hex(int(handler)) if isinstance(handler, int) else str(handler)
+    return None
+
+
+def _detect_spi_wave(events: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    begin_site: Optional[str] = None
+    spi2x = False
+    transfers: dict[int, list[str]] = {}
+    unknown_sites: list[str] = []
+    for event in events:
+        if event["reg"] == "SPCR" and begin_site is None \
+                and event["bits"].get(_SPCR_SPE) == 1 and event["bits"].get(_SPCR_MSTR) == 1:
+            begin_site = event["site"]
+        elif event["reg"] == "SPSR" and event["bits"].get(_SPSR_SPI2X) == 1:
+            spi2x = True
+        elif event["reg"] == "SPDR":
+            if event["value"] is not None:
+                transfers.setdefault(event["value"], []).append(event["site"])
+            else:
+                unknown_sites.append(event["site"])
+    if begin_site is None:
+        return None
+    return {"begin_site": begin_site, "spi2x": spi2x,
+            "transfers": transfers, "unknown_sites": unknown_sites}
+
+
+def _detect_wire_wave(events: list[dict[str, Any]], f_cpu: int) -> Optional[dict[str, Any]]:
+    begin_site: Optional[str] = None
+    twbr: Optional[int] = None
+    twps: Optional[int] = None
+    twdr_sites: list[str] = []
+    for event in events:
+        if event["reg"] == "TWCR" and begin_site is None and event["bits"].get(_TWCR_TWEN) == 1:
+            begin_site = event["site"]
+        elif event["reg"] == "TWBR" and event["value"] is not None:
+            twbr = event["value"]
+        elif event["reg"] == "TWSR":
+            if event["value"] is not None:
+                twps = event["value"] & 0x03
+            elif event["bits"].get(0) is not None and event["bits"].get(1) is not None:
+                twps = event["bits"][0] | (event["bits"][1] << 1)
+        elif event["reg"] == "TWDR":
+            twdr_sites.append(event["site"])
+    if begin_site is None:
+        return None
+    scl_hz: Optional[int] = None
+    scl_raw: Optional[int] = None
+    if twbr is not None and twps is not None and f_cpu > 0:
+        raw = f_cpu / (16 + 2 * twbr * (4 ** twps))
+        scl_raw = int(round(raw))
+        for std in (100000, 400000):
+            if abs(raw - std) / std <= 0.005:
+                scl_hz = std
+                break
+    return {"begin_site": begin_site, "scl_hz": scl_hz, "scl_raw": scl_raw,
+            "twdr_sites": twdr_sites}
+
+
+def _detect_eeprom_wave(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Операции EEPROM в порядке следования событий (состояние — по функциям)."""
+    ops: list[dict[str, Any]] = []
+    state: dict[str, dict[str, Any]] = {}
+    for event in events:
+        st = state.setdefault(event["function"],
+                              {"addr_lo": None, "addr_hi": None, "data": None, "eempe": False})
+        reg = event["reg"]
+        if reg == "EEARL":
+            st["addr_lo"] = event["value"]
+        elif reg == "EEARH":
+            st["addr_hi"] = event["value"]
+        elif reg == "EEDR":
+            st["data"] = event["value"]
+        elif reg == "EECR":
+            bits = event["bits"]
+            if bits.get(_EECR_EEMPE) == 1:
+                st["eempe"] = True
+            address = None
+            if st["addr_lo"] is not None and st["addr_hi"] is not None:
+                address = st["addr_lo"] | (st["addr_hi"] << 8)
+            if bits.get(_EECR_EEPE) == 1 and st["eempe"]:
+                ops.append({"kind": "write", "address": address, "value": st["data"],
+                            "site": event["site"]})
+                st["eempe"] = False
+            elif bits.get(_EECR_EERE) == 1 and bits.get(_EECR_EEPE) == 0:
+                ops.append({"kind": "read", "address": address, "value": None,
+                            "site": event["site"]})
+    return ops
+
+
+def _handler_toggles_pin(program: IRProgram, handler_hex: str) -> bool:
+    """ISR дёргает пин: внутри обработчика есть вызов (digitalWrite у tone())
+    или прямая запись в PORTx. Периодический тик-счётчик без этого — не tone."""
+    try:
+        entry = int(handler_hex, 16)
+    except (TypeError, ValueError):
+        return False
+    function = program.functions.get(entry)
+    if function is None:
+        return False
+    try:
+        defs = get_hardware_defs(program.mcu_type)
+    except Exception:
+        return False
+    port_addrs: set[int] = set()
+    for addr, info in defs.io_regs.items():
+        if re.fullmatch(r"PORT[A-Z]", info.name):
+            port_addrs.add(int(addr))
+    for addr, info in defs.mem_regs.items():
+        if re.fullmatch(r"PORT[A-Z]", info.name):
+            port_addrs.add(int(addr))
+    if defs.io_mem_offset:
+        port_addrs |= {a + defs.io_mem_offset for a in list(port_addrs)}
+    for address in function.addresses:
+        record = program.records.get(address)
+        if not record:
+            continue
+        mnemonic = str(record.get("mnemonic", "")).lower()
+        if mnemonic in ("call", "rcall", "icall", "eicall"):
+            return True
+        if mnemonic in ("out", "sts", "sbi", "cbi", "in"):
+            ops = [str(op) for op in record.get("operands", [])]
+            addr = _parse_number(ops[1] if mnemonic == "in" and len(ops) > 1 else ops[0]) if ops else None
+            if addr is not None and addr in port_addrs:
+                return True
+    return False
+
+
+def _detect_tone_wave(events: list[dict[str, Any]], program: IRProgram) -> Optional[dict[str, Any]]:
+    """Отпечаток-подсказка tone(): одна функция настраивает Timer2 (CTC без
+    toggle COM2A), OCR2A и включает OCIE2A; обработчик TIMER2_COMPA дёргает пин.
+    Без компиляторных проб это только hint — вызов из него не генерируется."""
+    handler = _wave_vector_handler(program, "TIMER2_COMPA")
+    if not handler or not _handler_toggles_pin(program, handler):
+        return None
+    by_function: dict[str, list[dict[str, Any]]] = {}
+    for event in events:
+        by_function.setdefault(event["function"], []).append(event)
+    for func, evs in sorted(by_function.items()):
+        if not {"TCCR2A", "TCCR2B", "OCR2A", "TIMSK2"} <= {e["reg"] for e in evs}:
+            continue
+        tccr2a_values = [e["value"] for e in evs if e["reg"] == "TCCR2A"]
+        known = [v for v in tccr2a_values if v is not None]
+        if not known or any(v & 0xC0 for v in known):
+            continue  # COM2A включён -> аппаратный toggle, не программный tone()
+        if not any(e["reg"] == "TIMSK2" and e["bits"].get(_TIMSK_OCIE) == 1 for e in evs):
+            continue
+        sites = [e["site"] for e in evs if e["reg"] == "OCR2A"] + [handler]
+        return {"sites": sites, "function": func, "handler": handler}
+    return None
+
+
+def _detect_servo_wave(events: list[dict[str, Any]], program: IRProgram,
+                       u16: Mapping[int, str]) -> Optional[dict[str, Any]]:
+    """Отпечаток Servo (AVR): Timer1 с COMPA-прерыванием и кламп-константы
+    544/2400 (DEFAULT_MIN/MAX_PULSE библиотеки Servo)."""
+    if 544 not in u16 or 2400 not in u16:
+        return None
+    handler = _wave_vector_handler(program, "TIMER1_COMPA")
+    if not handler:
+        return None
+    if not any(e["reg"] == "TIMSK1" and e["bits"].get(_TIMSK_OCIE) == 1 for e in events):
+        return None
+    if not any(e["reg"] in ("TCCR1A", "TCCR1B", "OCR1AL", "OCR1AH") for e in events):
+        return None
+    sites = [u16[544], u16[2400], handler]
+    return {"sites": sites, "handler": handler}
+
+
+def _detect_attach_wave(events: list[dict[str, Any]], program: IRProgram) -> list[dict[str, Any]]:
+    """attachInterrupt: EIMSK включает INTn, EICR задаёт режим, вектор INTn занят."""
+    enabled: dict[int, str] = {}
+    for event in events:
+        if event["reg"] == "EIMSK":
+            for bit, val in event["bits"].items():
+                if val == 1:
+                    enabled.setdefault(int(bit), event["site"])
+    result: list[dict[str, Any]] = []
+    for number in sorted(enabled):
+        handler = _wave_vector_handler(program, f"INT{number}")
+        if not handler:
+            continue
+        reg = "EICRA" if number < 2 else "EICRB"
+        shift = 2 * number if number < 2 else 2 * (number - 4)
+        mode: Optional[str] = None
+        for event in events:
+            if event["reg"] != reg:
+                continue
+            lo, hi = event["bits"].get(shift), event["bits"].get(shift + 1)
+            if lo is not None and hi is not None:
+                mode = _EXTINT_MODES[lo | (hi << 1)]
+        result.append({"interrupt": number, "mode": mode, "handler": handler,
+                       "sites": [enabled[number], handler]})
+    return result
+
+
 @dataclass
 class EvidenceBundle:
     schema: int = EVIDENCE_SCHEMA
@@ -224,6 +627,14 @@ class EvidenceBundle:
                     extra += f" пин {call['pin_label']}"
                 if call.get("baud"):
                     extra += f" baud={call['baud']}"
+                if call.get("address") is not None:
+                    extra += f" addr={call['address']}"
+                if isinstance(call.get("value"), int):
+                    extra += f" value=0x{call['value']:02X}"
+                if call.get("hz"):
+                    extra += f" {call['hz']} Hz"
+                if call.get("scl_hz"):
+                    extra += f" SCL={call['scl_hz']} Hz"
                 sites = ", ".join(call.get("sites", [])[:3])
                 lines.append(f"    {mark} {call.get('api')} [{call.get('certainty')}] {extra} {sites}".rstrip())
         else:
@@ -444,16 +855,141 @@ def build_evidence(
                 "sites": [c["site"] for c in baud_candidates if c.get("site")],
             })
 
+    # --- Волны 2–3: Wire/SPI/EEPROM/tone/Servo/attachInterrupt по регистрам ----------
+    if program is not None:
+        wave_events, wave_meta = _scan_wave_registers(program)
+        wave_u16 = wave_meta.get("u16") or {}
+
+        def add_wave_library(name: str, certainty: str, pattern_id: str, sites: list[str]) -> None:
+            if any(lib.get("name") == name for lib in bundle.libraries):
+                return
+            bundle.libraries.append({"name": name, "certainty": certainty,
+                                     "pattern_id": pattern_id, "sites": sites})
+
+        spi = _detect_spi_wave(wave_events)
+        if spi is not None:
+            bundle.api_calls.append({
+                "api": "SPI.begin", "certainty": CERT_PATTERN,
+                "pattern_id": "spi_spcr_spe_mstr", "sites": [spi["begin_site"]],
+                "spi2x": bool(spi["spi2x"]),
+            })
+            add_wave_library("SPI", CERT_PATTERN, "spi_spcr_spe_mstr", [spi["begin_site"]])
+            for value in sorted(spi["transfers"]):
+                bundle.api_calls.append({
+                    "api": "SPI.transfer", "certainty": CERT_PATTERN, "value": value,
+                    "pattern_id": "spi_spdr_write", "sites": spi["transfers"][value][:3],
+                })
+            if spi["unknown_sites"]:
+                bundle.unsupported.append({
+                    "what": "SPI.transfer", "wave": "spi",
+                    "why": "запись в SPDR видна, но передаваемое значение статически не доказано",
+                    "sites": spi["unknown_sites"][:3],
+                })
+
+        wire = _detect_wire_wave(wave_events, clock)
+        if wire is not None:
+            bundle.api_calls.append({
+                "api": "Wire.begin", "certainty": CERT_PATTERN,
+                "pattern_id": "wire_twcr_twen", "sites": [wire["begin_site"]],
+                "scl_hz": wire["scl_hz"],
+            })
+            add_wave_library("Wire", CERT_PATTERN, "wire_twcr_twen", [wire["begin_site"]])
+            if wire["scl_hz"] == 400000:
+                bundle.api_calls.append({
+                    "api": "Wire.setClock", "certainty": CERT_PATTERN, "hz": 400000,
+                    "pattern_id": "wire_twbr_twsr_400k", "sites": [wire["begin_site"]],
+                })
+            elif wire["scl_raw"] is not None:
+                bundle.notes.append(
+                    f"SCL по TWBR/TWSR ≈ {wire['scl_raw']} Гц (стандартным 100/400 кГц не равно — "
+                    "Wire.setClock не генерируется).")
+            if wire["twdr_sites"]:
+                bundle.unsupported.append({
+                    "what": "Wire: транзакция TWI", "wave": "wire",
+                    "why": "записи в TWDR видны, но адрес/направление/полная последовательность транзакции не доказаны",
+                    "sites": wire["twdr_sites"][:3],
+                })
+
+        for op in _detect_eeprom_wave(wave_events):
+            if op["kind"] == "write" and op["address"] is not None and op["value"] is not None:
+                if not any(c.get("api") == "EEPROM.write" and c.get("address") == op["address"]
+                           and c.get("value") == op["value"] for c in bundle.api_calls):
+                    bundle.api_calls.append({
+                        "api": "EEPROM.write", "certainty": CERT_PATTERN,
+                        "address": op["address"], "value": op["value"],
+                        "pattern_id": "eeprom_eempe_eepe", "sites": [op["site"]],
+                    })
+            elif op["kind"] == "read" and op["address"] is not None:
+                if not any(c.get("api") == "EEPROM.read" and c.get("address") == op["address"]
+                           for c in bundle.api_calls):
+                    bundle.api_calls.append({
+                        "api": "EEPROM.read", "certainty": CERT_PATTERN,
+                        "address": op["address"],
+                        "pattern_id": "eeprom_eere", "sites": [op["site"]],
+                    })
+            else:
+                bundle.unsupported.append({
+                    "what": f"EEPROM.{op['kind']}", "wave": "eeprom",
+                    "why": "последовательность EECR видна, но адрес/значение статически не доказаны",
+                    "sites": [op["site"]],
+                })
+        if any(c.get("api") in ("EEPROM.write", "EEPROM.read") for c in bundle.api_calls) \
+                or any(u.get("wave") == "eeprom" for u in bundle.unsupported):
+            add_wave_library("EEPROM", CERT_PATTERN, "eeprom_eempe_eepe",
+                             [c.get("sites", [""])[0] for c in bundle.api_calls
+                              if c.get("api", "").startswith("EEPROM.")][:1])
+
+        tone = _detect_tone_wave(wave_events, program)
+        if tone is not None:
+            # Только hint: без компиляторных проб Timer2-периодика не отличима
+            # от tone() достоверно; генератор вызов не подставляет (см. unsupported).
+            bundle.api_calls.append({
+                "api": "tone", "certainty": CERT_HINT,
+                "pattern_id": "tone_timer2_compa_isr_hint", "sites": tone["sites"],
+                "handler": tone["handler"],
+            })
+            bundle.unsupported.append({
+                "what": "tone", "wave": "tone",
+                "why": "подсказка-похожий отпечаток tone (Timer2 COMPA ISR с дёргающимся пином) есть, "
+                      "но пин/частота/длительность вызова статически не доказаны — вызов не генерируется",
+                "sites": tone["sites"][:3],
+            })
+
+        for attach in _detect_attach_wave(wave_events, program):
+            bundle.api_calls.append({
+                "api": "attachInterrupt", "certainty": CERT_FINGERPRINT,
+                "interrupt": attach["interrupt"], "mode": attach["mode"],
+                "pattern_id": "extint_eimsk_eicr", "sites": attach["sites"],
+                "handler": attach["handler"],
+            })
+            bundle.unsupported.append({
+                "what": "attachInterrupt", "wave": "attach",
+                "why": f"обработчик INT{attach['interrupt']} ({attach['handler']}) не перенесён генератором v1",
+                "sites": attach["sites"],
+            })
+
+        servo = _detect_servo_wave(wave_events, program, wave_u16)
+        if servo is not None:
+            add_wave_library("Servo", CERT_FINGERPRINT, "servo_timer1_544_2400", servo["sites"])
+            bundle.unsupported.append({
+                "what": "Servo", "wave": "servo",
+                "why": "отпечаток Servo (Timer1 + 544/2400) есть, но объект Servo и вызовы "
+                      "attach/write статически не доказаны — не генерируются",
+                "sites": servo["sites"],
+            })
+
     # --- строки: только подсказки -------------------------------------------------------
     string_hints = [str(s) for s in (strings or []) if str(s).strip()]
     if string_hints:
         bundle.notes.append(
             f"Строк прошивки найдено: {len(string_hints)} (используются только как подсказки, не как API).")
 
-    # --- библиотека: волна 1 каталога не доказывает внешние библиотеки ------------------
+    # --- библиотека: каталог волн 2–3 покрыт частично, остальное честно перечислено -----
     bundle.unsupported.append({
-        "what": "внешние библиотеки",
-        "why": "каталог отпечатков волн 2–3 не построен; библиотека угадывается только по локальной папке пользователя",
+        "what": "прочие внешние библиотеки",
+        "why": "каталог отпечатков волн 2–3 покрывает Wire/SPI/EEPROM/Servo/tone/attachInterrupt "
+              "по регистрам; pulseIn/shiftOut/shiftIn/SoftwareSerial требуют компиляторных проб "
+              "на двух платах (docs/new_api_waves_2_3.md) и НЕ детектируются эвристиками",
         "sites": [],
     })
     if pin_report is not None:
