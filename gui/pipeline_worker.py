@@ -259,6 +259,26 @@ class PipelineWorker(QThread):
                 res["terminal_draft"] = True
                 self.result_ready.emit({"type": "simulide_auto_verify", "result": res})
 
+            elif self.action_name == "simulide_sketch_verify":
+                from core.emulator.simulide_sketch_verify import verify_sketch_pair
+                report = verify_sketch_pair(
+                    self.kwargs["runner"], self.kwargs["circuit"], self.kwargs["circ_id"],
+                    self.kwargs["mcu_type"], self.kwargs["original_hex"],
+                    self.kwargs["candidate_hex"], self.kwargs["scenario"],
+                    self.kwargs["output_dir"], proposal=self.kwargs.get("proposal"))
+                project_dir = self.kwargs.get("project_dir")
+                if project_dir:
+                    try:
+                        from core.artifacts import ArtifactRegistry
+                        from core.emulator.simulide_sketch_verify import (
+                            register_sketch_verification)
+                        registry = ArtifactRegistry.load(Path(project_dir))
+                        if register_sketch_verification(registry, report):
+                            registry.save()
+                    except Exception:
+                        pass  # отчёт уже записан; реестр — дополнение
+                self.result_ready.emit({"type": "simulide_sketch_verify", "result": report})
+
             elif self.action_name == "simulide_vcd_compare":
                 import json
                 import os
