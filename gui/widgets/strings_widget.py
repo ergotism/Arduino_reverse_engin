@@ -27,6 +27,8 @@ from core.analysis.binary_inspector import BinaryInspector, ExtractedString
 
 
 class StringsWidget(QWidget):
+    # Текущий список строк сериализован в текст (файл strings.txt проекта).
+    strings_changed = Signal(str)
     """Отображает ASCII и UTF-16 строки, извлечённые из `BinaryInspector`."""
 
     string_selected = Signal(int)  # address
@@ -149,6 +151,41 @@ class StringsWidget(QWidget):
             shown += 1
         self.tree.setUpdatesEnabled(True)
         self.count_label.setText(f"Показано: {shown} / {len(self._all_strings)}")
+        self.strings_changed.emit(self.strings_text())
+
+    def strings_text(self) -> str:
+        """Текстовое представление всех извлечённых строк (формат strings.txt):
+        ``0x0A3F  ascii  12  .text  \"...\"`` — одна строка на запись."""
+        lines = []
+        for s in self._all_strings:
+            text = str(s.text).replace("\n", "\\n")
+            lines.append(f"{s.address_hex}  {s.encoding}  {s.length}  {s.section}  {text}")
+        return "\n".join(lines) + ("\n" if lines else "")
+
+    def load_strings_text(self, text: str) -> None:
+        """Загрузить строки из файла strings.txt (обратный разбор строк формата
+        :meth:`strings_text`); инспектор при этом не нужен."""
+        import re as _re
+
+        from core.analysis.binary_inspector import ExtractedString
+
+        parsed = []
+        for line in text.splitlines():
+            m = _re.match(r"^(0x[0-9A-Fa-f]+)\s{2}(\S+)\s{2}(\d+)\s{2}(\S+)\s{2}(.*)$", line)
+            if not m:
+                continue
+            addr_hex, enc, length, section, body = m.groups()
+            try:
+                address = int(addr_hex, 16)
+            except ValueError:
+                continue
+            parsed.append(ExtractedString(
+                address=address, address_hex=addr_hex, encoding=enc,
+                text=body.replace("\\n", "\n"), length=int(length), section=section,
+            ))
+        self._inspector = None
+        self._all_strings = parsed
+        self._apply_filter()
 
     def _on_double_click(self, item: QTreeWidgetItem, _col: int) -> None:
         addr = item.data(0, Qt.ItemDataRole.UserRole)

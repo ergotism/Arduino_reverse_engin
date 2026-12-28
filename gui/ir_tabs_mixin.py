@@ -28,18 +28,22 @@ from core.i18n import tr
 from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.widgets.code_editor import CodeEditor, FindReplaceBar
 
-# Единая центральная панель вкладок (сверху): все экраны — страницы одного
-# QTabWidget; документы из дерева файлов открываются следом (индексы >= MAIN_TABS_COUNT).
-MAIN_TAB_ASM = 0
-MAIN_TAB_CPP = 1
-MAIN_TAB_ARDUINO = 2
-MAIN_TAB_ASM_SKELETON = 3
-MAIN_TAB_IR_SKELETON = 4
-MAIN_TAB_STRINGS = 5
-MAIN_TAB_HEX = 6
-MAIN_TAB_GRAPH = 7
-MAIN_TABS_COUNT = 8
-# Совместимые алиасы прежних имён (значения — новые индексы в main_tabs).
+# Вкладки по требованию (v2): постоянных страниц нет — центральный QTabWidget
+# открывается страницами по типу файла проекта (asm/hex/cpp/arduino/graph/…),
+# каждая страница закрывается крестиком и открывается заново по файлу.
+# Константы MAIN_TAB_* оставлены для совместимости импортов: это ключи страниц
+# вкладок (см. _page_specs/_open_pages в IrTabsMixin), а не индексы QTabWidget.
+MAIN_TAB_ASM = "asm"
+MAIN_TAB_CPP = "cpp"
+MAIN_TAB_ARDUINO = "arduino"
+MAIN_TAB_ASM_SKELETON = "asm_skeleton"
+MAIN_TAB_IR_SKELETON = "ir_skeleton"
+MAIN_TAB_STRINGS = "strings"
+MAIN_TAB_HEX = "hex"
+MAIN_TAB_GRAPH = "graph"
+MAIN_TABS_COUNT = len({MAIN_TAB_ASM, MAIN_TAB_CPP, MAIN_TAB_ARDUINO, MAIN_TAB_ASM_SKELETON,
+                       MAIN_TAB_IR_SKELETON, MAIN_TAB_STRINGS, MAIN_TAB_HEX, MAIN_TAB_GRAPH})
+# Совместимые алиасы прежних имён (ключи страниц).
 ASM_SKELETON_TAB, IR_SKELETON_TAB, CPP_TAB, ARDUINO_TAB = (
     MAIN_TAB_ASM_SKELETON, MAIN_TAB_IR_SKELETON, MAIN_TAB_CPP, MAIN_TAB_ARDUINO)
 
@@ -117,28 +121,288 @@ class IrTabsMixin:
         self.main_tabs.setUsesScrollButtons(True)
         self.main_tabs.setElideMode(Qt.TextElideMode.ElideRight)
         self.main_tabs.setMinimumWidth(260)
-        self.main_tabs.addTab(asm_page, tr("tab_asm"))
-        self.main_tabs.addTab(cpp_page, tr("tab_cpp"))
-        self.main_tabs.addTab(arduino_page, tr("tab_arduino"))
-        self.main_tabs.addTab(asm_skel_page, tr("tab_asm_skeleton"))
-        self.main_tabs.addTab(ir_skel_page, tr("tab_ir_skeleton"))
-        self.main_tabs.addTab(strings_widget, tr("tab_strings"))
-        self.main_tabs.addTab(hex_widget, tr("tab_hex_entropy"))
-        self.main_tabs.addTab(graph_widget, tr("tab_graph"))
-        self.main_tabs.setTabToolTip(MAIN_TAB_ASM, "Ассемблерный листинг с комментариями (GNU ASM)")
-        # Документы из дерева файлов добавляются следом с кнопкой закрытия;
-        # фиксированным страницам кнопку закрытия не показываем.
+        # Вкладочная модель по требованию: постоянных страниц больше нет,
+        # сначала — пустая область с подсказкой; страницы добавляются,
+        # когда открывают файл их типа (см. _ensure_main_page).
+        self._page_placeholders: list = []
+        self._page_specs: dict = {
+            "asm": (asm_page, tr("tab_asm"), "Ассемблерный листинг с комментариями (GNU ASM)"),
+            "cpp": (cpp_page, tr("tab_cpp"), ""),
+            "arduino": (arduino_page, tr("tab_arduino"), ""),
+            "asm_skeleton": (asm_skel_page, tr("tab_asm_skeleton"), ""),
+            "ir_skeleton": (ir_skel_page, tr("tab_ir_skeleton"), ""),
+            "strings": (strings_widget, tr("tab_strings"), ""),
+            "hex": (hex_widget, tr("tab_hex_entropy"), ""),
+            "graph": (graph_widget, tr("tab_graph"), ""),
+            "notes": (self._make_notes_page(theme_name), tr("tab_notes"), ""),
+        }
+        self._open_pages: dict = {}
+        placeholder = self._make_page_placeholder()
+        self._page_placeholders.append(placeholder)
+        self.main_tabs.addTab(placeholder, tr("tab_start"))
+        # Каждая открытая страница закрывается крестиком (стартовой — нет).
         self.main_tabs.setTabsClosable(True)
-        for idx in range(MAIN_TABS_COUNT):
-            self.main_tabs.tabBar().setTabButton(
-                idx, QTabBar.ButtonPosition.RightSide, None)
+        self.main_tabs.tabBar().setTabButton(
+            0, QTabBar.ButtonPosition.RightSide, None)
         self.main_tabs.tabCloseRequested.connect(self._on_main_tab_close)
+        self.main_tabs.currentChanged.connect(self._on_main_tab_changed)
         self._doc_editors: list = []
         self._doc_theme_name = theme_name
-        self.main_tabs.setCurrentIndex(MAIN_TAB_ASM)
         self._pipeline_actions.extend([self.btn_cpp_from_ir, self.btn_cpp_exact, self.btn_cpp_io])
         self._clear_skeletons()
+        # Производные артефакты сразу пишутся файлами проекта (v2):
+        # граф — graphs/<kind>.json, строки — strings.txt.
+        if hasattr(graph_widget, "graph_data_changed"):
+            graph_widget.graph_data_changed.connect(self._on_graph_data_changed)
+        if hasattr(strings_widget, "strings_changed"):
+            strings_widget.strings_changed.connect(self._on_strings_changed)
         return self.main_tabs
+
+    # -- Автосохранение файловых артефактов проекта --------------------------
+
+    def _project_root(self) -> Path | None:
+        root = getattr(self, "current_project_dir", None)
+        return Path(root) if root else None
+
+    def _write_if_changed(self, path: Path, text: str) -> bool:
+        """Пишет файл только если содержимое изменилось (без трения mtime)."""
+        try:
+            if path.is_file() and path.read_text(encoding="utf-8", errors="replace") == text:
+                return False
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            return True
+        except OSError:
+            return False
+
+    def _on_graph_data_changed(self, gd) -> None:
+        """GraphData отрисован холстом → сохранить JSON в graphs/<kind>.json."""
+        root = self._project_root()
+        if root is None or gd is None or not getattr(gd, "nodes", None):
+            return
+        try:
+            import json as _json
+            text = _json.dumps(gd.to_dict(), ensure_ascii=False, indent=1)
+        except Exception:
+            return
+        kind = str(getattr(gd, "kind", "call") or "call")
+        target = root / "graphs" / f"{kind}.json"
+        if self._write_if_changed(target, text):
+            self._refresh_project_files()
+
+    def _on_strings_changed(self, text: str) -> None:
+        """Список строк обновился → файл strings.txt проекта."""
+        root = self._project_root()
+        if root is None:
+            return
+        if self._write_if_changed(root / "strings.txt", text or ""):
+            self._refresh_project_files()
+
+    def _notes_path(self) -> Path | None:
+        root = self._project_root()
+        return root / "notes.md" if root is not None else None
+
+    def _load_notes_from_disk(self, *, force: bool = False) -> None:
+        """Текст notes.md — в редактор заметок (только при смене проекта,
+        чтобы не затирать несохранённые правки при частом refresh)."""
+        path = self._notes_path()
+        editor = getattr(self, "notes_editor", None)
+        if path is None or editor is None:
+            return
+        key = str(path)
+        if not force and getattr(self, "_notes_loaded_for", None) == key:
+            return
+        if path.is_file():
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                return
+        else:
+            text = ""
+        editor.blockSignals(True)
+        editor.setPlainText(text)
+        editor.blockSignals(False)
+        self._notes_loaded_for = key
+
+    def _save_notes_now(self) -> None:
+        path = self._notes_path()
+        editor = getattr(self, "notes_editor", None)
+        if path is None or editor is None:
+            return
+        text = editor.toPlainText()
+        if self._write_if_changed(path, text):
+            self._notes_loaded_for = str(path)
+            self._refresh_project_files()
+
+    def _ensure_project_docs(self) -> None:
+        """Офлайн-документация проекта: docs/index.html со ссылками на артефакты.
+        Генерируется статично (без сети), переписывается только при изменениях."""
+        root = self._project_root()
+        if root is None:
+            return
+        sections = [
+            ("Ассемблер", "disasm", (".s", ".asm", ".lst")),
+            ("HEX прошивки", "backup", (".hex",)),
+            ("Реконструированный C++ и скетчи", "reconstructed_src", (".cpp", ".ino", ".h")),
+            ("Графы (JSON, интерактивный холст)", "graphs", (".json", ".dot")),
+            ("Документация", "docs", (".html", ".md")),
+        ]
+        project_name = root.name
+        parts = [
+            "<!DOCTYPE html><html lang=\"ru\"><head><meta charset=\"utf-8\">",
+            f"<title>{project_name} — документация проекта</title>",
+            "<style>body{font-family:sans-serif;max-width:900px;margin:2em auto}"
+            "code{background:#eee;padding:0 .3em;border-radius:3px}</style></head><body>",
+            f"<h1>{project_name}</h1>",
+            "<p>Сгенерировано офлайн IDE реконструкции. Файлы проекта:</p>",
+        ]
+        for title, sub, exts in sections:
+            parts.append(f"<h2>{title}</h2><ul>")
+            folder = root / sub
+            found = []
+            if folder.is_dir():
+                for p in sorted(folder.rglob("*")):
+                    if p.is_file() and p.suffix.lower() in exts:
+                        found.append(p)
+            for p in found:
+                rel = p.relative_to(root).as_posix()
+                parts.append(f'<li><a href="../{rel}">{rel}</a></li>')
+            if sub == "backup":
+                for extra in ("strings.txt", "notes.md"):
+                    if (root / extra).is_file():
+                        parts.append(f'<li><a href="../{extra}">{extra}</a></li>')
+            if not found:
+                parts.append("<li><em>пока нет</em></li>")
+            parts.append("</ul>")
+        parts.append("</body></html>")
+        self._write_if_changed(root / "docs" / "index.html", "\n".join(parts))
+
+    def _make_page_placeholder(self) -> QWidget:
+        """Стартовая страница без открытого проекта/файла."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        label = QLabel(
+            "Откройте или создайте проект, затем выберите файл в дереве слева — "
+            "здесь появится страница, подходящая его типу:\n\n"
+            "• *.s / *.asm — ассемблерный листинг\n"
+            "• *.hex — HEX и энтропия\n"
+            "• *.cpp — C++ (точные / ASM-скелет / IR-скелет — по имени файла)\n"
+            "• *.ino — скетч Arduino\n"
+            "• *.json (граф) — интерактивный граф (холст, не PNG)\n"
+            "• strings.txt — строки прошивки\n"
+            "• notes.md — заметки проекта"
+        )
+        label.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        label.setWordWrap(True)
+        self._page_placeholder_label = label
+        layout.addWidget(label)
+        layout.addStretch()
+        return page
+
+    def _make_notes_page(self, theme_name: str) -> QWidget:
+        """Страница заметок проекта (файл notes.md проекта)."""
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        editor = CodeEditor(theme_name)
+        editor.setPlaceholderText("Заметки проекта (notes.md)…")
+        self.notes_editor = editor
+        layout.addWidget(editor)
+        # Автосохранение notes.md с дебаунсом (правки в файл проекта).
+        self._notes_save_timer = QTimer(self)
+        self._notes_save_timer.setSingleShot(True)
+        self._notes_save_timer.setInterval(800)
+        self._notes_save_timer.timeout.connect(self._save_notes_now)
+        editor.textChanged.connect(self._notes_save_timer.start)
+        return page
+
+    def _page_index(self, key: str) -> int:
+        """Индекс открытой страницы по ключу, -1 если она не открыта."""
+        return self._open_pages.get(key, -1)
+
+    def _resync_page_indices(self) -> None:
+        """Индексы открытых страниц — по фактическим позициям виджетов в вкладках."""
+        for k in list(self._open_pages):
+            w = self._page_specs.get(k, (None,))[0]
+            idx = self.main_tabs.indexOf(w) if w is not None else -1
+            if idx >= 0:
+                self._open_pages[k] = idx
+            else:
+                del self._open_pages[k]
+        for entry in getattr(self, "_doc_editors", []):
+            p = entry.get("path")
+            found = -1
+            if p:
+                for j in range(self.main_tabs.count()):
+                    w = self.main_tabs.widget(j)
+                    if w is not None and w.property("doc_path") == p:
+                        found = j
+                        break
+            entry["tab_index"] = found
+
+    def ensure_main_page(self, key: str) -> int:
+        """Открывает (если не открыта) страницу типа key и делает её активной.
+        Placeholder-вкладка при этом убирается (она видна только без страниц)."""
+        spec = self._page_specs.get(key)
+        if spec is None:
+            return -1
+        widget, title, tip = spec
+        idx = self.main_tabs.indexOf(widget)
+        if idx >= 0:
+            self._open_pages[key] = idx
+            self.main_tabs.setCurrentIndex(idx)
+            return idx
+        self._open_pages.pop(key, None)
+        self.main_tabs.addTab(widget, title)
+        # placeholder больше не нужен, когда есть реальная страница
+        for ph in list(self._page_placeholders):
+            j = self.main_tabs.indexOf(ph)
+            if j >= 0:
+                self.main_tabs.removeTab(j)
+                ph.deleteLater()
+            self._page_placeholders.remove(ph)
+        self._open_pages[key] = self.main_tabs.indexOf(widget)
+        self._resync_page_indices()
+        if tip:
+            self.main_tabs.setTabToolTip(self._open_pages[key], tip)
+        self.main_tabs.setCurrentIndex(self._open_pages[key])
+        return self._open_pages[key]
+
+    def _on_main_tab_changed(self, index: int) -> None:
+        """Смена активной страницы (страховка): placeholder не должен жить
+        рядом с открытыми страницами — убираем его, если вдруг появился."""
+        w = self.main_tabs.widget(index) if 0 <= index < self.main_tabs.count() else None
+        if w is not None and w in self._page_placeholders and self._open_pages:
+            self.main_tabs.removeTab(index)
+            self._page_placeholders.remove(w)
+            w.deleteLater()
+            self._resync_page_indices()
+
+    def _on_main_tab_close(self, index: int) -> None:
+        """Закрытие вкладки по крестику: страница возвращается в пул (не уничтожается,
+        removeTab сам reparent'ит виджет); документы уничтожаются."""
+        for entry in list(getattr(self, "_doc_editors", [])):
+            if entry.get("tab_index") == index:
+                self._close_doc_tab(entry)
+                self._resync_page_indices()
+                return
+        key = next((k for k, i in self._open_pages.items() if i == index), None)
+        if key is None:
+            return
+        self.main_tabs.removeTab(index)
+        del self._open_pages[key]
+        self._resync_page_indices()
+        # Ни одной страницы и ни одного документа не осталось — вернуть placeholder.
+        has_real = bool(self._open_pages) or any(
+            e.get("tab_index", -1) >= 0 for e in getattr(self, "_doc_editors", []))
+        has_placeholder = any(
+            self.main_tabs.indexOf(w) >= 0 for w in self._page_placeholders)
+        if not has_real and not has_placeholder:
+            ph = self._make_page_placeholder()
+            self._page_placeholders.append(ph)
+            self.main_tabs.addTab(ph, tr("tab_start"))
+            self.main_tabs.tabBar().setTabButton(
+                self.main_tabs.count() - 1, QTabBar.ButtonPosition.RightSide, None)
 
     def _set_cpp_button_tips(self) -> None:
         self.btn_cpp_from_ir.setToolTip(tr("tip_cpp_from_ir"))
@@ -146,17 +410,11 @@ class IrTabsMixin:
         self.btn_cpp_io.setToolTip(tr("tip_cpp_io"))
 
     def _show_cpp_tab(self) -> None:
-        self.main_tabs.setCurrentIndex(MAIN_TAB_CPP)
+        self.ensure_main_page("cpp")
 
     def _retranslate_right_tabs(self) -> None:
-        self.main_tabs.setTabText(MAIN_TAB_ASM, tr("tab_asm"))
-        self.main_tabs.setTabText(MAIN_TAB_CPP, tr("tab_cpp"))
-        self.main_tabs.setTabText(MAIN_TAB_ARDUINO, tr("tab_arduino"))
-        self.main_tabs.setTabText(MAIN_TAB_ASM_SKELETON, tr("tab_asm_skeleton"))
-        self.main_tabs.setTabText(MAIN_TAB_IR_SKELETON, tr("tab_ir_skeleton"))
-        self.main_tabs.setTabText(MAIN_TAB_STRINGS, tr("tab_strings"))
-        self.main_tabs.setTabText(MAIN_TAB_HEX, tr("tab_hex_entropy"))
-        self.main_tabs.setTabText(MAIN_TAB_GRAPH, tr("tab_graph"))
+        for key, idx in list(getattr(self, "_open_pages", {}).items()):
+            self.main_tabs.setTabText(idx, tr("tab_" + key) if key != "asm_skeleton" else tr("tab_asm_skeleton"))
         self.btn_arduino_evidence.setText(tr("btn_arduino_evidence"))
         self.btn_arduino_generate.setText(tr("btn_arduino_generate"))
         self.btn_arduino_compile.setText(tr("btn_arduino_compile"))
@@ -248,10 +506,10 @@ class IrTabsMixin:
         match = re.fullmatch(r"L_([0-9A-F]{4,6})", token)
         self._jump_to_asm_target(f"0x{match.group(1)}" if match else token)
 
-    def action_build_skeletons(self, show_tab: int = ASM_SKELETON_TAB) -> None:
+    def action_build_skeletons(self, show_tab: str = ASM_SKELETON_TAB) -> None:
         if self._build_ir() is None:
             return
-        self.main_tabs.setCurrentIndex(show_tab)
+        self.ensure_main_page(str(show_tab) or ASM_SKELETON_TAB)
         self.statusBar().showMessage(tr("status_skeletons_built"))
 
     def action_generate_cpp_from_ir(self) -> None:
@@ -264,7 +522,7 @@ class IrTabsMixin:
                 f"0x{address:04X} {program.records[address]['mnemonic']}: {why}"
                 for address, why in result.unsupported.items()
             ]
-            self.main_tabs.setCurrentIndex(IR_SKELETON_TAB)
+            self.ensure_main_page("ir_skeleton")
             QMessageBox.warning(
                 self, tr("btn_cpp_from_ir"),
                 f"C++ не сгенерирован: часть прошивки нельзя перевести без изменения поведения.\n\n"
@@ -282,7 +540,7 @@ class IrTabsMixin:
         program, emitted = built
         result = emit_behavioral_cpp(program, emitted)
         if not result.ok:
-            self.main_tabs.setCurrentIndex(IR_SKELETON_TAB)
+            self.ensure_main_page("ir_skeleton")
             QMessageBox.warning(self, tr("btn_cpp_io"),
                                 f"I/O C++ не сгенерирован.\n\n{_bullet_list(list(result.problems))}\n\n"
                                 "Отсутствие преобразования не является I/O-проверкой.")
@@ -495,7 +753,7 @@ class IrTabsMixin:
         self._start_worker("auto_reconstruct", tr("status_reconstruct_progress"), **kwargs)
 
     def _show_arduino_tab(self) -> None:
-        self.main_tabs.setCurrentIndex(ARDUINO_TAB)
+        self.ensure_main_page("arduino")
 
     # --- Arduino-источники (.ino / native.cpp) и документы дерева файлов ---
 
@@ -539,34 +797,135 @@ class IrTabsMixin:
             except OSError:
                 pass
 
+    def _read_project_text(self, path: Path) -> str | None:
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+
     def _open_project_file(self, path_str: str) -> None:
-        """Открыть файл из дерева проекта: маршруты — Arduino-источники или документ-вкладка."""
+        """Открыть файл из дерева проекта страницей по его типу (v2):
+        asm→ASM, hex→HEX, cpp→C++/скелет по имени, ino/native.cpp→Arduino,
+        graph JSON→интерактивный холст, strings.txt→строки,
+        notes.md→заметки, прочее→read-only документ-вкладка."""
         path = Path(path_str)
         if not path.is_file():
             return
-        if path.name == "native.cpp":
-            try:
-                self._arduino_texts["native"] = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+        name = path.name.lower()
+        suffix = path.suffix.lower()
+        if name == "native.cpp":
+            text = self._read_project_text(path)
+            if text is None:
                 return
+            self._arduino_texts["native"] = text
             self._show_arduino_source("native")
             self._show_arduino_tab()
             return
-        if path.suffix.lower() == ".ino":
-            try:
-                self._arduino_texts["ino"] = path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
+        if suffix == ".ino":
+            text = self._read_project_text(path)
+            if text is None:
                 return
+            self._arduino_texts["ino"] = text
             self._show_arduino_source("ino")
             self._show_arduino_tab()
             return
+        if name == "notes.md":
+            self._load_notes_from_disk(force=True)
+            self.ensure_main_page("notes")
+            return
+        if suffix in (".s", ".asm", ".lst"):
+            text = self._read_project_text(path)
+            if text is None:
+                return
+            self.asm_editor.setPlainText(text)
+            self._asm_file_path = str(path)
+            self.ensure_main_page("asm")
+            self.statusBar().showMessage(f"ASM: {path.name}")
+            return
+        if suffix == ".hex":
+            self._open_hex_project_file(path)
+            return
+        if suffix == ".cpp" or suffix in (".c", ".h", ".hpp"):
+            text = self._read_project_text(path)
+            if text is None:
+                return
+            stem = path.stem.lower()
+            if "ir" in stem and "skeleton" in stem:
+                self.ir_skeleton_editor.setPlainText(text)
+                self.ensure_main_page("ir_skeleton")
+            elif "asm" in stem and "skeleton" in stem:
+                self.asm_skeleton_editor.setPlainText(text)
+                self.ensure_main_page("asm_skeleton")
+            else:
+                self.cpp_editor.setPlainText(text)
+                self._refresh_cpp_outline()
+                self.ensure_main_page("cpp")
+            self.statusBar().showMessage(f"C++: {path.name}")
+            return
+        if name == "strings.txt":
+            text = self._read_project_text(path)
+            if text is None:
+                return
+            if hasattr(self.strings_widget, "load_strings_text"):
+                self.strings_widget.load_strings_text(text)
+            self.ensure_main_page("strings")
+            return
+        if suffix == ".json" and self._looks_like_graph_json(path):
+            self._open_graph_project_file(path)
+            return
         self._open_document_tab(path)
 
+    def _looks_like_graph_json(self, path: Path) -> bool:
+        """JSON выглядит как GraphData («nodes» + «edges»), а не evidence/project."""
+        try:
+            head = path.read_text(encoding="utf-8", errors="replace")[:4096]
+        except OSError:
+            return False
+        return '"nodes"' in head and '"edges"' in head
+
+    def _open_graph_project_file(self, path: Path) -> None:
+        """Файл графа → интерактивный холст (не PNG): позиции из JSON."""
+        import json as _json
+
+        from core.analysis.call_graph import GraphData
+
+        try:
+            data = _json.loads(path.read_text(encoding="utf-8", errors="replace"))
+            gd = GraphData.from_dict(data)
+        except Exception as exc:
+            QMessageBox.warning(self, "Файл графа", f"{path.name}: {exc}")
+            return
+        self._graph_file_path = str(path)
+        self.ensure_main_page("graph")
+        widget = getattr(self, "graph_widget", None)
+        if widget is not None and hasattr(widget, "load_graph_data"):
+            widget.load_graph_data(gd)
+        self.statusBar().showMessage(f"Граф: {path.name}")
+
+    def _open_hex_project_file(self, path: Path) -> None:
+        """HEX-файл → страница HEX: инспектор бинарника по этому файлу."""
+        self.ensure_main_page("hex")
+        try:
+            from core.analysis.binary_inspector import BinaryInspector
+
+            mcu = getattr(self, "current_mcu", None)
+            inspector = BinaryInspector.from_file(path, mcu_type=mcu)
+        except Exception as exc:
+            self.statusBar().showMessage(f"HEX не загружен: {exc}")
+            return
+        for widget in (getattr(self, "strings_widget", None),
+                       getattr(self, "hex_entropy_widget", None),
+                       getattr(self, "hex_widget", None)):
+            if widget is not None and hasattr(widget, "set_inspector"):
+                widget.set_inspector(inspector)
+        self.statusBar().showMessage(f"HEX: {path.name}")
+
     def _open_document_tab(self, path: Path) -> None:
-        """Документ из дерева — read-only вкладка следом за фиксированными страницами."""
+        """Документ из дерева — read-only вкладка следом за открытыми страницами."""
         key = str(path.resolve())
-        for idx in range(MAIN_TABS_COUNT, self.main_tabs.count()):
-            if self.main_tabs.widget(idx).property("doc_path") == key:
+        for idx in range(self.main_tabs.count()):
+            w = self.main_tabs.widget(idx)
+            if w is not None and w.property("doc_path") == key:
                 self.main_tabs.setCurrentIndex(idx)
                 return
         try:
@@ -595,20 +954,27 @@ class IrTabsMixin:
             CppHighlighter(editor.document(), theme_name=theme_name)
         page.setProperty("doc_path", key)
         idx = self.main_tabs.addTab(page, path.name)
-        self._doc_editors.append(editor)
+        self._doc_editors.append({"editor": editor, "tab_index": idx, "path": key})
         self.main_tabs.setCurrentIndex(idx)
 
-    def _on_main_tab_close(self, index: int) -> None:
-        """Закрываются только документ-вкладки; фиксированные страницы не трогаем."""
-        if index < MAIN_TABS_COUNT:
-            return
-        page = self.main_tabs.widget(index)
-        self.main_tabs.removeTab(index)
+    def _close_doc_tab(self, entry: dict) -> None:
+        """Закрыть документ-вкладку и сдвинуть индексы оставшихся."""
+        index = int(entry.get("tab_index", -1))
+        page = self.main_tabs.widget(index) if 0 <= index < self.main_tabs.count() else None
+        if entry in self._doc_editors:
+            self._doc_editors.remove(entry)
         if page is not None:
+            self.main_tabs.removeTab(index)
             page.deleteLater()
+        for e in self._doc_editors:
+            if int(e.get("tab_index", -1)) > index:
+                e["tab_index"] -= 1
 
     def _refresh_project_files(self) -> None:
-        """Перестроить дерево файлов проекта (dock слева); вызывается при открытии/смене проекта."""
+        """Перестроить дерево файлов проекта (dock слева); вызывается при открытии/смене проекта.
+        Также подгружает заметки (при смене проекта) и обновляет офлайн-документацию."""
+        self._load_notes_from_disk()
+        self._ensure_project_docs()
         dock = getattr(self, "dock_files", None)
         if dock is not None and hasattr(dock, "refresh_project_files"):
             dock.refresh_project_files(getattr(self, "current_project_dir", None))

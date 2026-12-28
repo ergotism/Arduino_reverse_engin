@@ -34,6 +34,8 @@ TRANSLATIONS = {
 
         "tab_asm": "ASM (GNU)",
         "tab_cpp": "C/C++",
+        "tab_start": "Старт",
+        "tab_notes": "Заметки",
         "dock_terminal": "Аппаратный терминал & Тестер",
         "dock_ai": "Панель анализа, аудита и AI",
 
@@ -184,6 +186,8 @@ TRANSLATIONS = {
 
         "tab_asm": "ASM (GNU)",
         "tab_cpp": "C/C++",
+        "tab_start": "Start",
+        "tab_notes": "Notes",
         "dock_terminal": "Hardware Terminal & Tester",
         "dock_ai": "Analysis, Audit & AI Panel",
 

@@ -315,7 +315,7 @@ def test_gui_stage4_widgets_and_mainwindow_integration(tmp_path: Path):
         config.save()
 
         win = MainWindow(toolchain=ToolchainPaths(), workspace_dir=tmp_path / "ws")
-        assert win.main_tabs.count() == 8
+        assert win.main_tabs.count() == 1  # v2: только placeholder, страницы — по требованию
         assert win.ai_dock.tabs.count() == 4
         assert win.git_window is not None
 
@@ -330,7 +330,7 @@ def test_gui_stage4_widgets_and_mainwindow_integration(tmp_path: Path):
         assert win.binary_inspector is not None
         assert win.strings_widget.tree.topLevelItemCount() >= 2
         win.strings_widget.string_selected.emit(0x0010)
-        assert win.main_tabs.currentIndex() == MAIN_TAB_HEX
+        assert win.main_tabs.currentIndex() == win._page_index("hex") >= 0
 
         win.asm_editor.setPlainText("; test asm\nnop\n")
         win.cpp_editor.setPlainText("int main(void) { return 0; }\n")

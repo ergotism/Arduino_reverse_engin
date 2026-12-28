@@ -14,7 +14,6 @@ from unittest.mock import patch
 import pytest
 from intelhex import IntelHex
 
-from gui.ir_tabs_mixin import MAIN_TAB_CPP
 from core.analysis.asm_reachability import analyze_asm_reachability
 from core.analysis.code_tools import extract_cpp_outline
 from core.analysis.ir_cpp_emitter import emit_cpp
@@ -286,13 +285,13 @@ def test_gui_builds_skeletons_and_fills_cpp_tab(tmp_path):
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
             win.action_generate_cpp_from_ir()
         assert "ISR(__vector_7)" in win.cpp_editor.toPlainText()
-        assert win.main_tabs.currentIndex() == MAIN_TAB_CPP
+        assert win.main_tabs.currentIndex() == win._page_index("cpp") >= 0
         assert win.btn_cpp_io.text() == tr('btn_cpp_io')
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
             win.action_generate_cpp_io()
         assert '_SFR_IO8(io_DDRB)' in win.cpp_editor.toPlainText()
         assert 'timing NOT_VERIFIED' in win.cpp_editor.toPlainText()
-        assert win.main_tabs.currentIndex() == MAIN_TAB_CPP
+        assert win.main_tabs.currentIndex() == win._page_index("cpp") >= 0
         assert win.act_m_cpp_io.text() == tr('menu_cpp_io')
 
         win.asm_editor.appendPlainText("    nop  ; 0x00FE: 00 00")

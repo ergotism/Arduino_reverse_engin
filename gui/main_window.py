@@ -49,11 +49,7 @@ from core.toolchain_finder import ToolchainFinder, ToolchainPaths
 from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.asm_view_mixin import AsmViewMixin
 from gui.icons import create_app_icon
-from gui.ir_tabs_mixin import (
-    MAIN_TAB_ASM,
-    MAIN_TAB_HEX,
-    IrTabsMixin,
-)
+from gui.ir_tabs_mixin import IrTabsMixin
 from gui.widgets.project_files import ProjectFilesDock
 from gui.pin_list_mixin import PinListMixin
 from gui.pipeline_worker import PipelineWorker
@@ -804,7 +800,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def _jump_to_hex(self, address: int) -> None:
         if self.hex_entropy_widget.goto_address(address):
-            self.main_tabs.setCurrentIndex(MAIN_TAB_HEX)
+            self.ensure_main_page("hex")
 
     def _on_dock_run_agent(self, goal: str, read_only: bool) -> None:
         self.action_run_agent(goal, read_only=read_only, review=self.ai_dock.review_before_apply())
@@ -1800,7 +1796,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self._show_cpp_tab()
             self.cpp_find_bar.open_bar(replace=True)
         else:
-            self.main_tabs.setCurrentIndex(MAIN_TAB_ASM)
+            self.ensure_main_page("asm")
             self.asm_find_bar.open_bar(replace=False)
 
     def _open_active_goto(self) -> None:
@@ -1818,7 +1814,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             editor = self.cpp_editor if is_cpp else self.asm_editor
             if not is_cpp:
                 self._push_asm_nav(self.asm_editor.textCursor().blockNumber() + 1)
-                self.main_tabs.setCurrentIndex(MAIN_TAB_ASM)
+                self.ensure_main_page("asm")
             editor.goto_line(int(target))
             return
         if is_cpp:
