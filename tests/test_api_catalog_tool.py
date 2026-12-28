@@ -114,6 +114,24 @@ def test_cli_check_mode_reads_catalog(tmp_path):
     assert catalog_tool.main(["--check", str(path)]) == 0
 
 
+READELF_OUTPUT = """\
+Symbol table '.symtab' contains 4 entries:
+   Num:    Value  Size Type    Bind   Vis      Ndx Name
+     1: 00000000     0 FILE    LOCAL  DEFAULT  ABS crt1.S
+    42: 00000100    34 FUNC    GLOBAL DEFAULT    1 pulseIn
+    43: 00000122    64 FUNC    GLOBAL DEFAULT    1 pulseInLong
+    44: 00000162     8 FUNC    LOCAL  DEFAULT    1 tiny_helper
+"""
+
+
+def test_parse_readelf_symbols():
+    symbols = catalog_tool.parse_readelf_symbols(READELF_OUTPUT)
+    assert symbols["pulseIn"] == (0x0100, 34)
+    assert symbols["pulseInLong"] == (0x0122, 64)
+    assert symbols["tiny_helper"] == (0x0162, 8)
+    assert "crt1.S" not in symbols  # FILE-строки не попадают
+
+
 def test_probe_sketches_cover_plan_apis():
     for api in ("pulseIn", "pulseInLong", "shiftOut", "shiftIn", "SoftwareSerial", "__empty__"):
         assert api in catalog_tool.PROBE_SKETCHES

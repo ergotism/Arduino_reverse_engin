@@ -128,6 +128,61 @@ def parse_nm_symbols(output: str, *, min_size: int = 16) -> dict[str, tuple[int,
     return symbols
 
 
+_READELF_RE = re.compile(
+    r"^\s*\d+:\s+([0-9a-fA-F]+)\s+(\d+)\s+(FUNC|NOTYPE)\s+(\S+)\s+\S+\s+(\S+)\s+(\S+)\s*$")
+_OBJDUMP_HEADER_RE = re.compile(r"^([0-9a-fA-F]+) <([^>]+)>:\s*$")
+
+
+def parse_readelf_symbols(output: str, *, min_size: int = 2) -> dict[str, tuple[int, int]]:
+    """avr-readelf -sW: Value Size Type Bind Vis Ndx Name; размеры — st_size из ELF.
+
+    Основной источник правды (в отличие от avr-nm -S в avr-gcc 7.3, который
+    почти не печатает размеры). Дублирующиеся имена выбрасываются."""
+    symbols: dict[str, tuple[int, int]] = {}
+    duplicates: set[str] = set()
+    for line in (output or "").splitlines():
+        match = _READELF_RE.match(line.strip())
+        if not match:
+            continue
+        addr, size = int(match.group(1), 16), int(match.group(2))
+        name = match.group(6).split("@")[0]
+        if size < min_size or addr % 2:
+            continue
+        if name in symbols:
+            duplicates.add(name)
+        else:
+            symbols[name] = (addr, size)
+    for name in duplicates:
+        symbols.pop(name, None)
+    return symbols
+
+
+def parse_objdump_headers(output: str) -> list[tuple[int, str]]:
+    """Заголовки «<addr> <символ>:» дизассемблера objdump — запасные границы функций."""
+    headers: list[tuple[int, str]] = []
+    for line in (output or "").splitlines():
+        match = _OBJDUMP_HEADER_RE.match(line.strip())
+        if match:
+            headers.append((int(match.group(1), 16), match.group(2)))
+    return headers
+
+
+def elf_symbols(bin_dir: Path, elf: Path) -> tuple[dict[str, tuple[int, int]], str]:
+    """(символы, диагностика): readelf первичен, nm -S — fallback."""
+    readelf = bin_dir / "avr-readelf"
+    if readelf.is_file():
+        res = _run([str(readelf), "-sW", str(elf)])
+        symbols = parse_readelf_symbols(res.stdout)
+        if symbols:
+            return symbols, f"readelf_rc={res.returncode} symbols={len(symbols)}"
+        diag = f"readelf_rc={res.returncode} symbols=0"
+    else:
+        diag = "readelf отсутствует"
+    res = _run([str(bin_dir / "avr-nm"), "-S", str(elf)])
+    symbols = parse_nm_symbols(res.stdout, min_size=2)
+    return symbols, f"{diag} nm_rc={res.returncode} symbols={len(symbols)}"
+
+
 def parse_objdump_insns(output: str) -> list[tuple[int, str, str]]:
     """avr-objdump -d (--no-show-raw-insn или с байтами): [(addr, mnemonic, operands)]."""
     insns: list[tuple[int, str, str]] = []
@@ -288,8 +343,7 @@ def build_catalog(*, arduino_cli: str, arduino_data: Path | None,
                 if not found:
                     raise RuntimeError(f"ELF пробы {api} ({fqbn}) не найден в {build_path}")
                 elf = found[0]
-            nm_res = _run([nm, "-S", str(elf)])
-            symbols = parse_nm_symbols(nm_res.stdout)
+            symbols, sym_diag = elf_symbols(bin_dir, elf)
             wanted: list[str] = list(probe.get("symbols") or [])
             substring = probe.get("symbol_substring")
             if substring:
@@ -299,17 +353,20 @@ def build_catalog(*, arduino_cli: str, arduino_data: Path | None,
                 similar = [s for s in symbols
                            if any(m.lower() in s.lower() for m in missing)
                            or "pulse" in s.lower() or "shift" in s.lower() or "count" in s.lower()]
-                nm_head = " | ".join((nm_res.stdout or "").splitlines()[:3])
                 raise RuntimeError(
                     f"проба {api} ({fqbn}): символы не найдены в ELF: {missing}; "
-                    f"elf={elf} nm_rc={nm_res.returncode} nm_symbols_total={len(symbols)} "
-                    f"похожие={similar[:8]} nm_head=[{nm_head}] nm_err=[{(nm_res.stderr or '')[:200]}]")
+                    f"elf={elf} {sym_diag} похожие={similar[:8]}")
             dis_res = _run([objdump, "-d", "--no-show-raw-insn", str(elf)], timeout=180)
             insns = parse_objdump_insns(dis_res.stdout)
+            header_starts = sorted(a for a, _ in parse_objdump_headers(dis_res.stdout))
             sram_start = AVR_SRAM_BOUNDS.get(mcu, (0x0100, 2048))[0]
             for symbol in wanted:
                 start, size = symbols[symbol]
-                fn_insns = [i for i in insns if start <= i[0] < start + size]
+                end = start + size
+                if size <= 0:  # запасная граница — следующий заголовок objdump
+                    nxt = next((a for a in header_starts if a > start), None)
+                    end = nxt if nxt is not None else start
+                fn_insns = [i for i in insns if start <= i[0] < end]
                 fp = fingerprint_symbol(symbol, fn_insns, sram_start=sram_start)
                 if fp is None:
                     raise RuntimeError(f"проба {api} ({fqbn}): пустой отпечаток для {symbol}")
