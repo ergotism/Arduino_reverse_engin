@@ -449,9 +449,9 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_build_asm_skeleton is not None
         assert win.act_t_build_ir_skeleton is not None
         assert win.act_t_rizin_skeleton is not None
-        assert win.act_t_cpp_from_ir is not None
-        assert win.act_t_cpp_exact is not None
-        assert win.act_t_cpp_io is not None
+        assert win.act_t_cpp_strict is not None
+        assert win.act_t_cpp_heuristic is not None
+        assert win.act_t_pseudo_c is not None
         # кнопки генерации — в отдельном ряду тулбара (не уезжают за край окна)
         assert win.toolbar_main.objectName() == "toolbar_main"
         assert win.act_t_static in win.toolbar_main.actions()
@@ -459,12 +459,13 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_ai in win.toolbar_main.actions()
         assert win.toolbar_generate.objectName() == "toolbar_generate"
         gen_texts = [a.text() for a in win.toolbar_generate.actions() if a.text()]
-        assert len(gen_texts) == 6
-        assert win.act_t_cpp_from_ir in win.toolbar_generate.actions()
-        assert win.act_t_cpp_io in win.toolbar_generate.actions()
-        # генерация скетчей — во втором ряду (в ряду генерации на узких окнах обрезались)
-        assert win.act_t_arduino_generate in win.toolbar_pipeline.actions()
-        assert win.act_t_arduino_semantic in win.toolbar_pipeline.actions()
+        assert len(gen_texts) == 7
+        # скетч и представления C++ всех трёх треков — в нижнем ряду «Скелеты и C++»
+        assert win.act_t_arduino_generate in win.toolbar_generate.actions()
+        assert win.act_t_cpp_strict in win.toolbar_generate.actions()
+        assert win.act_t_cpp_heuristic in win.toolbar_generate.actions()
+        assert win.act_t_pseudo_c in win.toolbar_generate.actions()
+        assert win.act_t_arduino_generate not in win.toolbar_pipeline.actions()
         assert win.act_m_build_ir_skeleton is not None
         assert win.arduino_overview is not None  # карта кода скетчей
         # верхняя панель: только модель МК, git и свёртка доков (без дублей меню «Файл»)
