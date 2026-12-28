@@ -30,7 +30,6 @@ from core.analysis.arduino_emitter import emit_sketch
 from core.analysis.arduino_semantic import emit_semantic_sketch
 from core.analysis.arduino_evidence import EvidenceBundle, build_evidence
 from core.analysis.heuristic_cpp import build_heuristic_cpp
-from core.analysis.ir_cpp_emitter import emit_cpp
 from core.analysis.ir_listing import render_ir_listing
 from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
@@ -40,7 +39,7 @@ from core.artifacts import (
     ArtifactRegistry, KIND_ASM, KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
     KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR, KIND_MERGED_CPP,
     KIND_PSEUDO_C, KIND_SKETCH, KIND_SKETCH_READY, KIND_SMT_REPORT,
-    KIND_SKETCH_NATIVE, KIND_SKETCH_SEMANTIC, KIND_CPP_IR, KIND_REPORT, KIND_ARDUINO_HEX,
+    KIND_SKETCH_NATIVE, KIND_SKETCH_SEMANTIC, KIND_REPORT, KIND_ARDUINO_HEX,
     VERDICT_BUILD_OK, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
     sha256_file, sha256_text,
 )
@@ -79,9 +78,7 @@ class PipelineOptions:
     fqbn: str = ""
     # Один продуктовый путь (аудит docs/AUDIT_RECONSTRUCTION.md, шаг S1):
     # единственный C++ — native.cpp рядом со скетчем (arduino_emitter +
-    # ir_native_cpp). VM-C++ (ir_cpp_emitter) и семантический скетч —
-    # диагностика по явному запросу, не кандидаты по умолчанию.
-    generate_ir_cpp: bool = False
+    # ir_native_cpp) плюс двухтрековый parallel-вывод плана v2.
     generate_sketch: bool = True
     generate_semantic: bool = False
     # План v2 (S1-rev): режимы двух треков — strict | heuristic | parallel
@@ -288,17 +285,6 @@ class ReconstructionPipeline:
         # 4) Генерация ----------------------------------------------------------------
         started = time.monotonic()
         generated_ids: list[str] = []
-        if opts.generate_ir_cpp:
-            emitted = emit_cpp(self.program)
-            if emitted.ok:
-                artifact = self.registry.register_text(
-                    KIND_CPP_IR, emitted.code, inputs={**inputs, "evidence": sha256_text(evidence_text)},
-                    generator="ir_cpp_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu, board_id=opts.board_id)
-                generated_ids.append(artifact.id)
-            else:
-                self._stage("generate_ir_cpp", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
-                            f"IR C++ не сгенерирован: {'; '.join(emitted.problems[:3])}", started=started)
-                started = time.monotonic()
 
         sketch_hex: str | Path | None = None
         if opts.generate_sketch:

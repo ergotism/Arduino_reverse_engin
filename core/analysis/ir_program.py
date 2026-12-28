@@ -1,7 +1,8 @@
 """Программа на уровне IR: точки входа по таблице векторов и разбиение на функции.
 
 Основа — reachability-анализ ASM без отсечения ветвей (``asm_reachability``).
-Из этой же структуры строятся скелеты (``ir_listing``) и C++ (``ir_cpp_emitter``).
+Из этой же структуры строятся скелеты (``ir_listing``) и треки плана v2
+(``ir_native_cpp``, ``heuristic_cpp``, ``pseudo_c``).
 """
 from __future__ import annotations
 

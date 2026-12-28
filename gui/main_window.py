@@ -232,15 +232,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_build_ir_skeleton = self.tools_menu.addAction(
             tr("act_ir_skeleton"), lambda: self.action_build_skeletons(IR_SKELETON_TAB)
         )
-        self.act_m_cpp_from_ir = self.tools_menu.addAction(
-            tr("menu_cpp_from_ir"), lambda: self.action_generate_cpp_from_ir()
-        )
-        self.act_m_cpp_exact = self.tools_menu.addAction(
-            tr("menu_cpp_exact"), lambda: self.action_generate_cpp_exact()
-        )
-        self.act_m_cpp_io = self.tools_menu.addAction(
-            tr("menu_cpp_io"), lambda: self.action_generate_cpp_io()
-        )
         self.act_m_arduino_evidence = self.tools_menu.addAction(
             tr("menu_arduino_evidence"), self.action_arduino_evidence)
         self.act_m_arduino_generate = self.tools_menu.addAction(
@@ -289,8 +280,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_m_flash,
             self.act_m_disasm,
             self.act_m_static,
-            self.act_m_cpp_from_ir,
-            self.act_m_cpp_exact,
             self.act_m_list_pins,
             self.act_m_reasm,
             self.act_m_ai,
@@ -639,15 +628,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_rizin_skeleton = self.toolbar_generate.addAction(
             tr("tbtn_rizin"), self.action_rizin_import)
         self.act_t_rizin_skeleton.setToolTip(tr("tip_rizin_skeleton"))
-        self.act_t_cpp_from_ir = self.toolbar_generate.addAction(
-            tr("btn_cpp_from_ir"), self.action_generate_cpp_from_ir)
-        self.act_t_cpp_from_ir.setToolTip(tr("tip_cpp_from_ir"))
-        self.act_t_cpp_exact = self.toolbar_generate.addAction(
-            tr("btn_cpp_exact"), self.action_generate_cpp_exact)
-        self.act_t_cpp_exact.setToolTip(tr("tip_cpp_exact"))
-        self.act_t_cpp_io = self.toolbar_generate.addAction(
-            tr("tbtn_cpp_io"), self.action_generate_cpp_io)
-        self.act_t_cpp_io.setToolTip(tr("tip_cpp_io"))
         self._pipeline_actions.extend([
             self.act_t_disasm,
             self.act_t_static,
@@ -658,9 +638,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_build_asm_skeleton,
             self.act_t_build_ir_skeleton,
             self.act_t_rizin_skeleton,
-            self.act_t_cpp_from_ir,
-            self.act_t_cpp_exact,
-            self.act_t_cpp_io,
             self.act_t_arduino_generate,
             self.act_t_arduino_semantic,
         ])
@@ -972,9 +949,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_build_asm_skeleton.setText(tr("act_asm_skeleton"))
         self.act_t_build_ir_skeleton.setText(tr("act_ir_skeleton"))
         self.act_t_rizin_skeleton.setText(tr("act_rizin_skeleton"))
-        self.act_t_cpp_from_ir.setText(tr("btn_cpp_from_ir"))
-        self.act_t_cpp_exact.setText(tr("btn_cpp_exact"))
-        self.act_t_cpp_io.setText(tr("tbtn_cpp_io"))
         self.act_t_arduino_generate.setText(tr("tbtn_arduino"))
         self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
         self.act_t_arduino_semantic.setText(tr("tbtn_arduino_semantic"))
@@ -994,9 +968,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._retranslate_right_tabs()
         self.act_m_build_skeletons.setText(tr("menu_build_skeletons"))
         self.act_m_build_ir_skeleton.setText(tr("act_ir_skeleton"))
-        self.act_m_cpp_from_ir.setText(tr("menu_cpp_from_ir"))
-        self.act_m_cpp_exact.setText(tr("menu_cpp_exact"))
-        self.act_m_cpp_io.setText(tr("menu_cpp_io"))
         self.act_m_arduino_evidence.setText(tr("menu_arduino_evidence"))
         self.act_m_arduino_generate.setText(tr("menu_arduino_generate"))
         self.act_m_arduino_semantic.setText(tr("menu_arduino_semantic"))
