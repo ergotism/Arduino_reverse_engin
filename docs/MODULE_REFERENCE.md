@@ -4746,9 +4746,11 @@ FQBN пресета для arduino-cli; None — ядро/плата не пок
 > Модуль:
 > Модуль автообнаружения кросс-компиляторов и утилит AVR Toolchain (avr-gcc, avr-as, avr-objdump, avrdude, simavr).
 > Ищет утилиты в системном PATH, каталогах Arduino15 (Windows/Linux/macOS), PlatformIO, WinAVR
-> и пользовательских путях. Результаты кэшируются в памяти; каталоги сканируются один раз за вызов.
+> и пользовательских путях. Дополнительно находит установку Arduino IDE 2.x (реестр Windows,
+> стандартные каталоги ОС, ARDUINO_IDE_DIR): встроенный arduino-cli из её ресурсов и каталог
+> данных Arduino15, куда Boards Manager ставит avr-gcc/avrdude. Результаты кэшируются в памяти.
 
-Константы модуля: `_TOOLS_CACHE = {}`
+Константы модуля: `_TOOLS_CACHE = {}`, `_IDE_DISCOVERY_CACHE = {}`
 
 ### Класс `ToolchainPaths`
 
@@ -4763,6 +4765,40 @@ FQBN пресета для arduino-cli; None — ядро/плата не пок
 ### Функция `_is_executable_file(path: Path) -> bool`
 
 ### Функция `_dedupe_dirs(dirs: List[Path]) -> List[Path]`
+
+### Функция `_platform_key(platform: Optional[str]=None) -> str`
+
+### Функция `_natural_key(path: Union[str, Path]) -> Tuple[object, ...]`
+
+Ключ сортировки версий: arduino10 > arduino9, а не наоборот (лексикографически).
+
+### Функция `_ide_root_candidates(platform: Optional[str]=None, env: Optional[Mapping[str, str]]=None, home: Optional[Path]=None) -> List[Path]`
+
+Кандидаты корней установки Arduino IDE 2.x (без проверки существования).
+
+### Функция `_arduino15_candidates(platform: Optional[str]=None, env: Optional[Mapping[str, str]]=None, home: Optional[Path]=None) -> List[Path]`
+
+Кандидаты каталога данных Arduino15 (куда Boards Manager ставит тулчейны).
+
+### Функция `_bundled_cli_relpaths(platform: Optional[str]=None) -> List[Path]`
+
+Относительные пути встроенного arduino-cli внутри установки IDE 2.x.
+
+### Функция `_find_bundled_arduino_cli(roots: Sequence[Path], platform: Optional[str]=None) -> Optional[Path]`
+
+arduino-cli из ресурсов установки Arduino IDE (если IDE установлена).
+
+### Функция `_windows_registry_ide_roots() -> List[Path]`
+
+InstallLocation/DisplayIcon установки «Arduino IDE» из реестра Windows.
+
+### Функция `_discover_ide_roots() -> List[Path]`
+
+Существующие корни установки Arduino IDE: реестр (Windows) + стандарты ОС.
+
+### Функция `_discover_arduino15_roots(ide_roots: Optional[List[Path]]=None) -> List[Path]`
+
+Существующие каталоги Arduino15 + portable-каталог установки IDE.
 
 ### Функция `_get_extra_search_dirs(custom_bin_dir: Optional[Union[str, Path]]=None) -> List[Path]`
 
