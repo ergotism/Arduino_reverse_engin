@@ -2578,7 +2578,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def _reconstructed_build_state(self) -> tuple[Path, str | None]:
         """Путь к reconstructed.hex и причина, по которой он не соответствует коду C++."""
         hex_path = self.current_project_dir / "reconstructed_src" / "reconstructed.hex"
-        source = self._active_cpp_text()
+        source = self._active_cpp_text() if callable(getattr(self, "_active_cpp_text", None)) else ""
+        if not source.strip():
+            # Голые экземпляры (тесты с фейковым self): прямой фолбэк по редакторам.
+            _editor = getattr(self, "cpp_heuristic_editor", None) or getattr(self, "cpp_editor", None)
+            if _editor is not None:
+                source = _editor.toPlainText()
         if not source.strip():
             return hex_path, "Редактор C++ пуст: нельзя подтвердить актуальность HEX. Создайте и скомпилируйте C++."
         return hex_path, stale_build_reason(hex_path, source,
