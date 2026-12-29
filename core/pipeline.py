@@ -122,6 +122,7 @@ class PipelineOptions:
     build_sketch: bool = False
     original_sha256: str = ""
     signature_matches: list[Any] = field(default_factory=list)
+    signature_db: Any = None  # пользовательская база сигнатур (GUI «Загрузить сигнатуры»); None — встроенная
     trusted_function_names: Mapping[int, str] | None = None
     # Callable(original_hex, candidate_hex, evidence) -> dict с verdict/detail.
     simulide_verifier: Optional[Callable[..., dict[str, Any]]] = None
@@ -282,23 +283,10 @@ class ReconstructionPipeline:
             # arduino_init никогда не срабатывал (arduino_core.present=false
             # на настоящем скетче). Считаем сигнатуры тут, по IR-трек.
             try:
-                from types import SimpleNamespace
+                from core.analysis.signatures import get_default_signature_db, matches_for_ir_program
 
-                from core.analysis.signatures import get_default_signature_db
-
-                db = get_default_signature_db()
-                for entry, function in sorted(self.program.functions.items()):
-                    insns = [
-                        SimpleNamespace(
-                            mnemonic=str(record.get("mnemonic", "")),
-                            operands=tuple(part.strip() for part in str(record.get("operands", "")).split(",") if part.strip()),
-                        )
-                        for addr in function.addresses
-                        if (record := self.program.records.get(int(addr))) is not None
-                    ]
-                    match = db.match_function(str(entry), insns)
-                    if match is not None:
-                        opts.signature_matches.append(match)
+                db = opts.signature_db or get_default_signature_db()
+                opts.signature_matches.extend(matches_for_ir_program(db, self.program))
             except Exception:
                 pass
         self.evidence = build_evidence(

@@ -79,6 +79,7 @@ from core.analysis.signatures import (
     SignatureDatabase,
     SignatureMatch,
     get_default_signature_db,
+    matches_for_ir_program,
 )
 from core.analysis.static_analyzer import (
     AnalysisCancelled,
@@ -174,6 +175,7 @@ __all__ = [
     "infer_function_signature",
     "is_valid_identifier",
     "layout_layered_graph",
+    "matches_for_ir_program",
     "load_device_description",
     "normalize_address",
     "parse_atdf",

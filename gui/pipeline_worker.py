@@ -552,6 +552,7 @@ class PipelineWorker(QThread):
                     wrap_sketch_without_core=True,
                     build_sketch=bool(self.kwargs.get("build_sketch", True)),
                     original_sha256=original_sha,
+                    signature_db=self.kwargs.get("signature_db"),
                     trusted_function_names=trusted,
                 ),
                 progress_cb=self.progress.emit,
@@ -574,9 +575,13 @@ class PipelineWorker(QThread):
         program = build_ir_program(raw_asm, mcu_type=mcu_type, f_cpu=f_cpu,
                                    function_names=dict(trusted))
         pins = analyze_pins(program, raw_asm, board_id)
+        from core.analysis.signatures import get_default_signature_db, matches_for_ir_program
+
+        sig_db = self.kwargs.get("signature_db") or get_default_signature_db()
         evidence = build_evidence(
             program, raw_asm, mcu_type=mcu_type, f_cpu=f_cpu, board_id=board_id,
             firmware_sha256=original_sha, pin_report=pins,
+            signature_matches=matches_for_ir_program(sig_db, program),
             trusted_function_names=trusted)
         result: dict = {
             "evidence": evidence.to_dict(),
