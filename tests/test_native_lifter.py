@@ -859,3 +859,25 @@ def test_renamed_goto_code_compiles_on_host(tmp_path):
     proc = subprocess.run(["g++", "-std=c++17", "-fsyntax-only", str(src)],
                           capture_output=True, text=True, timeout=120)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_branch_on_arithmetic_result_flags_proven():
+    # Цикл с sub/sbc и add/adc цепочками: brne после adc доказуемо по
+    # результату (Z от результата), native_ok без TODO — раньше такая
+    # функция уходила в транслитерацию с полным флаговым супом.
+    prog = _stub([
+        (0x0100, [
+            ("subi", ["r25", "0x01"]),
+            ("sbci", ["r21", "0x00"]),
+            ("add", ["r22", "r22"]),
+            ("adc", ["r23", "r23"]),
+            ("adc", ["r24", "r24"]),
+            ("brne", ["0x0100"]),
+            ("ret", []),
+        ]),
+    ])
+    res = lift_program(prog, semantic=True)
+    st = {int(str(s["entry"]), 0): s for s in res.statuses} [0x0100]
+    assert st["status"] == STATUS_OK, st
+    assert "TODO(native)" not in res.code
+    assert "while" in res.code

@@ -695,13 +695,20 @@ def cleanup_translit_lines(lines: list[str], *, drop_temp_decls: bool = True,
             lhs = am.group(1).strip()
             rhs = am.group(2).strip()
             retargeted: set[str] = set()
-            if rhs in ("_t", "_c") and rhs in env:
+            if rhs in ("_t", "_c"):
                 # коммит байтового темпа в регистр: выражения, содержащие
-                # текст темпа, теперь относятся к новому lhs
-                texpr = env[rhs]
+                # текст темпа, теперь относятся к новому lhs. env[rhs] может
+                # отсутствовать (снесён инвалидацией при записи snapshot-флага
+                # цепочки) — литеральные упоминания темпа переписываем всё равно.
+                texpr = env.get(rhs, "")
                 for name in list(env):
                     if name != rhs and texpr and texpr in env[name]:
                         env[name] = env[name].replace(texpr, lhs)
+                        retargeted.add(name)
+                    elif name != rhs and _mentions(env[name], rhs):
+                        # флаг-выражение ссылается на темп литерально
+                        # ((_Z = (_t == 0))): после коммита темп — это lhs
+                        env[name] = _subst_word_clean(env[name], rhs, lhs)
                         retargeted.add(name)
             _invalidate(lhs, keep=retargeted)
 
@@ -747,7 +754,7 @@ _LABEL_ANY_RE = re.compile(r"^(\s*)(L_[\w]+):\s*(?:/\*.*\*/)?\s*$")
 _LMS_LOAD_RE = re.compile(r"^(\s*)([A-Za-z_]\w*) = \(\(uint8_t\)\(?([A-Za-z_]\w*)\)?\);$")
 _LMS_LOAD2_RE = re.compile(r"^(\s*)([A-Za-z_]\w*) = ([A-Za-z_]\w*);$")
 _TEMP_NAME_RE = re.compile(
-    r"^(?:v_0x[0-9A-Fa-f]+_\w+|j_0x[0-9A-Fa-f]+_r\d+|in_r\d+|r\d+)$")
+    r"^(?:v_0x[0-9A-Fa-f]+_\w+|j_0x[0-9A-Fa-f]+_r\d+|in_r\d+|r\d+|_t|_c)$")
 
 
 def _drop_unreferenced_labels_dc(lines: list[str]) -> list[str]:
@@ -815,6 +822,9 @@ def _fold_byte_idioms_dc(lines: list[str]) -> list[str]:
         ln = re.sub(r"([+\-]) \(([A-Za-z_]\w*)\)\)", r"\1 \2)", ln)
         ln = re.sub(r"\(\((0x[0-9A-Fa-f]+)\)\)", r"\1", ln)
         ln = re.sub(r"^(\s*[A-Za-z_]\w* = )\((0x[0-9A-Fa-f]+)\);$", r"\1\2;", ln)
+        ln = re.sub(r"!\(\(([A-Za-z_]\w*)\) == 0\)", r"(\1 != 0)", ln)
+        ln = re.sub(r"!\(\s*([A-Za-z_]\w*) == 0\s*\)", r"(\1 != 0)", ln)
+        ln = re.sub(r"!\(\(([A-Za-z_]\w*) == 0\)\)", r"(\1 != 0)", ln)
         done = False
         for rx in self_op_res:
             m = rx.match(ln)
@@ -998,7 +1008,9 @@ def _drop_overwritten_assigns_dc(lines: list[str]) -> list[str]:
         drop = False
         if m and _TEMP_NAME_RE.match(m.group(1)):
             var, expr = m.group(1), m.group(2).strip()
-            if re.fullmatch(r"[A-Za-z_]\w*|0x[0-9A-Fa-f]+|\d+", expr):
+            # RHS без побочных эффектов: нет вызовов и ++/-- (касты — не вызовы)
+            if not re.search(r"[A-Za-z_]\w*\s*\(", expr) \
+                    and "++" not in expr and "--" not in expr:
                 for other in lines[idx + 1:]:
                     if _LABEL_ANY_RE.match(other):
                         break
@@ -1119,6 +1131,36 @@ def _fold_zero_reg_seed_dc(lines: list[str], sig: str) -> list[str]:
     return [_subst_word_clean(ln, "in_r1", "0") for ln in out]
 
 
+def _drop_dead_multi_decls_dc(lines: list[str], sig: str) -> list[str]:
+    """Мульти-объявления вида ``uint8_t _C = 0, _Z = 0, ...;``: выкинуть
+    деклараторы, которые больше нигде не читаются."""
+    decl_re = re.compile(r"^(\s*(?:static\s+)?[\w:]+)\s+(.+);$")
+    out = []
+    for idx, ln in enumerate(lines):
+        m = decl_re.match(ln)
+        if m and "," in m.group(2):
+            parts = [p.strip() for p in m.group(2).split(",")]
+            names = []
+            ok = True
+            for p in parts:
+                nm = re.match(r"([A-Za-z_]\w*)", p)
+                if not nm:
+                    ok = False
+                    break
+                names.append(nm.group(1))
+            if ok and len(names) > 1:
+                others = "\n".join(x for j, x in enumerate(lines) if j != idx)
+                keep = [p for p, n in zip(parts, names)
+                        if _mentions(others, n) or _mentions(sig, n)]
+                if not keep:
+                    continue
+                if len(keep) < len(parts):
+                    out.append(f"{m.group(1)} {', '.join(keep)};")
+                    continue
+        out.append(ln)
+    return out
+
+
 def cleanup_decompiled_lines(lines: list[str], *, sig: str = "",
                              inline_temps: bool = True,
                              rename: bool = True) -> tuple[str, list[str]]:
@@ -1144,6 +1186,7 @@ def cleanup_decompiled_lines(lines: list[str], *, sig: str = "",
     # после инлайна/переименования появляются новые ``x = (x + 1)`` и ``((x))``
     lines = _fold_byte_idioms_dc(lines)
     lines = _collapse_empty_loops_dc(lines)
+    lines = _drop_dead_multi_decls_dc(lines, sig)
     lines = _drop_dead_decls_dc(lines, sig)
     lines = _drop_unreferenced_labels_dc(lines)
     deduped: list[str] = []

@@ -70,7 +70,9 @@ def test_borrow_chain_keeps_needed_carry_only():
     assert "_N =" not in text and "_S =" not in text and "_V =" not in text
     assert "_H =" not in text
     branch = [ln for ln in out if "goto L_0x0400" in ln]
-    assert branch and "_Z" in branch[0]
+    # после ретаргетинга на коммите второго байта условие — по значению
+    # регистра, литерального _Z в ветвлении не остаётся
+    assert branch and "(r25 == 0)" in branch[0] and "_Z" not in branch[0]
 
 
 def test_sem_stack_and_pointer_placeholders_removed():
@@ -124,6 +126,51 @@ def test_decompiled_self_increment_and_dead_seed():
     assert "++r24;" in text
     assert "in_r24" not in text and "v_0x0100" not in text
     assert "PORTB = ((uint8_t)(r24 << 1));" in text
+
+
+def test_user_22dc_chain_flag_soup_removed():
+    # Регрессия на реальную функцию из прошивки пользователя: sub/sbc +
+    # add/adc цепочки. После чистки остаётся только carry-состояние
+    # (_t/_C), условие цикла — по значению регистра, флаги _Z/_N/_V/_S/_H
+    # и их объявления убраны.
+    raw = [
+        "  uint8_t r21 = 0;", "  uint8_t r22 = 0;", "  uint8_t r23 = 0;",
+        "  uint8_t r24 = 0;", "  uint8_t r25 = 0;",
+        "  uint8_t _t = 0;",
+        "  uint8_t _C = 0, _Z = 0, _N = 0, _V = 0, _S = 0, _H = 0, _T = 0, _I = 0;",
+        "  L_loop:",
+        "    _t = (uint8_t)(r25 - 0x01);",
+        "    _C = (r25 < (uint8_t)(0x01));",
+        "    _Z = (_t == 0);",
+        "    _N = (_t >> 7);",
+        "    _V = ((r25 ^ 0x01) & (r25 ^ _t) >> 7) & 1;",
+        "    r25 = _t;",
+        "    _t = (uint8_t)(r21 - 0x00 + _C);",
+        "    _C = (r21 < (uint8_t)(0x00 + _C));",
+        "    _Z = (_t == 0);",
+        "    _N = (_t >> 7);",
+        "    r21 = _t;",
+        "    _t = (uint8_t)(r22 + r22);",
+        "    _C = ((unsigned)r22 + (unsigned)(r22) > 0xFF);",
+        "    _Z = (_t == 0);",
+        "    _N = (_t >> 7);",
+        "    r22 = _t;",
+        "    _t = (uint8_t)(r24 + r24 + _C);",
+        "    _C = ((unsigned)r24 + (unsigned)(r24 + _C) > 0xFF);",
+        "    _Z = (_t == 0);",
+        "    _N = (_t >> 7);",
+        "    r24 = _t;",
+        "    if (!_Z) goto L_loop;",
+        "    return r24;",
+    ]
+    step1 = cleanup_translit_lines(raw, drop_temp_decls=False, drop_sem_stack=True)
+    _sig, out = cleanup_decompiled_lines(step1, sig="static uint8_t fn_0x22DC(void)")
+    text = _joined(out)
+    for flag in ("_Z =", "_N =", "_V =", "_S =", "_H ="):
+        assert flag not in text, flag
+    assert "while ((r24 != 0))" in text
+    assert "--r25;" in text
+    assert "_Z = 0" not in text and "_N = 0" not in text
 
 
 def test_join_label_blocks_substitution():

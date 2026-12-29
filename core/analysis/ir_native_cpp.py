@@ -273,6 +273,24 @@ def _classify(program: Any, entry: int, insns: list, data_map: dict[int, str],
 _Pattern = tuple[str, int, tuple[str, int], frozenset]
 
 
+# Арифметика/огика с результатом в регистре: флаги Z/N берутся из результата
+# (breq/brne/brmi/brpl после add/adc/sub/... доказуемы без cp/cpi/tst).
+_RES_MNEMS = frozenset({
+    "add", "adc", "sub", "sbc", "subi", "sbci", "and", "andi", "or", "ori",
+    "eor", "eori", "clr", "ser", "com", "neg", "inc", "dec",
+    "lsl", "lsr", "asr", "rol", "ror",
+})
+
+
+def _result_pattern(mnemonic: str, ops: list[str]) -> Optional[_Pattern]:
+    """Образец ``res``: Z/N — от результата в dst (rhs не используется)."""
+    if mnemonic in _RES_MNEMS and ops:
+        dst = _reg(ops[0])
+        if dst is not None:
+            return ("res", dst, ("imm", 0), frozenset({dst}))
+    return None
+
+
 def _pattern_of(mnemonic: str, ops: list[str]) -> Optional[_Pattern]:
     """Образец, который ставит инструкция cp/cpi/tst (None — не ставит)."""
     if mnemonic == "cpi" and len(ops) == 2:
@@ -324,6 +342,24 @@ def _branch_condition(mnemonic: str, ops: list[str], pattern: Optional[_Pattern]
     if resolve is None:
         resolve = lambda r: f"r{r}"  # noqa: E731
     kind, dst, (rhs_kind, rhs_val), _regs = pattern
+    if kind == "res":
+        # Z = (результат == 0), N = знак результата; C/V/S из результата
+        # не выводятся — те ветвления остаются недоказанными.
+        lhs = resolve(dst)
+        if mnemonic in ("brbs", "brbc"):
+            bit = _num(ops[0]) if ops else None
+            base = {1: ("eq", "ne"), 2: ("lhs_neg", "lhs_nonneg")}.get(bit)
+            if base is None:
+                return "todo", None
+            chosen = base[0] if mnemonic == "brbs" else base[1]
+            return "goto", _cond_expr(chosen, lhs, "0")
+        chosen = {
+            "breq": "eq", "brzs": "eq", "brne": "ne", "brzc": "ne",
+            "brmi": "lhs_neg", "brpl": "lhs_nonneg",
+        }.get(mnemonic)
+        if chosen is None:
+            return "todo", None
+        return "goto", _cond_expr(chosen, lhs, "0")
     lhs = resolve(dst)
     rhs = _imm8(rhs_val) if rhs_kind == "imm" else resolve(rhs_val)
     if mnemonic in ("brbs", "brbc"):
@@ -957,6 +993,10 @@ def _lift_function_body(program: Any, entry: int, insns: list,
         pattern_at.append((pattern, setter_idx))
         if mnemonic in ("cpi", "cp", "tst"):
             new_pattern = _pattern_of(mnemonic, ops)
+            pattern = new_pattern
+            setter_idx = i if new_pattern is not None else -1
+        elif mnemonic in _RES_MNEMS:
+            new_pattern = _result_pattern(mnemonic, ops)
             pattern = new_pattern
             setter_idx = i if new_pattern is not None else -1
         elif mnemonic in _FLAG_WRITERS:
