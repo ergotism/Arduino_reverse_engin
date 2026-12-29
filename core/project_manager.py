@@ -46,6 +46,42 @@ def validate_project_name(project_name: str) -> str:
     return cleaned
 
 
+def migrate_legacy_sketch_dirs(src_dir: Path) -> list[Path]:
+    """Плоская структура reconstructed_src: файлы из старых вложенных каталогов
+    sketch/<имя>/ поднимаются прямо в reconstructed_src.
+
+    Файл никогда не затирается: если в корне уже есть файл с тем же именем,
+    старый остаётся на месте (каталог не удаляется), чтобы ничего не потерять
+    молча. Возвращает список оставшихся старых каталогов (пусто — всё поднято).
+    """
+    legacy_root = Path(src_dir) / "sketch"
+    if not legacy_root.is_dir():
+        return []
+    remaining: list[Path] = []
+    for sub in sorted(p for p in legacy_root.iterdir() if p.is_dir()):
+        blocked = False
+        for item in sorted(sub.iterdir()):
+            if not item.is_file():
+                blocked = True
+                continue
+            dest = Path(src_dir) / item.name
+            if dest.exists():
+                blocked = True
+                continue
+            shutil.move(str(item), str(dest))
+        try:
+            sub.rmdir()
+        except OSError:
+            blocked = True
+        if blocked:
+            remaining.append(sub)
+    try:
+        legacy_root.rmdir()
+    except OSError:
+        pass
+    return remaining
+
+
 class ProjectManager:
     def __init__(self, workspace_dir: str | Path):
         self.workspace_dir = Path(workspace_dir).resolve()
@@ -53,6 +89,7 @@ class ProjectManager:
         self.backup_dir: Path | None = None
         self.asm_dir: Path | None = None
         self.src_dir: Path | None = None
+        self.temp_dir: Path | None = None
         # Файловые артефакты проекта (v2): офлайн-документация — docs/index.html,
         # заметки — notes.md, строки прошивки — strings.txt (корень проекта).
         # Граф файлом не является: это постоянная вкладка окна (см. GUI).
@@ -68,7 +105,16 @@ class ProjectManager:
         self.asm_dir = project_dir / "disasm"
         self.src_dir = project_dir / "reconstructed_src"
         self.docs_dir = project_dir / "docs"
+        self.temp_dir = project_dir / ".tmp"
         self.metadata_file = project_dir / "project.json"
+
+    def ensure_temp_dir(self) -> Path:
+        """Локальный временный каталог проекта: все временные данные проекта
+        живут в <проект>/.tmp (без проекта — <workspace>/.tmp), а не в
+        системном %TEMP%. Каталог создаётся при необходимости."""
+        base = self.temp_dir if self.temp_dir is not None else self.workspace_dir / ".tmp"
+        base.mkdir(parents=True, exist_ok=True)
+        return base
 
     @property
     def notes_file(self) -> Path | None:
@@ -88,9 +134,11 @@ class ProjectManager:
         """Каталоги артефактов и заготовка notes.md (не затирает существующие)."""
         assert self.backup_dir and self.asm_dir and self.src_dir
         assert self.docs_dir
+        migrate_legacy_sketch_dirs(self.src_dir)
         for directory in (self.backup_dir, self.asm_dir, self.src_dir,
                           self.docs_dir):
             directory.mkdir(parents=True, exist_ok=True)
+        self.ensure_temp_dir()
         notes = self.notes_file
         if notes is not None and not notes.exists():
             notes.write_text("# Заметки проекта\n\n", encoding="utf-8")
@@ -379,16 +427,17 @@ class ProjectManager:
 
     # -- Реформа R1/R3: скетч и реестр артефактов -------------------------------
     def get_sketch_dir(self, project_name: str | None = None) -> Path | None:
-        """Каталог скетча `<проект>/reconstructed_src/sketch/<имя>/` (имя = имя .ino)."""
+        """Каталог скетча — сам reconstructed_src: плоская структура, вложенных
+        папок внутри нет (имя скетча — только имя главного .ino)."""
         if not self.src_dir:
             return None
-        safe = validate_project_name(project_name) if project_name else (
-            self.current_project_dir.name if self.current_project_dir else "sketch")
-        return self.src_dir / "sketch" / safe
+        if project_name:
+            validate_project_name(project_name)
+        return self.src_dir
 
     def save_sketch(self, sketch_name: str, ino_code: str, native_cpp: str | None = None,
                     evidence: Any = None) -> Path:
-        """Сохраняет `.ino` (+native.cpp/evidence.json) в отдельный каталог скетча.
+        """Сохраняет `.ino` (+native.cpp/evidence.json) плоско в reconstructed_src.
 
         Никогда не пишет в общий редактор C++ и не трогает `backup/`.
         """

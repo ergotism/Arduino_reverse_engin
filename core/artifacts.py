@@ -93,12 +93,12 @@ STAGES = (
 def stage_relpath(stage: str, project_name: str = "sketch") -> str | None:
     """Относительный путь файла стадии в проекте (None — стадия неизвестна).
 
-    `project_name` — имя скетча (каталог внутри reconstructed_src/sketch/);
-    вызывающий обязан передать уже валидированное имя (см.
-    ProjectManager.get_sketch_dir).
+    Все стадии лежат плоско в reconstructed_src (без вложенных папок);
+    `project_name` — только имя главного .ino, вызывающий обязан передать
+    уже валидированное имя (см. ProjectManager.get_sketch_dir).
     """
     name = project_name or "sketch"
-    sketch_dir = f"reconstructed_src/sketch/{name}"
+    sketch_dir = "reconstructed_src"
     paths = {
         STAGE_ASM: "disasm/firmware.asm",
         STAGE_ASM_SKELETON: f"{sketch_dir}/asm_skeleton.asm",

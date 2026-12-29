@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -62,14 +63,27 @@ def _sha256_file(path: Path) -> str:
 
 
 def sketch_source_hashes(sketch_dir: str | Path) -> dict[str, str]:
-    """SHA-256 исходников скетча (имя файла -> SHA), отсортировано по имени."""
+    """SHA-256 исходников скетча (имя файла -> SHA), отсортировано по имени.
+
+    Обычный каталог скетча (`<dir>/<dir>.ino`) хэшируется целиком (arduino-cli
+    собирает все его исходники). Плоское хранилище проекта (reconstructed_src,
+    где рядом лежат варианты кода) — только файлы самого скетча: главный .ino
+    и native.cpp; варианты в манифест сборки не входят.
+    """
     root = Path(sketch_dir)
     result: dict[str, str] = {}
     if not root.is_dir():
         return result
+    proper_dir = (root / f"{root.name}.ino").is_file()
     for name in sorted(os.listdir(root)):
         candidate = root / name
-        if candidate.is_file() and candidate.suffix.lower() in {".ino", ".cpp", ".h", ".hpp", ".c"}:
+        if not candidate.is_file():
+            continue
+        if proper_dir:
+            included = candidate.suffix.lower() in {".ino", ".cpp", ".h", ".hpp", ".c"}
+        else:
+            included = candidate.suffix.lower() == ".ino" or name == "native.cpp"
+        if included:
             result[name] = _sha256_file(candidate)
     return result
 
@@ -245,6 +259,25 @@ class ArduinoCliCompiler:
 
     # -- проверки --------------------------------------------------------------
     @staticmethod
+    def _stage_flat_sketch(root: Path, staging_parent: Path) -> tuple[Path | None, str | None]:
+        """Копия плоского каталога хранения в staging_parent/<имя>/ только с
+        нужными сборке файлами (главный .ino + native.cpp); варианты кода и
+        прочие файлы хранения в сборку скетча не попадают."""
+        if not root.is_dir():
+            return None, f"Каталог скетча не найден: {root}"
+        inos = sorted(p for p in root.glob("*.ino") if p.is_file())
+        if len(inos) != 1:
+            return None, (f"В плоском каталоге {root} должен быть ровно один главный .ino; "
+                          f"найдено: {len(inos)}.")
+        staged = staging_parent / inos[0].stem
+        staged.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(inos[0], staged / inos[0].name)
+        native = root / "native.cpp"
+        if native.is_file():
+            shutil.copy2(native, staged / native.name)
+        return staged, None
+
+    @staticmethod
     def validate_sketch_dir(sketch_dir: str | Path) -> str | None:
         """arduino-cli требует `<dir>/<dir>.ino`; проверяем до запуска тулчейна."""
         root = Path(sketch_dir)
@@ -301,20 +334,33 @@ class ArduinoCliCompiler:
         original_sha256: str | None = None,
         board_id: str = "",
         build_path: str | Path | None = None,
+        staging_parent: str | Path | None = None,
         timeout: int = _COMPILE_TIMEOUT_SEC,
     ) -> dict:
         """Собирает скетч офлайн; результат — HEX/ELF + манифест. Fail-closed при ошибках.
 
         `explicit_libraries` объединяются с заданными в конструкторе; каждый
         каталог обязан существовать (allowlist корней библиотек).
+
+        Плоский каталог хранения (reconstructed_src с одним .ino и вариантами
+        кода рядом) собирается через стейджинг: при заданном `staging_parent`
+        в него копируются только главный .ino (+native.cpp) в подкаталог с
+        именем .ino — arduino-cli требует именно такое имя каталога, а
+        варианты кода в сборке скетча не участвуют.
         """
         root = Path(sketch_dir).resolve()
-        error = self.validate_sketch_dir(root)
+        build_root = root
+        if staging_parent is not None and not (root / f"{root.name}.ino").is_file():
+            staged, stage_error = self._stage_flat_sketch(root, Path(staging_parent))
+            if stage_error:
+                return {"success": False, "stage": "config", "diagnostics": [], "error": stage_error}
+            build_root = staged
+        error = self.validate_sketch_dir(build_root)
         if error:
             return {"success": False, "stage": "config", "diagnostics": [], "error": error}
         if not fqbn or "::" in fqbn or " " in fqbn:
             return {"success": False, "stage": "config", "diagnostics": [], "error": f"Некорректный FQBN: {fqbn!r}"}
-        safety = self._safety_error(root)
+        safety = self._safety_error(build_root)
         if safety:
             return {"success": False, "stage": "security_check", "diagnostics": [], "error": safety}
         all_libraries = [*self.libraries, *[Path(p) for p in libraries]]
@@ -329,10 +375,11 @@ class ArduinoCliCompiler:
         out_dir = Path(output_dir).resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         owns_build_path = build_path is None
-        work_build = (Path(tempfile.mkdtemp(prefix="arduino-build-")) if owns_build_path
-                      else Path(build_path))
+        work_build = (Path(tempfile.mkdtemp(prefix="arduino-build-",
+                                            dir=str(staging_parent) if staging_parent is not None else None))
+                      if owns_build_path else Path(build_path))
         work_build.mkdir(parents=True, exist_ok=True)
-        command = self.build_command(root, fqbn, work_build, out_dir, all_libraries)
+        command = self.build_command(build_root, fqbn, work_build, out_dir, all_libraries)
         try:
             res = self._run(command, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -344,7 +391,7 @@ class ArduinoCliCompiler:
         finally:
             if owns_build_path:
                 # build_path содержит промежуточные .o/.elf; готовый HEX уже в output_dir.
-                pass
+                shutil.rmtree(work_build, ignore_errors=True)
 
         if res.returncode != 0:
             raw = (res.stderr or res.stdout or "").strip()
@@ -354,8 +401,8 @@ class ArduinoCliCompiler:
                     "error": (hint + "\n" + raw).strip() if hint else raw,
                     "hint": hint, "command": command, "output": raw}
 
-        hex_path = self._find_output(out_dir, root.name, ".hex")
-        elf_path = self._find_output(out_dir, root.name, ".elf")
+        hex_path = self._find_output(out_dir, build_root.name, ".hex")
+        elf_path = self._find_output(out_dir, build_root.name, ".elf")
         if hex_path is None:
             return {"success": False, "stage": "output", "diagnostics": [],
                     "error": "arduino-cli завершился успешно, но HEX в выходном каталоге не найден.",
@@ -370,7 +417,7 @@ class ArduinoCliCompiler:
         info = {
             "status": "ok",
             "kind": "arduino_sketch",
-            "source_sha256": sketch_source_hashes(root),
+            "source_sha256": sketch_source_hashes(build_root),
             "original_sha256": original_sha256,
             "hex_sha256": _sha256_file(hex_path),
             "board_id": board_id or None,
@@ -411,7 +458,8 @@ class ArduinoCliCompiler:
         with tempfile.TemporaryDirectory(prefix="arduino-syntax-") as tmp:
             out_dir = Path(tmp) / "out"
             return self.compile_sketch(
-                sketch_dir, fqbn, out_dir, libraries=libraries, timeout=timeout)
+                sketch_dir, fqbn, out_dir, libraries=libraries,
+                staging_parent=Path(tmp) / "staging", timeout=timeout)
 
     @staticmethod
     def _find_output(out_dir: Path, stem: str, suffix: str) -> Path | None:

@@ -867,7 +867,7 @@ class IrTabsMixin:
     #    хост-запуск, зависимости, профиль -----------------------------------
 
     def _project_sketch_dir(self) -> Path | None:
-        """Каталог скетча проекта (reconstructed_src/sketch/<name>) или None."""
+        """Каталог скетча проекта (reconstructed_src, плоско) или None."""
         root = self._project_root()
         if root is None:
             return None
@@ -1337,14 +1337,17 @@ class IrTabsMixin:
         sketch_name = self._arduino_project_name()
         if self.current_project_dir:
             sketch_dir = self.pm.get_sketch_dir(sketch_name)
+            staging_parent = self.current_project_dir / ".tmp" / "sketch-build"
         else:
-            import tempfile
-            sketch_dir = Path(tempfile.gettempdir()) / "mcu-ide-sketch" / sketch_name
+            sketch_dir = self.pm.ensure_temp_dir() / "mcu-ide-sketch" / sketch_name
+            staging_parent = self.pm.ensure_temp_dir() / "sketch-build"
         output_dir = (self.current_project_dir / "verification" / "arduino" / "output"
                       if self.current_project_dir else sketch_dir.parent / "output")
         self._start_worker(
             "arduino_compile", tr("status_arduino_compiled"),
             sketch_dir=str(sketch_dir), ino_text=text, fqbn=fqbn,
+            sketch_name=sketch_name, staging_parent=str(staging_parent),
+            project_dir=str(self.current_project_dir or ""),
             output_dir=str(output_dir), board_id=self.current_board_id or "",
             original_sha256=self._arduino_kwargs()["original_sha256"],
         )

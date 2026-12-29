@@ -258,7 +258,7 @@ def test_pipeline_address_map_stage(tmp_path):
     stages = {s.stage: s for s in report.stages}
     assert stages["address_map"].status == "ok", stages["address_map"]
     assert report.address_map["functions"] == 4
-    sketch_dir = tmp_path / "reconstructed_src" / "sketch" / "demo"
+    sketch_dir = tmp_path / "reconstructed_src"
     amap_path = sketch_dir / "address_map.json"
     assert amap_path.is_file()
     amap = json.loads(amap_path.read_text(encoding="utf-8"))

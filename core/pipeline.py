@@ -47,6 +47,7 @@ from core.artifacts import (
     VERDICT_BUILD_OK, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
     sha256_file, sha256_text,
 )
+from core.project_manager import migrate_legacy_sketch_dirs
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
 from core.verification.sketch_ready import LABEL_NOT_READY, LABEL_VERIFIED, build_ready_sketch
@@ -227,6 +228,8 @@ class ReconstructionPipeline:
     # -- запуск ---------------------------------------------------------------------
     def run(self) -> PipelineReport:
         opts = self.options
+        if self.project_dir is not None:
+            migrate_legacy_sketch_dirs(self.project_dir / "reconstructed_src")
         inputs = self._inputs()
         original_sha = opts.original_sha256 or (
             sha256_file(opts.original_hex) if opts.original_hex and Path(opts.original_hex).is_file() else "")
@@ -307,7 +310,7 @@ class ReconstructionPipeline:
         evidence_text = self.evidence.render_text()
         evidence_artifact = evidence_id = ""
         if self.project_dir is not None:
-            sketch_root = self.project_dir / "reconstructed_src" / "sketch" / opts.project_name
+            sketch_root = self.project_dir / "reconstructed_src"
             sketch_root.mkdir(parents=True, exist_ok=True)
             evidence_path = sketch_root / "evidence.json"
             evidence_path.write_text(
@@ -345,8 +348,9 @@ class ReconstructionPipeline:
             else:
                 sketch_id = ""
                 if self.project_dir is not None:
-                    # Каталог скетча обязан называться как главный .ino (arduino-cli);
-                    # evidence.json лежит рядом и сборке не мешает.
+                    # Хранение плоское (reconstructed_src); для сборки компилятор
+                    # стейджит копию в .tmp/sketch-build/<имя> — arduino-cli требует,
+                    # чтобы каталог назывался как главный .ino.
                     ino_dir = Path(self.report.sketch_dir)
                     ino_dir.mkdir(parents=True, exist_ok=True)
                     ino_path = ino_dir / f"{opts.project_name}.ino"
@@ -801,10 +805,12 @@ class ReconstructionPipeline:
                             compiler.doctor_hint(fqbn), started=started)
             else:
                 out_dir = (self.project_dir / "verification" / "arduino" / "output"
-                           if self.project_dir else Path(self.report.sketch_dir) / "build-output")
+                           if self.project_dir else Path(self.report.sketch_dir).parent / ".tmp" / "arduino-output")
                 result = compiler.compile_sketch(
                     self.report.sketch_dir, fqbn, out_dir,
-                    original_sha256=original_sha or None, board_id=opts.board_id)
+                    original_sha256=original_sha or None, board_id=opts.board_id,
+                    staging_parent=(self.project_dir / ".tmp" / "sketch-build"
+                                      if self.project_dir else None))
                 if result.get("success"):
                     sketch_hex = result.get("hex_path")
                     self.report.hex_path = str(sketch_hex or "")

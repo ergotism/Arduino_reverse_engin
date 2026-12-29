@@ -82,6 +82,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
         ws = Path(workspace_dir) if workspace_dir is not None else (ROOT_DIR / "workspace")
         self.pm = ProjectManager(workspace_dir=ws)
+        self._point_tempdir()
 
         self.current_project_dir: Path | None = None
         saved_mcu = str(config.get("default_mcu", "atmega328p"))
@@ -124,6 +125,15 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._update_backend_status_label()
         self._refresh_analysis_views()
         self.apply_theme()
+
+    def _point_tempdir(self) -> None:
+        """Весь временный след приложения — внутри проекта (.tmp), а не в
+        системном %TEMP%: tempfile.tempdir виден всем воркерам процесса.
+        Без открытого проекта — <workspace>/.tmp."""
+        try:
+            tempfile.tempdir = str(self.pm.ensure_temp_dir())
+        except OSError:
+            pass
 
     @staticmethod
     def _discover_toolchain(force_refresh: bool = False) -> ToolchainPaths:
@@ -1109,6 +1119,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.current_project_dir = self.pm.create_project(
                 name, mcu, board_id=self.current_board_id, f_cpu=self.current_f_cpu
             )
+            self._point_tempdir()
             self.current_mcu = mcu
         except (ValueError, FileExistsError, OSError) as exc:
             QMessageBox.warning(self, tr("title_project_create_failed"), str(exc))
@@ -1149,6 +1160,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             return
 
         self.current_project_dir = self.pm.current_project_dir
+        self._point_tempdir()
         self.dock_terminal.clear_io_test_lines()  # never carry test commands between projects
         proj_mcu = str(meta.get("target_mcu", self.current_mcu))
         if proj_mcu in MCU_PROFILES:
@@ -1256,13 +1268,14 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             return
 
         params = dlg.get_params()
-        fd, raw_tmp = tempfile.mkstemp(prefix="mcu_dump_", suffix=".hex")
+        temp_root = self.pm.ensure_temp_dir()
+        fd, raw_tmp = tempfile.mkstemp(prefix="mcu_dump_", suffix=".hex", dir=str(temp_root))
         os.close(fd)
         Path(raw_tmp).unlink(missing_ok=True)
 
         raw_tmp_eeprom = ""
         if params.get("dump_eeprom"):
-            fd_e, raw_tmp_eeprom = tempfile.mkstemp(prefix="mcu_eeprom_", suffix=".hex")
+            fd_e, raw_tmp_eeprom = tempfile.mkstemp(prefix="mcu_eeprom_", suffix=".hex", dir=str(temp_root))
             os.close(fd_e)
             Path(raw_tmp_eeprom).unlink(missing_ok=True)
 
@@ -2356,8 +2369,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         executable = self._simulide_executable()
         if not executable:
             return
-        output_dir = ((self.current_project_dir / "verification" / "simulide")
-                      if self.current_project_dir else Path(tempfile.mkdtemp(prefix="simulide-ide-")))
+        if self.current_project_dir:
+            output_dir = self.current_project_dir / "verification" / "simulide"
+        else:
+            simulide_tmp = self.pm.ensure_temp_dir() / "verification" / "simulide"
+            simulide_tmp.mkdir(parents=True, exist_ok=True)
+            output_dir = Path(tempfile.mkdtemp(prefix="simulide-ide-", dir=str(simulide_tmp)))
         self._start_worker(
             "simulide_run", "Подготовка схемы и запуск SimulIDE…",
             circuit=setup[0], circ_id=setup[1], executable=executable,
@@ -2453,6 +2470,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             pass
 
         self._pending_pin_list = None
+        tempfile.tempdir = None  # проектный .tmp мог исчезнуть вместе с проектом
         if self.worker is not None and self.worker.isRunning():
             self.worker.request_cancel()
             if not self.worker.wait(2000):

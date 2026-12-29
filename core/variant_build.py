@@ -133,6 +133,7 @@ def build_variant_sketch(source_dir: Path, out_dir: str | Path, *,
             libraries=(),
             original_sha256=original_sha256,
             board_id=board_id,
+            staging_parent=Path(source_dir).parent / ".tmp" / "sketch-build",
             timeout=timeout,
         )
     except Exception as exc:

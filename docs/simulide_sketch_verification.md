@@ -61,7 +61,7 @@ python tools/verify_arduino_sketch.py \
   --circuit schema.sim1 --circ-id mega328-109 --mcu atmega328p \
   --original backup/original_firmware.hex \
   --candidate verification/arduino/output/demo.ino.hex \
-  --evidence reconstructed_src/sketch/demo/evidence.json \
+  --evidence reconstructed_src/evidence.json \
   --runner /path/to/managed-simulide \
   --output-dir verification/simulide/sketch \
   --project-dir .            # необязательно: регистрация в artifacts.json

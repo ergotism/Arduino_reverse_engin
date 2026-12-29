@@ -165,7 +165,7 @@ def test_pipeline_dread_stage_and_artifacts(tmp_path):
     stages = {s.stage: s for s in report.stages}
     assert stages["dread"].status == "ok"
     assert stages["dread"].verdict == "PASS"
-    sketch_dir = tmp_path / "reconstructed_src" / "sketch" / "demo"
+    sketch_dir = tmp_path / "reconstructed_src"
     assert (sketch_dir / "merged.cpp").is_file()
     assert (sketch_dir / "dread_report.json").is_file()
     dread_json = json.loads((sketch_dir / "dread_report.json").read_text(encoding="utf-8"))
@@ -187,4 +187,4 @@ def test_pipeline_dread_can_be_disabled(tmp_path):
     report = pipeline.run()
     stages = {s.stage: s for s in report.stages}
     assert stages["dread"].status == "skipped"
-    assert not (tmp_path / "reconstructed_src" / "sketch" / "demo" / "merged.cpp").exists()
+    assert not (tmp_path / "reconstructed_src" / "merged.cpp").exists()

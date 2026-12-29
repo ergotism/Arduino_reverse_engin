@@ -501,8 +501,9 @@ class PipelineWorker(QThread):
                 sketch_dir = Path(self.kwargs["sketch_dir"])
                 sketch_dir.mkdir(parents=True, exist_ok=True)
                 ino_text = self.kwargs.get("ino_text") or ""
+                sketch_name = self.kwargs.get("sketch_name") or sketch_dir.name
                 if ino_text.strip():
-                    (sketch_dir / f"{sketch_dir.name}.ino").write_text(ino_text, encoding="utf-8")
+                    (sketch_dir / f"{sketch_name}.ino").write_text(ino_text, encoding="utf-8")
                 compiler = ArduinoCliCompiler.from_config()
                 res = compiler.compile_sketch(
                     sketch_dir,
@@ -510,6 +511,7 @@ class PipelineWorker(QThread):
                     self.kwargs["output_dir"],
                     original_sha256=self.kwargs.get("original_sha256") or None,
                     board_id=self.kwargs.get("board_id") or "",
+                    staging_parent=self.kwargs.get("staging_parent") or None,
                 )
                 if res.get("hex_path"):
                     res["hex_path"] = str(res["hex_path"])
