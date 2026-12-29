@@ -16,7 +16,8 @@ from __future__ import annotations
 import re
 from typing import Any, Optional
 
-from core.analysis.arduino_semantic import cleanup_translit_lines
+from core.analysis.arduino_semantic import (
+    cleanup_decompiled_lines, cleanup_translit_lines, rename_decompiled_vars)
 from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_native_cpp import STATUS_FALLBACK, STATUS_OK
 
@@ -135,52 +136,9 @@ def _inline_single_use(lines: list[str]) -> list[str]:
 
 def _rename_vars(lines: list[str], sig: str) -> tuple[str, list[str]]:
     """Переименовать параметры in_rN и темпы лифтера в читаемые имена."""
-    mapping: dict[str, str] = {}
+    return rename_decompiled_vars(sig, lines)
 
-    def reg_of(var: str) -> Optional[str]:
-        m = re.search(r"_(r\d+)$", var)
-        return m.group(1) if m else None
 
-    # параметры из сигнатуры: in_r24 -> arg, in_r25 -> arg_hi, прочие argN
-    for p in re.findall(r"\b(in_r\d+)\b", sig):
-        reg = reg_of(p)
-        mapping[p] = {"r24": "arg", "r25": "arg_hi"}.get(reg or "", f"arg_{reg}")
-    phi_groups: dict[str, str] = {}
-    phi_names = iter(["i", "j", "k", "m", "n"])
-    t_counter = 0
-    for line in lines:
-        for var in re.findall(r"\b(v_0x[0-9A-Fa-f]+_r\d+|j_0x[0-9A-Fa-f]+_r\d+|in_r\d+)\b", line):
-            if var in mapping:
-                continue
-            if var.startswith("j_"):
-                reg = reg_of(var) or "?"
-                if reg not in phi_groups:
-                    phi_groups[reg] = next(phi_names, f"i_{len(phi_groups)}")
-                mapping[var] = phi_groups[reg]
-            elif var.startswith("in_r"):
-                mapping[var] = "arg" if reg_of(var) == "r24" else f"arg_{reg_of(var)}"
-            else:
-                mapping[var] = f"t{t_counter}"
-                t_counter += 1
-    if not mapping:
-        return sig, lines
-    for old in sorted(mapping, key=len, reverse=True):
-        sig = _subst_word(sig, old, mapping[old])
-        lines = [_subst_word(ln, old, mapping[old]) for ln in lines]
-    # после переименования: дубли объявлений одной буквы и самоприсваивания
-    seen_decl: set[str] = set()
-    out: list[str] = []
-    for ln in lines:
-        dm = _DECL_RE.match(ln)
-        if dm and dm.group(2) in mapping.values():
-            if dm.group(2) in seen_decl:
-                continue
-            seen_decl.add(dm.group(2))
-        sm = re.match(r"^\s*([A-Za-z_]\w*)\s*=\s*\(?\s*\1\s*\)?\s*;\s*$", ln)
-        if sm:
-            continue
-        out.append(ln)
-    return sig, out
 
 
 def _drop_unreferenced_labels(lines: list[str]) -> list[str]:
@@ -233,31 +191,20 @@ def _fold_backward_loops(lines: list[str]) -> list[str]:
     return lines
 
 
-def _cleanup_body(lines: list[str], *, translit: bool) -> list[str]:
+def _cleanup_body(lines: list[str], *, translit: bool, sig: str = "",
+                  rename: bool = True) -> tuple[str, list[str]]:
     if translit:
         lines = _clean_translit(lines)
-    else:
-        lines = _inline_single_use(lines)
-    lines = _fold_backward_loops(lines)
-    lines = _drop_unreferenced_labels(lines)
-    # подряд идущие одинаковые return -> один
+    sig, lines = cleanup_decompiled_lines(lines, sig=sig, rename=rename)
+    # подряд идущие одинаковые return -> один; схлопнуть пустые строки
     out: list[str] = []
     for ln in lines:
         if out and ln.strip().startswith("return") and out[-1].strip() == ln.strip():
             continue
-        out.append(ln)
-    # схлопнуть пустые строки >1 подряд
-    res: list[str] = []
-    for ln in out:
-        if not ln.strip() and res and not res[-1].strip():
+        if not ln.strip() and out and not out[-1].strip():
             continue
-        # финальная полировка для обоих треков: байтовые идиомы и лишние скобки
-        if "(uint8_t)" in ln:
-            ln = re.sub(r"-\s*0xFF\b", "+ 1", ln)
-        ln = ln.replace("((uint8_t)0)", "0")
-        ln = re.sub(r"\(\(([A-Za-z_]\w*)\)\)", r"(\1)", ln)
-        res.append(ln)
-    return res
+        out.append(ln)
+    return sig, out
 
 
 def _display_name(program: Any, entry: int) -> str:
@@ -287,7 +234,10 @@ def build_pseudo_c(program: Any, lift_result: Any = None, heuristic: Any = None)
     # глобальные объекты догадок — из объявления heuristic-трека
     seen_globals: set[str] = set()
     for hline in (getattr(heuristic, "code", "") or "").splitlines():
-        if "GUESS progmem_table" in hline or "GUESS sram_counter" in hline:
+        # только настоящие объявления глобалок (комментарий секции с тем же
+        # маркером глобалкой не является)
+        if hline.strip().startswith("static ") and (
+                "GUESS progmem_table" in hline or "GUESS sram_counter" in hline):
             decl = hline.strip()
             if decl not in seen_globals:
                 seen_globals.add(decl)
@@ -331,13 +281,22 @@ def build_pseudo_c(program: Any, lift_result: Any = None, heuristic: Any = None)
             lines.append("")
             continue
         translit = tech != "strict_lift"
-        body = _cleanup_body(body, translit=translit)
+        if is_isr:
+            # rename выключен: seed-строки `rN = in_rN;` ниже режутся по in_rN
+            _sig, body = _cleanup_body(body, translit=translit, rename=False)
+        else:
+            # сигнатура: убрать static, имя функции; параметры переименует чистка
+            clean_sig = re.sub(r"^static\s+", "", sig.strip())
+            clean_sig = re.sub(r"\bfn_0x[0-9A-Fa-f]+\b", disp, clean_sig) if entry in rename_fn else clean_sig
+            clean_sig, body = _cleanup_body(body, translit=translit, sig=clean_sig)
         if is_isr:
             # seed-присваивания регистров из параметров у настоящего ISR нет;
             # возвраты тела тоже не нужны
             body = [ln for ln in body
-                    if not re.match(r"^\s*r\d+\s*=\s*in_r\d+\s*;\s*$", ln)
+                    if not re.match(r"^\s*r\d+\s*=\s*(in_r\d+|arg\w*)\s*;\s*$", ln)
                     and not re.match(r"^\s*return\b[^;]*;\s*$", ln)]
+            # после вырезания seed/return могли осиротить объявления регистров
+            _sig2, body = cleanup_decompiled_lines(body, rename=False)
             vec = vectors.get(entry)
             if vec:
                 lines.append(f"ISR({vec}_vect)")
@@ -347,10 +306,6 @@ def build_pseudo_c(program: Any, lift_result: Any = None, heuristic: Any = None)
             lines += body
             lines.append("}")
         else:
-            # сигнатура: убрать static, переименовать параметры и имя функции
-            clean_sig = re.sub(r"^static\s+", "", sig.strip())
-            clean_sig = re.sub(r"\bfn_0x[0-9A-Fa-f]+\b", disp, clean_sig) if entry in rename_fn else clean_sig
-            clean_sig, body = _rename_vars(body, clean_sig)
             lines.append(clean_sig)
             lines.append("{")
             lines += body

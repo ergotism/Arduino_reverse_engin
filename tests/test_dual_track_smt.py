@@ -235,7 +235,9 @@ def test_heuristic_s2_named_objects_and_isr_fold():
     assert "(uint8_t)ticks" in code
     # PROGMEM-таблица pick свёрнута в именованный массив.
     assert "static const uint8_t table[] PROGMEM = {0x01, 0x02, 0x04, 0x08};" in code
-    assert "pgm_read_byte(&table[in_r24 & 0x03])" in code
+    assert "pgm_read_byte(&table[arg & 0x03])" in code
+    # декомпиляторная чистка: load/modify/store счётчика свёрнут в инкремент
+    assert "++ticks;" in code
     # ISR-кадр транслитерации свёрнут, sem-стек не используется.
     assert "__sem_stack[__sem_sp++]" not in code
     assert "__sem_stack[--__sem_sp]" not in code

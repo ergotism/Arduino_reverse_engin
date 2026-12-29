@@ -114,8 +114,8 @@ def test_dread2_detects_wrong_candidate():
     prog = _prog()
     lift = lift_program(prog)
     heur = build_heuristic_cpp(prog, f_cpu=F_CPU)
-    broken = heur.code.replace("return pgm_read_byte(&table[in_r24 & 0x03]);",
-                                "return pgm_read_byte(&table[(in_r24 + 1) & 0x03]);")
+    broken = heur.code.replace("return pgm_read_byte(&table[arg & 0x03]);",
+                                "return pgm_read_byte(&table[(arg + 1) & 0x03]);")
     assert broken != heur.code
     report = dread2_function_differential(prog, broken, lift.statuses)
     assert report["functions"]["0x00B6"]["verdict"] == "FAIL"

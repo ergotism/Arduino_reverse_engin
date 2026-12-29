@@ -735,6 +735,426 @@ def cleanup_translit_lines(lines: list[str], *, drop_temp_decls: bool = True,
             if not (var_of(ln) is not None and var_of(ln) not in needed)]
 
 
+# --- Декомпиляторная чистка тел (общий проход heuristic/pseudo) ------------------
+# Цель — вывод в стиле декомпилятора (Hex-Rays): структурированные циклы/if,
+# локальные переменные вместо SSA-темпов лифтера и регистровых цепочек,
+# `ticks += 1` вместо load/modify/merge-store. Все преобразования —
+# текстовые и консервативные: идемпотентны, не трогают строки с вызовами
+# там, где это меняет порядок побочных эффектов.
+
+_GOTO_L_RE = re.compile(r"\bgoto\s+(L_[\w]+)\s*;")
+_LABEL_ANY_RE = re.compile(r"^(\s*)(L_[\w]+):\s*(?:/\*.*\*/)?\s*$")
+_LMS_LOAD_RE = re.compile(r"^(\s*)([A-Za-z_]\w*) = \(\(uint8_t\)\(?([A-Za-z_]\w*)\)?\);$")
+_LMS_LOAD2_RE = re.compile(r"^(\s*)([A-Za-z_]\w*) = ([A-Za-z_]\w*);$")
+_TEMP_NAME_RE = re.compile(
+    r"^(?:v_0x[0-9A-Fa-f]+_\w+|j_0x[0-9A-Fa-f]+_r\d+|in_r\d+|r\d+)$")
+
+
+def _drop_unreferenced_labels_dc(lines: list[str]) -> list[str]:
+    targets: set[str] = set()
+    for ln in lines:
+        targets.update(_GOTO_L_RE.findall(ln))
+    return [ln for ln in lines
+            if not ((m := _LABEL_ANY_RE.match(ln)) and m.group(2) not in targets)]
+
+
+def _fold_backward_goto_loops_dc(lines: list[str]) -> list[str]:
+    """``L: ... if (c) goto L;`` -> ``do { ... } while (c);`` (простые случаи)."""
+    for _round in range(20):
+        changed = False
+        label_at = {}
+        for i, ln in enumerate(lines):
+            m = _LABEL_ANY_RE.match(ln)
+            if m:
+                label_at[m.group(2)] = i
+        for gi in range(len(lines) - 1, -1, -1):
+            gm = re.search(r"\bif\s*\((.+)\)\s*goto\s+(L_[\w]+)\s*;\s*$",
+                           lines[gi].strip())
+            if not gm:
+                continue
+            cond, label = gm.group(1), gm.group(2)
+            li = label_at.get(label)
+            if li is None or li >= gi:
+                continue
+            segment = lines[li + 1:gi]
+            if any(_GOTO_L_RE.search(s) for s in segment):
+                continue
+            body = [("  " + s if s.strip() else s) for s in segment]
+            indent = lines[li][:len(lines[li]) - len(lines[li].lstrip())]
+            lines[li:gi + 1] = [
+                f"{indent}{label}:",
+                f"{indent}do {{",
+                *body,
+                f"{indent}}} while ({cond});",
+            ]
+            changed = True
+            break
+        if not changed:
+            break
+    return lines
+
+
+def _fold_byte_idioms_dc(lines: list[str]) -> list[str]:
+    out: list[str] = []
+    self_op_res = [
+        re.compile(r"^(\s*)([A-Za-z_]\w*) = \(\(uint8_t\)\(\2 ([+-]) "
+                   r"(0x[0-9A-Fa-f]+|\d+)\)\);$"),
+        re.compile(r"^(\s*)([A-Za-z_]\w*) = \(uint8_t\)\(\2 ([+-]) "
+                   r"(0x[0-9A-Fa-f]+|\d+)\);$"),
+        re.compile(r"^(\s*)([A-Za-z_]\w*) = \(\2 ([+-]) "
+                   r"(0x[0-9A-Fa-f]+|\d+)\);$"),
+        re.compile(r"^(\s*)([A-Za-z_]\w*) = \2 ([+-]) "
+                   r"(0x[0-9A-Fa-f]+|\d+);$"),
+    ]
+    for ln in lines:
+        if "(uint8_t)" in ln:
+            ln = re.sub(r"-\s*0xFF\b", "+ 1", ln)
+        ln = ln.replace("((uint8_t)0)", "0")
+        ln = re.sub(r"\(\(([A-Za-z_]\w*)\)\)", r"(\1)", ln)
+        ln = re.sub(r"\(\(([A-Za-z_]\w*)\) ([+\-*/%&|^])", r"(\1 \2", ln)
+        ln = re.sub(r"([+\-]) \(([A-Za-z_]\w*)\)\)", r"\1 \2)", ln)
+        ln = re.sub(r"\(\((0x[0-9A-Fa-f]+)\)\)", r"\1", ln)
+        ln = re.sub(r"^(\s*[A-Za-z_]\w* = )\((0x[0-9A-Fa-f]+)\);$", r"\1\2;", ln)
+        done = False
+        for rx in self_op_res:
+            m = rx.match(ln)
+            if m:
+                indent, var, op, imm = m.groups()
+                val = int(imm, 0)
+                if op == "+" and val == 0xFF:
+                    continue  # без каста это не +1 — не трогаем
+                if op == "-" and val == 0xFF:
+                    op, val = "+", 1
+                if op == "+" and val == 1:
+                    ln = f"{indent}++{var};"
+                elif op == "-" and val == 1:
+                    ln = f"{indent}--{var};"
+                elif op == "+":
+                    ln = f"{indent}{var} += {imm};"
+                else:
+                    ln = f"{indent}{var} -= {imm};"
+                done = True
+                break
+        out.append(ln)
+    return out
+
+
+def _fold_load_modify_store_dc(lines: list[str]) -> list[str]:
+    """``r = (uint8_t)G; r += 1; G = merge(G, r)`` -> ``G += 1;`` (младший байт)."""
+    op_re = re.compile(r"^\s*([A-Za-z_]\w*) (\+=|-=) (0x[0-9A-Fa-f]+|\d+);$")
+    inc_re = re.compile(r"^\s*(\+\+|--)([A-Za-z_]\w*);$")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        m = _LMS_LOAD_RE.match(lines[i]) or _LMS_LOAD2_RE.match(lines[i])
+        folded = False
+        if m and m.group(2) != m.group(3):
+            indent, r, g = m.group(1), m.group(2), m.group(3)
+            net = 0
+            j = i + 1
+            while j < len(lines):
+                mo = op_re.match(lines[j])
+                if mo and mo.group(1) == r:
+                    net += int(mo.group(3), 0) * (1 if mo.group(2) == "+=" else -1)
+                    j += 1
+                    continue
+                mi = inc_re.match(lines[j])
+                if mi and mi.group(2) == r:
+                    net += 1 if mi.group(1) == "++" else -1
+                    j += 1
+                    continue
+                break
+            if j > i + 1 and j < len(lines):
+                store_re = re.compile(
+                    rf"^\s*{re.escape(g)} = \(uint16_t\)\(\({re.escape(g)} & "
+                    rf"0xFF00u\) \| \(uint8_t\)\({re.escape(r)}\)\);$")
+                if store_re.match(lines[j]):
+                    if net == 1:
+                        out.append(f"{indent}++{g};")
+                    elif net == -1:
+                        out.append(f"{indent}--{g};")
+                    elif net > 0:
+                        out.append(f"{indent}{g} += {net};")
+                    elif net < 0:
+                        out.append(f"{indent}{g} -= {-net};")
+                    i = j + 1
+                    folded = True
+        if not folded:
+            out.append(lines[i])
+            i += 1
+    return out
+
+
+def _drop_zero_register_dc(lines: list[str]) -> list[str]:
+    # r1 — нулевой регистр по конвенции ABI этих лифтеров: `r1 = 0;` шум.
+    out = []
+    for ln in lines:
+        m = re.match(r"^\s*r1\s*=\s*(.+);\s*$", ln)
+        if m and m.group(1).strip() in ("0", "((uint8_t)0)", "(uint8_t)0"):
+            continue
+        out.append(ln)
+    return out
+
+
+def _inline_single_use_dc(lines: list[str]) -> list[str]:
+    """Инлайн SSA-темпов лифтера, используемых ровно один раз после записи.
+
+    Консервативно: между записью и использованием не должно быть меток,
+    записей в переменные выражения и (для выражений с вызовами) вообще
+    никаких исполняемых строк.
+    """
+    var_re = re.compile(r"(v_0x[0-9A-Fa-f]+_r\d+|j_0x[0-9A-Fa-f]+_r\d+|in_r\d+)")
+    stripped = []
+    for ln in lines:
+        dm = re.match(r"^(\s*(?:static\s+)?[\w:]+\s+((?:v_0x[0-9A-Fa-f]+|"
+                      r"j_0x[0-9A-Fa-f]+)_r\d+|in_r\d+))\s*=\s*0\s*;\s*$", ln)
+        stripped.append(f"{dm.group(1)};" if dm else ln)
+    lines = stripped
+    for _round in range(80):
+        changed = False
+        for idx, line in enumerate(lines):
+            m = re.match(r"^\s*(?:[\w:]+\s+)?(v_0x[0-9A-Fa-f]+_r\d+|"
+                         r"j_0x[0-9A-Fa-f]+_r\d+|in_r\d+)\s*=\s*(.+);\s*$", line)
+            if not m:
+                continue
+            var, expr = m.group(1), m.group(2).strip()
+            if any(op in expr for op in ("++", "--")):
+                continue
+            uses = [j for j in range(idx + 1, len(lines))
+                    if _mentions(lines[j], var)]
+            assigns = [j for j, ln in enumerate(lines)
+                       if re.match(rf"^\s*(?:[\w:]+\s+)?{re.escape(var)}\s*=", ln)]
+            if len(uses) != 1 or len(assigns) != 1:
+                continue
+            use_idx = uses[0]
+            expr_vars = set(re.findall(r"\b[A-Za-z_]\w*\b", expr))
+            bad = False
+            for k in range(idx + 1, use_idx):
+                ln = lines[k]
+                if _LABEL_ANY_RE.match(ln):
+                    bad = True
+                elif re.search(r"\w+\s*\(", expr) and ln.strip() \
+                        and not ln.strip().startswith("//") \
+                        and not ln.strip().startswith("/*"):
+                    bad = True  # вызов в выражении не двигаем через операторы
+                elif any(re.match(rf"^\s*(?:[\w:]+\s+)?{re.escape(v)}\s*"
+                                  r"(?:\+=|-=|\[|=)", ln) for v in expr_vars):
+                    bad = True
+                if bad:
+                    break
+            if bad:
+                continue
+            lines[use_idx] = _subst_word_clean(lines[use_idx], var, f"({expr})")
+            del lines[idx]
+            changed = True
+            break
+        if not changed:
+            break
+    # декларации темпов, которые после инлайна не встречаются, — выкинуть
+    out = []
+    for idx, ln in enumerate(lines):
+        dm = _CLEAN_DECL_RE.match(ln)
+        if dm and var_re.fullmatch(dm.group(2)):
+            var = dm.group(2)
+            if not any(_mentions(other, var)
+                       for j, other in enumerate(lines) if j != idx):
+                continue
+        out.append(ln)
+    return out
+
+
+def _drop_dead_temp_assigns_dc(lines: list[str]) -> list[str]:
+    """Присваивания темпам/регистрам, значение которых больше нигде не читается.
+
+    Использование в собственном объявлении не считается чтением.
+    """
+    out = []
+    for idx, ln in enumerate(lines):
+        m = _CLEAN_ASSIGN_RE.match(ln)
+        if m and _TEMP_NAME_RE.match(m.group(1)):
+            var, expr = m.group(1), m.group(2)
+
+            def _is_read(other: str) -> bool:
+                dm = _CLEAN_DECL_RE.match(other)
+                return not (dm and dm.group(2) == var) and _mentions(other, var)
+
+            if not re.search(r"\w+\s*\(", expr) and not any(
+                    _is_read(other)
+                    for j, other in enumerate(lines) if j != idx):
+                continue
+        out.append(ln)
+    return out
+
+
+def _drop_overwritten_assigns_dc(lines: list[str]) -> list[str]:
+    """Побочно-свободные присваивания, перезаписанные до любого чтения.
+
+    Типичный случай — seed ``r24 = arg;`` транслитерации/native: следом
+    регистр перезаписывается реальной загрузкой, значение seed не читается.
+    """
+    out = []
+    for idx, ln in enumerate(lines):
+        m = _CLEAN_ASSIGN_RE.match(ln)
+        drop = False
+        if m and _TEMP_NAME_RE.match(m.group(1)):
+            var, expr = m.group(1), m.group(2).strip()
+            if re.fullmatch(r"[A-Za-z_]\w*|0x[0-9A-Fa-f]+|\d+", expr):
+                for other in lines[idx + 1:]:
+                    if _LABEL_ANY_RE.match(other):
+                        break
+                    if not _mentions(other, var):
+                        continue
+                    am = _CLEAN_ASSIGN_RE.match(other)
+                    if am and am.group(1) == var \
+                            and not _mentions(am.group(2), var):
+                        drop = True
+                    break
+        if not drop:
+            out.append(ln)
+    return out
+
+
+def rename_decompiled_vars(sig: str, lines: list[str]) -> tuple[str, list[str]]:
+    """Переименовать параметры in_rN и SSA-темпы в читаемые имена (t0, i, j)."""
+    mapping: dict[str, str] = {}
+
+    def reg_of(var: str) -> Optional[str]:
+        mm = re.search(r"_(r\d+)$", var)
+        return mm.group(1) if mm else None
+
+    for p in re.findall(r"\b(in_r\d+)\b", sig):
+        reg = reg_of(p)
+        mapping[p] = {"r24": "arg", "r25": "arg_hi"}.get(reg or "", f"arg_{reg}")
+    phi_groups: dict[str, str] = {}
+    phi_names = iter(["i", "j", "k", "m", "n"])
+    t_counter = 0
+    for line in lines:
+        for var in re.findall(r"\b(v_0x[0-9A-Fa-f]+_r\d+|j_0x[0-9A-Fa-f]+_r\d+|in_r\d+)\b", line):
+            if var in mapping:
+                continue
+            if var.startswith("j_"):
+                reg = reg_of(var) or "?"
+                if reg not in phi_groups:
+                    phi_groups[reg] = next(phi_names, f"i_{len(phi_groups)}")
+                mapping[var] = phi_groups[reg]
+            elif var.startswith("in_r"):
+                mapping[var] = "arg" if reg_of(var) == "r24" else f"arg_{reg_of(var)}"
+            else:
+                mapping[var] = f"t{t_counter}"
+                t_counter += 1
+    if not mapping:
+        return sig, lines
+    for old in sorted(mapping, key=len, reverse=True):
+        sig = _subst_word_clean(sig, old, mapping[old])
+        lines = [_subst_word_clean(ln, old, mapping[old]) for ln in lines]
+    seen_decl: set[str] = set()
+    out: list[str] = []
+    for ln in lines:
+        dm = _CLEAN_DECL_RE.match(ln)
+        if dm and dm.group(2) in mapping.values():
+            if dm.group(2) in seen_decl:
+                continue
+            seen_decl.add(dm.group(2))
+        if re.match(r"^\s*([A-Za-z_]\w*)\s*=\s*\(?\s*\1\s*\)?\s*;\s*$", ln):
+            continue
+        out.append(ln)
+    return sig, out
+
+
+def _collapse_empty_loops_dc(lines: list[str]) -> list[str]:
+    # комментарии «только флаги» — шум транслитерации
+    lines = [ln for ln in lines
+             if not (ln.strip().startswith("/*") and "только флаги" in ln)]
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if lines[i].strip() == "do {" and i + 1 < len(lines):
+            m = re.match(r"^(\s*)\}\s*while\s*\((.+)\);\s*$", lines[i + 1])
+            if m:
+                out.append(f"{lines[i][:len(lines[i]) - len(lines[i].lstrip())]}"
+                           f"do {{ }} while ({m.group(2)});")
+                i += 2
+                continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
+def _drop_dead_decls_dc(lines: list[str], sig: str) -> list[str]:
+    for _round in range(3):
+        changed = False
+        out = []
+        for idx, ln in enumerate(lines):
+            dm = _CLEAN_DECL_RE.match(ln)
+            if dm:
+                var = dm.group(2)
+                init = dm.group(3) or ""
+                used = _mentions(sig, var) or any(
+                    _mentions(other, var)
+                    for j, other in enumerate(lines) if j != idx)
+                if not used and not re.search(r"\w+\s*\(", init):
+                    changed = True
+                    continue
+            out.append(ln)
+        lines = out
+        if not changed:
+            break
+    return lines
+
+
+def _fold_zero_reg_seed_dc(lines: list[str], sig: str) -> list[str]:
+    """Seed-объявление ``uint8_t in_r1 = 0;`` (нулевой регистр) -> литерал 0."""
+    if re.search(r"\(\s*[^)]*\bin_r1\b", sig):
+        return lines  # настоящий параметр лифтера — не трогаем
+    out = []
+    seeded = False
+    for ln in lines:
+        dm = _CLEAN_DECL_RE.match(ln)
+        if dm and dm.group(2) == "in_r1" and (dm.group(3) or "").strip() in ("0", "((uint8_t)0)"):
+            seeded = True
+            continue
+        out.append(ln)
+    if not seeded:
+        return lines
+    return [_subst_word_clean(ln, "in_r1", "0") for ln in out]
+
+
+def cleanup_decompiled_lines(lines: list[str], *, sig: str = "",
+                             inline_temps: bool = True,
+                             rename: bool = True) -> tuple[str, list[str]]:
+    """Проход читаемости поверх тел heuristic/pseudo (см. шапку раздела).
+
+    Возвращает (сигнатура, строки); сигнатура нужна переименованию
+    параметров. Идемпотентен на уже чистых телах.
+    """
+    # fallthrough-метки транслитерации без goto мешают остальным проходам
+    lines = _drop_unreferenced_labels_dc(lines)
+    lines = _fold_byte_idioms_dc(lines)
+    lines = _fold_load_modify_store_dc(lines)
+    lines = _drop_zero_register_dc(lines)
+    lines = _fold_zero_reg_seed_dc(lines, sig)
+    if inline_temps:
+        lines = _inline_single_use_dc(lines)
+    lines = _fold_backward_goto_loops_dc(lines)
+    lines = _drop_unreferenced_labels_dc(lines)
+    lines = _drop_dead_temp_assigns_dc(lines)
+    lines = _drop_overwritten_assigns_dc(lines)
+    if rename:
+        sig, lines = rename_decompiled_vars(sig, lines)
+    # после инлайна/переименования появляются новые ``x = (x + 1)`` и ``((x))``
+    lines = _fold_byte_idioms_dc(lines)
+    lines = _collapse_empty_loops_dc(lines)
+    lines = _drop_dead_decls_dc(lines, sig)
+    lines = _drop_unreferenced_labels_dc(lines)
+    deduped: list[str] = []
+    for ln in lines:
+        if deduped and ln.strip().startswith("return") \
+                and deduped[-1].strip() == ln.strip():
+            continue
+        deduped.append(ln)
+    return sig, deduped
+
+
 _ABI_ORDER = (24, 25, 22, 23, 18, 19, 20, 21)  # порядок байт-аргументов AVR ABI
 
 
