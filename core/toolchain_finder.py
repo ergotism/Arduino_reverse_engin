@@ -283,6 +283,12 @@ def _discover_arduino15_roots(ide_roots: Optional[List[Path]] = None) -> List[Pa
     return _dedupe_dirs(candidates)
 
 
+def discover_arduino15_roots() -> List[Path]:
+    """Обнаруженные корни Arduino15 — публичный доступ для поиска библиотек
+    (каталоги `<root>/libraries`) вне toolchain_finder."""
+    return _discover_arduino15_roots()
+
+
 def _get_extra_search_dirs(custom_bin_dir: Optional[Union[str, Path]] = None) -> List[Path]:
     """Формирует дедуплицированный список каталогов поиска (Arduino15, PlatformIO, WinAVR).
 

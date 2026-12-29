@@ -32,12 +32,27 @@ class PipelineWorker(QThread):
         self.requestInterruption()
 
     def _disassemble_sections_objdump(self, sections, mcu_type, search_dirs=None) -> str:
-        """ASM-текст ELF-секций через GenericObjdumpBackend (временные .bin)."""
+        """ASM-текст ELF-секций через objdump-бэкенд по архитектуре MCU.
+
+        AVR специализированных путей требует: GenericObjdumpBackend AVR
+        архитектурно не поддерживает, поэтому для AVR — AVRBackend, чей
+        avr-objdump резолвится ToolchainFinder'ом, включая автоматическое
+        обнаружение Arduino IDE 2.x и каталога Arduino15.
+        """
         import tempfile as _tempfile
 
-        from core.backends.objdump_backend import GenericObjdumpBackend
+        from core.mcu_profiles import get_mcu_profile
 
-        backend = GenericObjdumpBackend(search_dirs=search_dirs)
+        arch = str((get_mcu_profile(mcu_type) or {}).get("architecture") or "")
+        if arch == "avr":
+            from core.backends.avr_backend import AVRBackend
+
+            custom_bin = str(search_dirs[0]) if search_dirs else None
+            backend = AVRBackend(custom_bin_dir=custom_bin)
+        else:
+            from core.backends.objdump_backend import GenericObjdumpBackend
+
+            backend = GenericObjdumpBackend(search_dirs=search_dirs)
         texts = []
         with _tempfile.TemporaryDirectory(prefix="sig-extract-") as tmp:
             for idx, section in enumerate(sections):
@@ -141,6 +156,7 @@ class PipelineWorker(QThread):
                     self.kwargs["cpp_code"],
                     mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
                     f_cpu=self.kwargs.get("f_cpu"),
+                    extra_include_dirs=tuple(self.kwargs.get("include_dirs") or ()),
                 ))
                 res["variant"] = self.kwargs.get("variant", "cpp")
                 self.result_ready.emit({"type": "check_syntax", "result": res})
@@ -176,6 +192,7 @@ class PipelineWorker(QThread):
                     self.kwargs["output_hex"],
                     mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
                     f_cpu=self.kwargs.get("f_cpu"),
+                    extra_include_dirs=tuple(self.kwargs.get("include_dirs") or ()),
                 ))
                 res["variant"] = self.kwargs.get("variant", "cpp")
                 self.result_ready.emit({"type": "compile_cpp", "result": res})
@@ -219,6 +236,50 @@ class PipelineWorker(QThread):
                     loop_calls=int(self.kwargs.get("loop_calls", 1)))
                 res["variant"] = self.kwargs.get("variant", "")
                 self.result_ready.emit({"type": "run_variant", "result": res})
+
+            elif self.action_name == "install_libraries":
+                # Явное действие пользователя (кнопка в «Зависимостях»): сеть —
+                # только здесь и только по подтверждению. Имена валидируются
+                # санитизатором, запуск без оболочки, с таймаутом.
+                import subprocess as _sp
+                import sys as _sys
+
+                from core.dependencies import sanitize_library_names
+                from core.toolchain_finder import ToolchainFinder
+
+                names = sanitize_library_names(self.kwargs.get("libraries") or ())
+                install_res: dict = {
+                    "libraries": names, "success": False, "returncode": None,
+                    "stdout": "", "stderr": "", "error": "",
+                }
+                cli = ToolchainFinder.find_tool("arduino-cli")
+                if not names:
+                    install_res["error"] = "Не выбрано ни одной библиотеки для установки."
+                elif cli is None:
+                    install_res["error"] = (
+                        "arduino-cli не найден: установите Arduino IDE 2.x "
+                        "(встроенный CLI находится автоматически) или укажите путь "
+                        "в Настройки → Тулчейн.")
+                else:
+                    try:
+                        proc = _sp.run(
+                            [str(cli), "lib", "install", *names],
+                            capture_output=True, text=True, errors="replace",
+                            timeout=600,
+                            creationflags=0x08000000 if _sys.platform == "win32" else 0)
+                        install_res["returncode"] = proc.returncode
+                        install_res["success"] = proc.returncode == 0
+                        install_res["stdout"] = (proc.stdout or "")[-8000:]
+                        install_res["stderr"] = (proc.stderr or "")[-8000:]
+                        if proc.returncode != 0:
+                            install_res["error"] = (
+                                f"arduino-cli lib install завершился с кодом {proc.returncode}.")
+                    except _sp.TimeoutExpired:
+                        install_res["error"] = "Установка библиотек превысила таймаут (600 с)."
+                    except OSError as exc:
+                        install_res["error"] = f"Не удалось запустить arduino-cli: {exc}"
+                self.result_ready.emit(
+                    {"type": "install_libraries", "result": install_res})
 
             elif self.action_name == "profile_execution":
                 from core.analysis.ir_program import build_ir_program
@@ -566,8 +627,6 @@ class PipelineWorker(QThread):
                 })
 
             elif self.action_name == "extract_signatures_elf":
-                import tempfile as _tempfile
-
                 from core.analysis.signature_extractor import (
                     extract_from_elf,
                     get_custom_signature_db_path,
@@ -575,19 +634,10 @@ class PipelineWorker(QThread):
                 )
 
                 def _disasm_objdump(sections, mcu_type):
-                    from core.backends.objdump_backend import GenericObjdumpBackend
-
                     tc_bin = self.kwargs.get("toolchain_bin_dir")
                     search_dirs = [Path(tc_bin)] if tc_bin else None
-                    backend = GenericObjdumpBackend(search_dirs=search_dirs)
-                    texts = []
-                    with _tempfile.TemporaryDirectory(prefix="sig-extract-") as tmp:
-                        for idx, section in enumerate(sections):
-                            seg_file = Path(tmp) / f"seg_{idx}.bin"
-                            seg_file.write_bytes(section.data)
-                            res_x = backend.disassemble(seg_file, mcu_type=mcu_type)
-                            texts.append(str(res_x.get("asm_text") or ""))
-                    return "\n".join(texts)
+                    return self._disassemble_sections_objdump(
+                        sections, mcu_type, search_dirs=search_dirs)
 
                 elf_kwargs = dict(
                     mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
@@ -597,9 +647,21 @@ class PipelineWorker(QThread):
                 try:
                     report_x = extract_from_elf(
                         self.kwargs["elf_path"], disassembler=_disasm_objdump, **elf_kwargs)
-                except (RuntimeError, ValueError):
-                    # objdump недоступен/не нашёл инструмент — пробуем capstone
-                    report_x = extract_from_elf(self.kwargs["elf_path"], **elf_kwargs)
+                except (RuntimeError, ValueError) as objdump_exc:
+                    # objdump недоступен/не нашёл инструмент — пробуем capstone;
+                    # если и его нет, показываем обе причины, а не только capstone.
+                    try:
+                        report_x = extract_from_elf(self.kwargs["elf_path"], **elf_kwargs)
+                    except RuntimeError as cap_exc:
+                        raise RuntimeError(
+                            "ELF не удалось дизассемблировать ни одним способом:\n"
+                            f"• objdump: {objdump_exc}\n"
+                            f"• capstone: {cap_exc}\n"
+                            "Установите capstone (pip install capstone) или убедитесь, что "
+                            "приложение видит тулчейн AVR: Arduino IDE 2.x и каталог "
+                            "Arduino15 находятся автоматически (Инструменты → Зависимости "
+                            "показывает найденные пути; альтернатива — Настройки → Тулчейн)."
+                        ) from cap_exc
                 target_x = Path(self.kwargs.get("target_path") or get_custom_signature_db_path())
                 merge_x = merge_rules_into_file(target_x, report_x.rules)
                 self.result_ready.emit({

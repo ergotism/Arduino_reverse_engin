@@ -195,6 +195,156 @@ def test_classify_header() -> None:
     assert classify_header("something/odd.h")["category"] == "unknown"
 
 
+def test_library_discovery_in_fake_arduino15(tmp_path: Path) -> None:
+    """Установленные библиотеки находятся по заголовку в Arduino15/libraries:
+    src/ — include-каталог, корень библиотеки — тоже; пути наружу не ищутся."""
+    from core.dependencies import (
+        find_header_include_dir,
+        find_include_dirs,
+        library_search_roots,
+    )
+
+    libs = tmp_path / "Arduino15" / "libraries"
+    (libs / "Servo" / "src").mkdir(parents=True)
+    (libs / "Servo" / "src" / "Servo.h").write_text("#pragma once\n", encoding="utf-8")
+    (libs / "FooLib").mkdir()
+    (libs / "FooLib" / "Foo.h").write_text("", encoding="utf-8")
+    roots = library_search_roots([tmp_path / "Arduino15"])
+    assert find_header_include_dir("Servo.h", roots) == (libs / "Servo" / "src").resolve()
+    assert find_header_include_dir("Foo.h", roots) == (libs / "FooLib").resolve()
+    assert find_header_include_dir("Nope.h", roots) is None
+    assert find_header_include_dir("../Servo.h", roots) is None
+    assert find_include_dirs(["Servo.h", "Nope.h"], roots) == {
+        "Servo.h": (libs / "Servo" / "src").resolve()}
+
+
+def test_dependency_report_missing_libraries(tmp_path: Path) -> None:
+    """Отчёт: установленность библиотек, install-подсказки и missing_libraries
+    для кнопки установки; unknown-заголовок остаётся в missing_headers."""
+    libs = tmp_path / "libraries"
+    (libs / "Servo" / "src").mkdir(parents=True)
+    (libs / "Servo" / "src" / "Servo.h").write_text("", encoding="utf-8")
+    fake_tools = types.SimpleNamespace(
+        avr_gcc=None, avr_gpp=None, avr_objcopy=None, avr_objdump=None,
+        arduino_cli=None, arduino_ide_dir=None, arduino15_dir=None)
+    fake_arduino = types.SimpleNamespace(installed_cores=lambda: ["arduino:avr"])
+    report = dependency_report(
+        {"heuristic": "#include <Servo.h>\n#include <LiquidCrystal.h>\n"
+                      "#include <avr/io.h>\n#include <mylib/local.h>\n"},
+        toolchain=fake_tools, arduino_compiler=fake_arduino,
+        fqbn="arduino:avr:uno", library_roots=[libs])
+    by_header = {e["header"]: e for e in report["includes"]}
+    assert by_header["Servo.h"]["installed"] is True
+    assert by_header["Servo.h"]["include_dir"]
+    assert by_header["LiquidCrystal.h"]["installed"] is False
+    assert by_header["LiquidCrystal.h"]["install_hint"] == "arduino-cli lib install LiquidCrystal"
+    assert by_header["avr/io.h"]["installed"] is True
+    assert by_header["mylib/local.h"]["installed"] is False
+    assert report["missing_libraries"] == ["LiquidCrystal"]
+    assert report["missing_headers"] == ["mylib/local.h"]
+
+
+def test_missing_include_hint_and_sanitize() -> None:
+    from core.dependencies import missing_include_hint, sanitize_library_names
+
+    hint = missing_include_hint("x.cpp:1: fatal error: Servo.h: No such file or directory")
+    assert hint is not None and hint["library"] == "Servo"
+    assert hint["install_hint"] == "arduino-cli lib install Servo"
+    core_hint = missing_include_hint("fatal error: Arduino.h: No such file or directory")
+    assert core_hint is not None and "core install arduino:avr" in core_hint["install_hint"]
+    assert missing_include_hint("error: 'foo' was not declared in this scope") is None
+    assert sanitize_library_names(
+        ["Servo", "bad name", "../evil", "LiquidCrystal", "Servo", ""]) == [
+            "Servo", "LiquidCrystal"]
+
+
+def test_cpp_compiler_library_include_dirs_and_foreign_guard(
+        tmp_path: Path, monkeypatch) -> None:
+    """CppCompiler: -I каталоги установленных библиотек + каталог проекта
+    разрешены охранником чужих include; чужие файлы вне них — по-прежнему нет."""
+    import core.dependencies as deps
+    from core.cpp_compiler import CppCompiler
+
+    libs = tmp_path / "libraries"
+    src = libs / "Servo" / "src"
+    src.mkdir(parents=True)
+    (src / "Servo.h").write_text("#pragma once\n", encoding="utf-8")
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "mylib.h").write_text("#pragma once\n", encoding="utf-8")
+    monkeypatch.setattr(deps, "library_search_roots", lambda roots=None: [libs])
+
+    comp = CppCompiler.__new__(CppCompiler)
+    comp._include_dir_cache = {}
+    comp._lib_dirs_cache = {}
+    dirs = comp._library_include_dirs('#include <Servo.h>\n#include "mylib.h"\n', [proj])
+    assert src.resolve() in dirs and proj.resolve() in dirs
+
+    tc_dir = tmp_path / "tc"
+    tc_dir.mkdir()
+    comp._include_dir_cache[("fake-g++", "atmega328p")] = [tc_dir.resolve()]
+    work = tmp_path / "work"
+    work.mkdir()
+    err_ok = f". {src / 'Servo.h'}\n. {proj / 'mylib.h'}\n"
+    err_bad = f". {src / 'Servo.h'}\n. /etc/passwd.h\n"
+    assert comp._foreign_include(
+        "fake-g++", "atmega328p", work, err_ok, extra_allowed=dirs) is None
+    assert comp._foreign_include(
+        "fake-g++", "atmega328p", work, err_bad, extra_allowed=dirs) == "/etc/passwd.h"
+
+
+def test_terminal_decode_fallbacks() -> None:
+    """Вывод оболочки: UTF-8 как есть; CP866 русской консоли не превращается
+    в кашу; на Windows PowerShell стартует с UTF-8-инициализацией."""
+    try:
+        from gui.widgets.terminal_dock import decode_terminal_output, default_shell
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    assert decode_terminal_output("Привет, мир!".encode("utf-8")) == "Привет, мир!"
+    assert decode_terminal_output("Привет, мир!".encode("cp866")) == "Привет, мир!"
+    assert decode_terminal_output(b"plain ascii\n") == "plain ascii\n"
+    assert decode_terminal_output(b"") == ""
+    if sys.platform == "win32":
+        prog, args = default_shell()
+        if Path(prog).name.lower().startswith(("pwsh", "powershell")):
+            assert "-NoExit" in args and any("OutputEncoding" in a for a in args)
+
+
+def test_worker_elf_disasm_dispatches_avr_backend(monkeypatch) -> None:
+    """ELF-секции: AVR дизассемблирует AvrBackend (Generic AVR не умеет),
+    прочие архитектуры — GenericObjdumpBackend."""
+    try:
+        import core.backends.avr_backend as avr_mod
+        import core.backends.objdump_backend as gen_mod
+        from gui.pipeline_worker import PipelineWorker
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    calls: list = []
+
+    class _FakeAvr:
+        def __init__(self, custom_bin_dir=None, **_kw):
+            calls.append(("avr", custom_bin_dir))
+
+        def disassemble(self, _path, mcu_type=None):
+            return {"asm_text": "AVR-ASM"}
+
+    class _FakeGen:
+        def __init__(self, search_dirs=None, **_kw):
+            calls.append(("gen", search_dirs))
+
+        def disassemble(self, _path, mcu_type=None):
+            return {"asm_text": "GEN-ASM"}
+
+    monkeypatch.setattr(avr_mod, "AVRBackend", _FakeAvr)
+    monkeypatch.setattr(gen_mod, "GenericObjdumpBackend", _FakeGen)
+    worker = PipelineWorker.__new__(PipelineWorker)
+    section = types.SimpleNamespace(data=b"\x00\x00", addr=0)
+    out = worker._disassemble_sections_objdump([section], "atmega328p", search_dirs=None)
+    assert out == "AVR-ASM" and calls[-1][0] == "avr"
+    out = worker._disassemble_sections_objdump([section], "stm32f103c8", search_dirs=None)
+    assert out == "GEN-ASM" and calls[-1][0] == "gen"
+
+
 # --------------------------------------------------------------------- logging
 
 def test_setup_logging_to_file_and_idempotent(tmp_path: Path) -> None:
