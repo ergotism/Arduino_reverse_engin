@@ -208,6 +208,18 @@ def _plausible_setup_loop(program: Any, functions: dict, entry: int,
     return allow_no_ret and not (mnems & {"ijmp", "eijmp", "icall", "eicall"})
 
 
+def _only_called_by(functions: dict, entry: int, cand: int) -> bool:
+    """setup()/loop() вызывает только main() ядра.
+
+    Методы библиотек (AccelStepper::run) и float-хелперы либgcc вызывают
+    из многих мест — setup()/loop() они быть не могут («222», 3-е изд.:
+    loop назначался в AccelStepper::run, setup — во float-хелпер).
+    Пустой callers = граф вызовов недоступен (синтетика) — не ветируем.
+    """
+    callers = getattr(functions.get(entry), "callers", None) or set()
+    return not callers or callers <= {cand}
+
+
 def _detect_entries(program: Any, cls: CodeClassification) -> None:
     """reset/main/setup/loop по графу вызовов и рекордам (без текстов тел)."""
     functions = getattr(program, "functions", None) or {}
@@ -326,7 +338,9 @@ def _arduino_main_pattern(program: Any, cand: int,
                 pre = [t for (s, t) in sites[:-1]
                        if t != t0 or s < s0]
                 if pre and _plausible_setup_loop(program, functions, pre[-1], api_entries) \
-                        and _plausible_setup_loop(program, functions, t0, api_entries):
+                        and _plausible_setup_loop(program, functions, t0, api_entries) \
+                        and _only_called_by(functions, pre[-1], cand) \
+                        and _only_called_by(functions, t0, cand):
                     return (pre[-1], t0)
             return None
     loop_at_head = [t for (s, t) in sites if s == head]
@@ -337,7 +351,9 @@ def _arduino_main_pattern(program: Any, cand: int,
     if not pre:
         return None  # монолитный main: вызовов до цикла нет
     if not _plausible_setup_loop(program, functions, pre[-1], api_entries) \
-            or not _plausible_setup_loop(program, functions, loop_at_head[0], api_entries):
+            or not _plausible_setup_loop(program, functions, loop_at_head[0], api_entries) \
+            or not _only_called_by(functions, pre[-1], cand) \
+            or not _only_called_by(functions, loop_at_head[0], cand):
         return None
     return (pre[-1], loop_at_head[0])  # ближайший к циклу вызов — setup()
 
@@ -625,6 +641,10 @@ def _api_name(entry: int, sig: _FnSignals, is_isr: bool,
             return f"{obj}.flush"
         if a in sig.read_regs:
             return f"{obj}.available"
+    # wiring_digital под cli (lpm-таблицы) — не таймерное время: без гарда
+    # lds-счётчик millis-правила называл digitalWrite «millis» («222» 3-е изд.).
+    if sig.wiring_atomic:
+        return None
     # Таймерное время ядра. micros() читает TCNT0 под cli; сдвиг <<8
     # компилятор на -Os часто делает через add, а не lsl, — мнемонику
     # сдвига не требуем (иначе micros() назывался millis, см. «222»).
@@ -701,14 +721,19 @@ def _body_inf_loop_index(lines: list[str]) -> Optional[int]:
             return j
         m = re.match(r"^\s*([\w]+):\s*$", ln)
         if m:
+            # Классическая форма Arduino-main в транслитерации:
+            # L: (void)fn_loop(); goto L; — между меткой и goto стоит вызов,
+            # мгновенный `L: goto L` ловил только пустые петли.
+            seen = 0
             k = j + 1
-            while k < len(lines) and (not lines[k].strip()
-                                      or lines[k].strip().startswith("//")
-                                      or lines[k].strip().startswith("/*")):
+            while k < len(lines) and seen < 8:
+                s = lines[k].strip()
+                if s and not s.startswith("//") and not s.startswith("/*"):
+                    seen += 1
+                    if re.fullmatch(
+                            rf"goto\s+{re.escape(m.group(1))}\s*;", s):
+                        return j
                 k += 1
-            if k < len(lines) and re.fullmatch(
-                    rf"goto\s+{re.escape(m.group(1))}\s*;", lines[k].strip()):
-                return j
     return None
 
 
@@ -757,7 +782,9 @@ def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
                 continue
             if program is not None and not (
                     _plausible_setup_loop(program, functions, pre_calls[-1], api_entries)
-                    and _plausible_setup_loop(program, functions, head_calls[0], api_entries)):
+                    and _plausible_setup_loop(program, functions, head_calls[0], api_entries)
+                    and _only_called_by(functions, pre_calls[-1], addr)
+                    and _only_called_by(functions, head_calls[0], addr)):
                 continue
             cls.main_addr = addr
             cls.setup_addr = pre_calls[-1]
@@ -954,7 +981,8 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
         # pulseIn уже мог получить strong/names=digitalRead по PIN-таблице —
         # вызов micros() отличает его от настоящего digitalRead.
         if (sig.port_table == "PIN" or sig.wiring_atomic) \
-                and callee_names & {"micros", "millis"}:
+                and callee_names & {"micros", "millis"} \
+                and _only_micros_callees(entry):
             cls.names[entry] = "pulseIn"
             strong[entry] = "Arduino API: pulseIn (PIN-таблица + micros-цикл)"
             continue
