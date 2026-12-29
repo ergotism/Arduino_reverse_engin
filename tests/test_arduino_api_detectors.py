@@ -10,6 +10,7 @@ pulseIn/shiftOut/shiftIn намеренно НЕ детектируются: п�
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 
 from core.analysis.arduino_emitter import emit_sketch
 from core.analysis.arduino_evidence import (
