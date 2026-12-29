@@ -274,12 +274,12 @@ def emit_sketch(
         "// Логика прошивки — в IR-скелете и native.cpp по адресам функций:",
     ]
     # Недоказанное регистровыми детекторами называем явно, но вызовы из него не генерируем.
-    wave_todo = [
-        f"// TODO ({item.get('wave')}): {item.get('what')} — {str(item.get('why') or '')[:150]}"
-        for item in unsupported if item.get("wave")
+    detector_todo = [
+        f"// TODO ({item.get('detector')}): {item.get('what')} — {str(item.get('why') or '')[:150]}"
+        for item in unsupported if item.get("detector")
     ]
-    if wave_todo:
-        loop_todo = wave_todo + loop_todo
+    if detector_todo:
+        loop_todo = detector_todo + loop_todo
     if roots_cls is not None and roots_cls.setup_addr is not None \
             and roots_cls.loop_addr is not None:
         loop_todo.insert(0,

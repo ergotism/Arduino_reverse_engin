@@ -41,10 +41,10 @@
 - `core/ai/tools.py` — `AgentToolRegistry` и Pydantic-валидируемые инструменты внутреннего агента (read-only + write строго в слой `"ai"`).
 - `core/ai/firmware_agent.py` — отдельный внутренний AI-агент `FirmwareAgent` (`native_tools` / `json_loop` / `auto`, транзакционный запуск в `AnalysisDB`, кооперативная отмена, переиспользование политики `local_only` / HTTPS из `AIOrchestrator`).
 - `core/ai/ai_orchestrator.py` — `AIOrchestrator` (по умолчанию `ai_provider="offline"`, блокирует сетевые вызовы LLM `PermissionError`; Pydantic-валидация, строгая изоляция ключей по провайдерам, политика `local_only`, префиксы LiteLLM).
-- `core/artifacts.py` — реестр артефактов проекта (`artifacts.json`): Artifact (kind/path/SHA/inputs/generator), VerificationRecord с вердиктами слоёв (`PASS/FAIL/NOT_VERIFIED/STALE/EXACT_IMAGE/...`), `stale_reason`/`verdict_for` по входным SHA. Реформа R1: прежний PASS не переносится на изменённые входы.
+- `core/artifacts.py` — реестр артефактов проекта (`artifacts.json`): Artifact (kind/path/SHA/inputs/generator), VerificationRecord с вердиктами слоёв (`PASS/FAIL/NOT_VERIFIED/STALE/EXACT_IMAGE/...`), `stale_reason`/`verdict_for` по входным SHA. Прежний PASS не переносится на изменённые входы.
 - `core/arduino_compiler.py` — офлайн `ArduinoCliCompiler` (arduino-cli compile; сетевые подкоманды запрещены тестом состава команды), манифест `<hex>.arduino.build.json`, `stale_sketch_reason`, доктор-подсказки с закреплёнными версиями CI (CLI 1.6.1, `arduino:avr@1.8.8`).
-- `core/analysis/arduino_evidence.py` — `EvidenceBundle` (плата/Core/API/библиотеки/конфликты) из IR+pin+сигнатур+UBRR-скана; уровни `user>imported>fingerprint>pattern/pin_explorer>hint`; конфликт блокирует генерацию API. Волны 2–3: регистровые сканеры `_scan_wave_registers` (адреса из `avr_hardware_defs.HardwareDefs`) детектируют SPI/Wire/EEPROM/tone/Servo/attachInterrupt; `pulseIn/shiftOut/shiftIn` НЕ детектируются эвристиками — нужны компиляторные пробы на двух FQBN (см. `docs/arduino_api_detectors.md`).
-- `core/analysis/arduino_emitter.py` — `.ino`+`native.cpp` только по доказанным вызовам (`PARTIAL` в v1; тело loop() — TODO с адресами); без Core `.ino` требует явного `wrap_without_core`.
+- `core/analysis/arduino_evidence.py` — `EvidenceBundle` (плата/Core/API/библиотеки/конфликты) из IR+pin+сигнатур+UBRR-скана; уровни `user>imported>fingerprint>pattern/pin_explorer>hint`; конфликт блокирует генерацию API. Регистровые детекторы `_scan_register_detectors` (адреса из `avr_hardware_defs.HardwareDefs`) детектируют SPI/Wire/EEPROM/tone/Servo/attachInterrupt только при доказанных аргументах; `pulseIn/shiftOut/shiftIn` эвристиками НЕ детектируются — они закрыты компиляторным каталогом отпечатков `arduino_catalog.json` (см. `docs/arduino_api_detectors.md`, `docs/arduino_api_catalog.md`).
+- `core/analysis/arduino_emitter.py` — `.ino`+`native.cpp` только по доказанным вызовам (статус `PARTIAL`; недоказанное — TODO с адресами); без Core `.ino` требует явного `wrap_without_core`. Готовый скетч из тел треков собирает `core/verification/sketch_ready.py`.
 - `core/pipeline.py` (+ `tools/reconstruct.py`) — последовательный конвейер IR→пины→evidence→генерация→сборка→verify с отчётом по этапам; fail-closed, Qt-независимый.
 - `core/debugger.py` + `core/system_monitor.py` + док `gui/widgets/debug_monitor_dock.py` — хост-отладчик (breakpoints, step/step-over/step-out, call stack, coverage) поверх `avr_executor` и история снимков монитора; неподдержанная инструкция — явный стоп, не пропуск.
 - `core/analysis/flow_graphs.py` — IR-графы: вызовы с корнями reset/ISR, прерывания (вектор→обработчик→вызовы), блок-схема CFG функции с обратными рёбрами; GUI-режимы в `GraphWidget`.
@@ -54,11 +54,11 @@
 - `core/emulator/simulide_trace.py` — ограниченное сравнение цифровых трасс CSV (фронты, допуск по времени, без утверждений о происхождении данных).
 - `core/emulator/simulide_vcd.py` — мультиканальное офлайн-сравнение VCD для произвольных цифровых сигналов без предположений о распиновке и без утверждений об автоматическом управлении SimulIDE.
 - `core/emulator/simulide_automation.py` — строгий контракт для отдельного runner управляемой SimulIDE с проверкой capabilities, изоляции и захватов; сам бинарник runner не поставляется (см. `docs/SIMULIDE_AUTOMATION.md`).
-- `core/emulator/simulide_sketch_verify.py` (+ `tools/verify_arduino_sketch.py`) — реформа R7: SimulIDE-мастер для скетча. Сценарий строится только из EvidenceBundle + инвентаризации схемы пользователя (OUTPUT-каналы, входы только от подключённого Voltage Source, UART только при доказанном `Serial.begin`, совпадающем `SerialTerm` и явных строках), проходит `validate_scenario`, same-HEX контроль обязателен, вердикт регистрируется в `ArtifactRegistry` с входными SHA. Схему пользователя не правит, команды не выдумывает (см. `docs/simulide_sketch_verification.md`).
+- `core/emulator/simulide_sketch_verify.py` (+ `tools/verify_arduino_sketch.py`) — SimulIDE-мастер для скетча. Сценарий строится только из EvidenceBundle + инвентаризации схемы пользователя (OUTPUT-каналы, входы только от подключённого Voltage Source, UART только при доказанном `Serial.begin`, совпадающем `SerialTerm` и явных строках), проходит `validate_scenario`, same-HEX контроль обязателен, вердикт регистрируется в `ArtifactRegistry` с входными SHA. Схему пользователя не правит, команды не выдумывает (см. `docs/simulide_sketch_verification.md`).
 - `core/emulator/simulide_inspector.py` — офлайн-инвентаризация сохранённых схем (компоненты, MCU, параметры, соединения и подсказки для наблюдения); не получает данные запущенного SimulIDE.
 - `core/behavioral_verifier.py` — `BehavioralVerifier` (`compare_executions`, `run_full_verification`, `verify_io_equivalence`).
 - `core/hardware_manager.py` — обёртка над `avrdude` (чтение lock/fuse-битов вкл. UPDI `fuse0..fuse8`, Flash, EEPROM, запись Flash с защитой бутлоадера, 1200-bps touch для 32U4/Nano Every, динамические таймауты).
-- `core/terminal/serial_client.py` — `SerialClient` (`open_port` / `close_port`, не перекрывать `QObject.connect` / `disconnect`).
+- `core/terminal/serial_transport.py` — Qt-free транспорт (`SerialConfig`, `open_serial`, `read_chunks`); `gui/widgets/serial_client.py` — Qt-обёртка `SerialClient` с сигналами (`open_port` / `close_port`, не перекрывать `QObject.connect` / `disconnect`).
 - `gui/` — окно `MainWindow` (левые вкладки: ASM, Строки, Hex & Энтропия, Граф Call/CFG `GraphWidget`), доки (`AIDockWidget` с 4 вкладками: Аудит/AI-Агент/Символы/Xrefs `XrefsPanelWidget`, `SerialDockWidget`), отдельное немодальное окно Git (`GitWindow` + безопасный `GitTerminalDialog`), редактор `CodeEditor` + `FindReplaceBar`, диалоги `XrefsDialog` и `FirmwareDiffDialog`, подсветка, темы.
 
 ## 3. Обязательные правила безопасности и качества
@@ -78,6 +78,6 @@
 ## 4. Запуск тестов
 
 ```bash
-QT_QPA_PLATFORM=offscreen python -m unittest tests/test_p0_security_and_contracts.py -v
-QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -p "test_stage*.py" -v
+QT_QPA_PLATFORM=offscreen python -m pytest -q tests/
+python tools/gen_module_docs.py --check   # свежесть справочника модулей
 ```

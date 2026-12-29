@@ -191,7 +191,7 @@ def test_pulsein_unproven_timeout_generates_no_call():
     evidence = _evidence(prog, catalog)
     assert _apis(evidence, "pulseIn")  # присутствие по отпечаткам есть
     assert "pulseIn(7" not in _emit(evidence)
-    assert any(u.get("what") == "pulseIn" and u.get("wave") == "probe_catalog"
+    assert any(u.get("what") == "pulseIn" and u.get("detector") == "probe_catalog"
                for u in evidence.unsupported)
 
 
@@ -254,7 +254,7 @@ def test_no_catalog_means_no_catalog_detection():
     for catalog in ({}, False, {"schema": 1, "entries": []}):
         evidence = _evidence(prog, catalog)
         assert not _apis(evidence, "shiftOut")
-        assert not [u for u in evidence.unsupported if u.get("wave") == "probe_catalog"]
+        assert not [u for u in evidence.unsupported if u.get("detector") == "probe_catalog"]
 
 
 def test_timer_fixture_silent_with_real_catalog_shape():

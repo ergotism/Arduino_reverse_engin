@@ -161,7 +161,7 @@ def scan_ubrr_baud(program: IRProgram) -> list[dict[str, Any]]:
 # компиляторных проб на двух платах — в офлайн-контуре их нет, выдумывать
 # структуру скомпилированного ядра нельзя.
 
-_WAVE_REG_NAMES = (
+_DETECTOR_REG_NAMES = (
     "SPCR", "SPSR", "SPDR", "TWBR", "TWSR", "TWDR", "TWCR",
     "TCCR2A", "TCCR2B", "OCR2A", "TIMSK2",
     "TCCR1A", "TCCR1B", "OCR1AL", "OCR1AH", "TIMSK1",
@@ -188,13 +188,13 @@ _WRITE_FIRST_OP = {
 _EXTINT_MODES = {0: "LOW", 1: "CHANGE", 2: "FALLING", 3: "RISING"}
 
 
-def _wave_register_maps(mcu_type: str) -> tuple[dict[int, str], dict[int, str]]:
+def _detector_register_maps(mcu_type: str) -> tuple[dict[int, str], dict[int, str]]:
     """(data_addr -> имя, io_addr -> имя) только для целевых регистров детекторов."""
     try:
         defs = get_hardware_defs(mcu_type)
     except Exception:
         return {}, {}
-    wanted = set(_WAVE_REG_NAMES)
+    wanted = set(_DETECTOR_REG_NAMES)
     data_map = {int(a): info.name for a, info in defs.mem_regs.items() if info.name in wanted}
     io_map = {int(a): info.name for a, info in defs.io_regs.items() if info.name in wanted}
     if defs.io_mem_offset:
@@ -203,7 +203,7 @@ def _wave_register_maps(mcu_type: str) -> tuple[dict[int, str], dict[int, str]]:
     return data_map, io_map
 
 
-def _scan_wave_registers(program: IRProgram) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _scan_register_detectors(program: IRProgram) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Линейный проход по функциям (в духе `scan_ubrr_baud`): события записей в
     целевые SFR. Отслеживаются ldi/mov-константы и известные биты регистров
     (sbi/cbi, in→sbr/cbr/andi→out); вызовы сбрасывают знания. Запись через
@@ -213,7 +213,7 @@ def _scan_wave_registers(program: IRProgram) -> tuple[list[dict[str, Any]], dict
     site, function}. Второй результат: {"u16": {значение: сайт}} — собранные
     в функциях 16-битные константы Servo (544/2400/20000).
     """
-    data_map, io_map = _wave_register_maps(program.mcu_type)
+    data_map, io_map = _detector_register_maps(program.mcu_type)
     if not data_map and not io_map:
         return [], {"u16": {}}
 
@@ -351,7 +351,7 @@ def _scan_wave_registers(program: IRProgram) -> tuple[list[dict[str, Any]], dict
     return events, {"u16": u16}
 
 
-def _wave_vector_handler(program: IRProgram, name: str) -> Optional[str]:
+def _vector_handler_entry(program: IRProgram, name: str) -> Optional[str]:
     for vector in getattr(program, "vectors", None) or []:
         if isinstance(vector, Mapping):
             vname, handler = vector.get("name"), vector.get("handler")
@@ -362,7 +362,7 @@ def _wave_vector_handler(program: IRProgram, name: str) -> Optional[str]:
     return None
 
 
-def _detect_spi_wave(events: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+def _detect_spi(events: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
     begin_site: Optional[str] = None
     spi2x = False
     transfers: dict[int, list[str]] = {}
@@ -384,7 +384,7 @@ def _detect_spi_wave(events: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
             "transfers": transfers, "unknown_sites": unknown_sites}
 
 
-def _detect_wire_wave(events: list[dict[str, Any]], f_cpu: int) -> Optional[dict[str, Any]]:
+def _detect_wire(events: list[dict[str, Any]], f_cpu: int) -> Optional[dict[str, Any]]:
     begin_site: Optional[str] = None
     twbr: Optional[int] = None
     twps: Optional[int] = None
@@ -416,7 +416,7 @@ def _detect_wire_wave(events: list[dict[str, Any]], f_cpu: int) -> Optional[dict
             "twdr_sites": twdr_sites}
 
 
-def _detect_eeprom_wave(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _detect_eeprom(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Операции EEPROM в порядке следования событий (состояние — по функциям)."""
     ops: list[dict[str, Any]] = []
     state: dict[str, dict[str, Any]] = {}
@@ -485,11 +485,11 @@ def _handler_toggles_pin(program: IRProgram, handler_hex: str) -> bool:
     return False
 
 
-def _detect_tone_wave(events: list[dict[str, Any]], program: IRProgram) -> Optional[dict[str, Any]]:
+def _detect_tone(events: list[dict[str, Any]], program: IRProgram) -> Optional[dict[str, Any]]:
     """Отпечаток-подсказка tone(): одна функция настраивает Timer2 (CTC без
     toggle COM2A), OCR2A и включает OCIE2A; обработчик TIMER2_COMPA дёргает пин.
     Без компиляторных проб это только hint — вызов из него не генерируется."""
-    handler = _wave_vector_handler(program, "TIMER2_COMPA")
+    handler = _vector_handler_entry(program, "TIMER2_COMPA")
     if not handler or not _handler_toggles_pin(program, handler):
         return None
     by_function: dict[str, list[dict[str, Any]]] = {}
@@ -509,13 +509,13 @@ def _detect_tone_wave(events: list[dict[str, Any]], program: IRProgram) -> Optio
     return None
 
 
-def _detect_servo_wave(events: list[dict[str, Any]], program: IRProgram,
+def _detect_servo(events: list[dict[str, Any]], program: IRProgram,
                        u16: Mapping[int, str]) -> Optional[dict[str, Any]]:
     """Отпечаток Servo (AVR): Timer1 с COMPA-прерыванием и кламп-константы
     544/2400 (DEFAULT_MIN/MAX_PULSE библиотеки Servo)."""
     if 544 not in u16 or 2400 not in u16:
         return None
-    handler = _wave_vector_handler(program, "TIMER1_COMPA")
+    handler = _vector_handler_entry(program, "TIMER1_COMPA")
     if not handler:
         return None
     if not any(e["reg"] == "TIMSK1" and e["bits"].get(_TIMSK_OCIE) == 1 for e in events):
@@ -526,7 +526,7 @@ def _detect_servo_wave(events: list[dict[str, Any]], program: IRProgram,
     return {"sites": sites, "handler": handler}
 
 
-def _detect_attach_wave(events: list[dict[str, Any]], program: IRProgram) -> list[dict[str, Any]]:
+def _detect_attach_interrupt(events: list[dict[str, Any]], program: IRProgram) -> list[dict[str, Any]]:
     """attachInterrupt: EIMSK включает INTn, EICR задаёт режим, вектор INTn занят."""
     enabled: dict[int, str] = {}
     for event in events:
@@ -536,7 +536,7 @@ def _detect_attach_wave(events: list[dict[str, Any]], program: IRProgram) -> lis
                     enabled.setdefault(int(bit), event["site"])
     result: list[dict[str, Any]] = []
     for number in sorted(enabled):
-        handler = _wave_vector_handler(program, f"INT{number}")
+        handler = _vector_handler_entry(program, f"INT{number}")
         if not handler:
             continue
         reg = "EICRA" if number < 2 else "EICRB"
@@ -554,9 +554,9 @@ def _detect_attach_wave(events: list[dict[str, Any]], program: IRProgram) -> lis
 
 
 # --- Компиляторный каталог отпечатков API -----------------------
-# Каталог собирают пробы tools/build_arduino_api_catalog.py на закреплённом
-# тулчейне (core/analysis/arduino_catalog.json; в репозиторий попадает
-# осознанным PR после проверки). Здесь — только рантайм-матчинг: точный
+# Каталог собран компиляторными пробами на закреплённом тулчейне и лежит
+# в репозитории как core/analysis/arduino_catalog.json (см.
+# docs/arduino_api_catalog.md). Здесь — только рантайм-матчинг: точный
 # дайджест -> fingerprint, близость >= 0.80 без точности -> hint. Без каталога
 # детектор молчит: эвристик для pulseIn/shiftOut/shiftIn/SoftwareSerial нет.
 
@@ -812,7 +812,7 @@ def _apply_catalog_matches(bundle: "EvidenceBundle", program: IRProgram,
             add_library("SoftwareSerial", CERT_FINGERPRINT,
                         "probe_catalog:SoftwareSerial", sites)
             bundle.unsupported.append({
-                "what": "SoftwareSerial", "wave": "probe_catalog",
+                "what": "SoftwareSerial", "detector": "probe_catalog",
                 "why": "методы SoftwareSerial совпали с компиляторными пробами, но имя объекта "
                        "и вызовы begin/read/write статически не доказаны — генератором не создаются",
                 "sites": sites,
@@ -848,7 +848,7 @@ def _apply_catalog_matches(bundle: "EvidenceBundle", program: IRProgram,
 
     for api, why in sorted(unproven.items()):
         bundle.unsupported.append({
-            "what": api, "wave": "probe_catalog", "why": why,
+            "what": api, "detector": "probe_catalog", "why": why,
             "sites": sorted({m["site"] for m in fingerprint_apis.get(api, [])})})
 
     for api, api_matches in sorted(hint_apis.items()):
@@ -860,7 +860,7 @@ def _apply_catalog_matches(bundle: "EvidenceBundle", program: IRProgram,
             "pattern_id": f"probe_catalog_hint:{api_matches[0]['symbol']}",
             "jaccard": api_matches[0].get("jaccard"), "sites": sites})
         bundle.unsupported.append({
-            "what": api, "wave": "probe_catalog",
+            "what": api, "detector": "probe_catalog",
             "why": "близкий, но не точный отпечаток пробы (hint): вызовы не генерируются",
             "sites": sites})
 
@@ -1182,23 +1182,23 @@ def build_evidence(
 
     # --- Волны 2–3: Wire/SPI/EEPROM/tone/Servo/attachInterrupt по регистрам ----------
     if program is not None:
-        wave_events, wave_meta = _scan_wave_registers(program)
-        wave_u16 = wave_meta.get("u16") or {}
+        detector_events, detector_meta = _scan_register_detectors(program)
+        detector_u16 = detector_meta.get("u16") or {}
 
-        def add_wave_library(name: str, certainty: str, pattern_id: str, sites: list[str]) -> None:
+        def add_detector_library(name: str, certainty: str, pattern_id: str, sites: list[str]) -> None:
             if any(lib.get("name") == name for lib in bundle.libraries):
                 return
             bundle.libraries.append({"name": name, "certainty": certainty,
                                      "pattern_id": pattern_id, "sites": sites})
 
-        spi = _detect_spi_wave(wave_events)
+        spi = _detect_spi(detector_events)
         if spi is not None:
             bundle.api_calls.append({
                 "api": "SPI.begin", "certainty": CERT_PATTERN,
                 "pattern_id": "spi_spcr_spe_mstr", "sites": [spi["begin_site"]],
                 "spi2x": bool(spi["spi2x"]),
             })
-            add_wave_library("SPI", CERT_PATTERN, "spi_spcr_spe_mstr", [spi["begin_site"]])
+            add_detector_library("SPI", CERT_PATTERN, "spi_spcr_spe_mstr", [spi["begin_site"]])
             for value in sorted(spi["transfers"]):
                 bundle.api_calls.append({
                     "api": "SPI.transfer", "certainty": CERT_PATTERN, "value": value,
@@ -1206,19 +1206,19 @@ def build_evidence(
                 })
             if spi["unknown_sites"]:
                 bundle.unsupported.append({
-                    "what": "SPI.transfer", "wave": "spi",
+                    "what": "SPI.transfer", "detector": "spi",
                     "why": "запись в SPDR видна, но передаваемое значение статически не доказано",
                     "sites": spi["unknown_sites"][:3],
                 })
 
-        wire = _detect_wire_wave(wave_events, clock)
+        wire = _detect_wire(detector_events, clock)
         if wire is not None:
             bundle.api_calls.append({
                 "api": "Wire.begin", "certainty": CERT_PATTERN,
                 "pattern_id": "wire_twcr_twen", "sites": [wire["begin_site"]],
                 "scl_hz": wire["scl_hz"],
             })
-            add_wave_library("Wire", CERT_PATTERN, "wire_twcr_twen", [wire["begin_site"]])
+            add_detector_library("Wire", CERT_PATTERN, "wire_twcr_twen", [wire["begin_site"]])
             if wire["scl_hz"] == 400000:
                 bundle.api_calls.append({
                     "api": "Wire.setClock", "certainty": CERT_PATTERN, "hz": 400000,
@@ -1230,12 +1230,12 @@ def build_evidence(
                     "Wire.setClock не генерируется).")
             if wire["twdr_sites"]:
                 bundle.unsupported.append({
-                    "what": "Wire: транзакция TWI", "wave": "wire",
+                    "what": "Wire: транзакция TWI", "detector": "wire",
                     "why": "записи в TWDR видны, но адрес/направление/полная последовательность транзакции не доказаны",
                     "sites": wire["twdr_sites"][:3],
                 })
 
-        for op in _detect_eeprom_wave(wave_events):
+        for op in _detect_eeprom(detector_events):
             if op["kind"] == "write" and op["address"] is not None and op["value"] is not None:
                 if not any(c.get("api") == "EEPROM.write" and c.get("address") == op["address"]
                            and c.get("value") == op["value"] for c in bundle.api_calls):
@@ -1254,17 +1254,17 @@ def build_evidence(
                     })
             else:
                 bundle.unsupported.append({
-                    "what": f"EEPROM.{op['kind']}", "wave": "eeprom",
+                    "what": f"EEPROM.{op['kind']}", "detector": "eeprom",
                     "why": "последовательность EECR видна, но адрес/значение статически не доказаны",
                     "sites": [op["site"]],
                 })
         if any(c.get("api") in ("EEPROM.write", "EEPROM.read") for c in bundle.api_calls) \
-                or any(u.get("wave") == "eeprom" for u in bundle.unsupported):
-            add_wave_library("EEPROM", CERT_PATTERN, "eeprom_eempe_eepe",
+                or any(u.get("detector") == "eeprom" for u in bundle.unsupported):
+            add_detector_library("EEPROM", CERT_PATTERN, "eeprom_eempe_eepe",
                              [c.get("sites", [""])[0] for c in bundle.api_calls
                               if c.get("api", "").startswith("EEPROM.")][:1])
 
-        tone = _detect_tone_wave(wave_events, program)
+        tone = _detect_tone(detector_events, program)
         if tone is not None:
             # Только hint: без компиляторных проб Timer2-периодика не отличима
             # от tone() достоверно; генератор вызов не подставляет (см. unsupported).
@@ -1274,13 +1274,13 @@ def build_evidence(
                 "handler": tone["handler"],
             })
             bundle.unsupported.append({
-                "what": "tone", "wave": "tone",
+                "what": "tone", "detector": "tone",
                 "why": "подсказка-похожий отпечаток tone (Timer2 COMPA ISR с дёргающимся пином) есть, "
                       "но пин/частота/длительность вызова статически не доказаны — вызов не генерируется",
                 "sites": tone["sites"][:3],
             })
 
-        for attach in _detect_attach_wave(wave_events, program):
+        for attach in _detect_attach_interrupt(detector_events, program):
             bundle.api_calls.append({
                 "api": "attachInterrupt", "certainty": CERT_FINGERPRINT,
                 "interrupt": attach["interrupt"], "mode": attach["mode"],
@@ -1288,16 +1288,16 @@ def build_evidence(
                 "handler": attach["handler"],
             })
             bundle.unsupported.append({
-                "what": "attachInterrupt", "wave": "attach",
+                "what": "attachInterrupt", "detector": "attach",
                 "why": f"обработчик INT{attach['interrupt']} ({attach['handler']}) не перенесён генератором v1",
                 "sites": attach["sites"],
             })
 
-        servo = _detect_servo_wave(wave_events, program, wave_u16)
+        servo = _detect_servo(detector_events, program, detector_u16)
         if servo is not None:
-            add_wave_library("Servo", CERT_FINGERPRINT, "servo_timer1_544_2400", servo["sites"])
+            add_detector_library("Servo", CERT_FINGERPRINT, "servo_timer1_544_2400", servo["sites"])
             bundle.unsupported.append({
-                "what": "Servo", "wave": "servo",
+                "what": "Servo", "detector": "servo",
                 "why": "отпечаток Servo (Timer1 + 544/2400) есть, но объект Servo и вызовы "
                       "attach/write статически не доказаны — не генерируются",
                 "sites": servo["sites"],
@@ -1317,7 +1317,7 @@ def build_evidence(
             catalog_data = _load_probe_catalog(probe_catalog)
         catalog_matches = _detect_catalog(program, catalog_data)
         if catalog_matches:
-            _apply_catalog_matches(bundle, program, catalog_matches, add_wave_library)
+            _apply_catalog_matches(bundle, program, catalog_matches, add_detector_library)
 
     # --- строки: только подсказки -------------------------------------------------------
     string_hints = [str(s) for s in (strings or []) if str(s).strip()]
