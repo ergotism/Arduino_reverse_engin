@@ -99,6 +99,17 @@ from core.analysis.symbol_importer import (
     parse_map_symbols,
     parse_sym_symbols,
 )
+from core.analysis.signature_extractor import (
+    ExtractionReport,
+    MergeReport,
+    elf_code_sections,
+    extract_from_elf,
+    get_custom_signature_db_path,
+    merge_rules_into_file,
+    rule_from_instructions,
+    rules_from_ir_program,
+    rules_from_named_instructions,
+)
 
 __all__ = [
     "LAYER_PRIORITY",
@@ -162,9 +173,18 @@ __all__ = [
     "diff_disasm_functions",
     "diff_firmware_files",
     "diff_firmware_images",
+    "ExtractionReport",
+    "MergeReport",
+    "elf_code_sections",
     "extract_asm_label",
     "extract_asm_line_address",
     "extract_cpp_outline",
+    "extract_from_elf",
+    "get_custom_signature_db_path",
+    "merge_rules_into_file",
+    "rule_from_instructions",
+    "rules_from_ir_program",
+    "rules_from_named_instructions",
     "filter_call_graph_neighborhood",
     "find_asm_symbol_line",
     "find_cpp_definition",

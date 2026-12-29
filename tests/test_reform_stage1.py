@@ -808,3 +808,39 @@ def test_gui_file_driven_tabs_asm_strings_notes(tmp_path):
     finally:
         win.close()
         app.processEvents()
+
+
+def test_apply_theme_with_open_document_tab(tmp_path):
+    """Регрессия: смена темы при открытой файловой вкладке не должна падать.
+
+    _doc_editors хранит словари {"editor", "tab_index", "path"}, а
+    _apply_skeleton_theme передавала их в apply_theme() как редакторы:
+    AttributeError: 'dict' object has no attribute 'apply_theme'.
+    """
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+    except ImportError as exc:
+        pytest.skip(f"QtWidgets недоступен в этой среде: {exc}")
+    from gui.main_window import MainWindow
+
+    app = QApplication.instance() or QApplication([])
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        # пункты извлечения сигнатур на месте, старт с ними не ломается
+        assert win.act_m_extract_sigs_current is not None
+        assert win.act_m_extract_sigs_elf is not None
+
+        doc = tmp_path / "note.c"
+        doc.write_text("int x;\n", encoding="utf-8")
+        win._open_document_tab(doc)
+        entry = next(e for e in win._doc_editors if e["path"].endswith("note.c"))
+
+        win._apply_skeleton_theme("light")
+        assert win._doc_theme_name == "light"
+        # полный путь из открытых настроек: apply_theme целиком
+        win.apply_theme()
+        assert callable(getattr(entry["editor"], "apply_theme", None))
+    finally:
+        win.close()
+        app.processEvents()

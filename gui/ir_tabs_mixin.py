@@ -622,6 +622,15 @@ class IrTabsMixin:
 
     def _apply_skeleton_theme(self, theme_name: str) -> None:
         self._doc_theme_name = theme_name
+        # _doc_editors хранит записи-словари {"editor": ..., "tab_index": ..., "path": ...},
+        # а не сами редакторы: тему применяем к entry["editor"] (раньше здесь был
+        # AttributeError: 'dict' object has no attribute 'apply_theme' при открытой
+        # файловой вкладке и смене темы в настройках).
+        doc_editors = []
+        for entry in getattr(self, "_doc_editors", ()) or ():
+            editor = entry.get("editor") if isinstance(entry, dict) else entry
+            if editor is not None:
+                doc_editors.append(editor)
         for editor in (self.asm_skeleton_editor, self.ir_skeleton_editor,
                        getattr(self, "arduino_editor", None),
                        getattr(self, "cpp_strict_editor", None),
@@ -629,9 +638,10 @@ class IrTabsMixin:
                        getattr(self, "pseudo_c_editor", None),
                        getattr(self, "c_skeleton_editor", None),
                        getattr(self, "merged_cpp_editor", None),
-                       *getattr(self, "_doc_editors", ())):
-            if editor is not None:
-                editor.apply_theme(theme_name)
+                       *doc_editors):
+            apply = getattr(editor, "apply_theme", None) if editor is not None else None
+            if callable(apply):
+                apply(theme_name)
         if getattr(self, "arduino_highlighter", None) is not None:
             self.arduino_highlighter.set_theme(theme_name)
         self.asm_skeleton_highlighter.set_theme(theme_name)

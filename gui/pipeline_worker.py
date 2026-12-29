@@ -519,6 +519,82 @@ class PipelineWorker(QThread):
                     res["elf_path"] = str(res["elf_path"])
                 self.result_ready.emit({"type": "arduino_compile", "result": res})
 
+            elif self.action_name == "extract_signatures_current":
+                from core.analysis.ir_program import build_ir_program
+                from core.analysis.signature_extractor import (
+                    get_custom_signature_db_path,
+                    merge_rules_into_file,
+                    rules_from_ir_program,
+                )
+
+                program = build_ir_program(
+                    self.kwargs["raw_asm"],
+                    mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
+                    f_cpu=int(self.kwargs.get("f_cpu") or 16_000_000),
+                )
+                report_x = rules_from_ir_program(
+                    program,
+                    self.kwargs.get("names_by_addr") or {},
+                    source=self.kwargs.get("source") or "текущая прошивка",
+                    arch=self.kwargs.get("arch") or "avr",
+                )
+                target_x = Path(self.kwargs.get("target_path") or get_custom_signature_db_path())
+                merge_x = merge_rules_into_file(target_x, report_x.rules)
+                self.result_ready.emit({
+                    "type": "extract_signatures",
+                    "result": {
+                        **report_x.to_dict(), **merge_x.to_dict(),
+                        "rule_names": [r.name for r in report_x.rules],
+                        "source": self.kwargs.get("source") or "текущая прошивка",
+                    },
+                })
+
+            elif self.action_name == "extract_signatures_elf":
+                import tempfile as _tempfile
+
+                from core.analysis.signature_extractor import (
+                    extract_from_elf,
+                    get_custom_signature_db_path,
+                    merge_rules_into_file,
+                )
+
+                def _disasm_objdump(sections, mcu_type):
+                    from core.backends.objdump_backend import GenericObjdumpBackend
+
+                    tc_bin = self.kwargs.get("toolchain_bin_dir")
+                    search_dirs = [Path(tc_bin)] if tc_bin else None
+                    backend = GenericObjdumpBackend(search_dirs=search_dirs)
+                    texts = []
+                    with _tempfile.TemporaryDirectory(prefix="sig-extract-") as tmp:
+                        for idx, section in enumerate(sections):
+                            seg_file = Path(tmp) / f"seg_{idx}.bin"
+                            seg_file.write_bytes(section.data)
+                            res_x = backend.disassemble(seg_file, mcu_type=mcu_type)
+                            texts.append(str(res_x.get("asm_text") or ""))
+                    return "\n".join(texts)
+
+                elf_kwargs = dict(
+                    mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
+                    f_cpu=int(self.kwargs.get("f_cpu") or 16_000_000),
+                    arch=self.kwargs.get("arch") or "avr",
+                )
+                try:
+                    report_x = extract_from_elf(
+                        self.kwargs["elf_path"], disassembler=_disasm_objdump, **elf_kwargs)
+                except (RuntimeError, ValueError):
+                    # objdump недоступен/не нашёл инструмент — пробуем capstone
+                    report_x = extract_from_elf(self.kwargs["elf_path"], **elf_kwargs)
+                target_x = Path(self.kwargs.get("target_path") or get_custom_signature_db_path())
+                merge_x = merge_rules_into_file(target_x, report_x.rules)
+                self.result_ready.emit({
+                    "type": "extract_signatures",
+                    "result": {
+                        **report_x.to_dict(), **merge_x.to_dict(),
+                        "rule_names": [r.name for r in report_x.rules],
+                        "source": Path(self.kwargs["elf_path"]).name,
+                    },
+                })
+
         except Exception as e:
             logging.getLogger(__name__).exception(
                 "PipelineWorker action=%s failed", self.action_name)

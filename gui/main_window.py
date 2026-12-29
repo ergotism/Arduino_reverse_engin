@@ -107,6 +107,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.binary_inspector: BinaryInspector | None = None
         self._device_desc: DeviceDescription | None = None
         self._signature_db: SignatureDatabase | None = None
+        self._restore_persisted_databases()
         self.git_tracker: ProjectGitTracker | None = None
         self.agent_history: list[dict[str, str]] = []
         self.worker: PipelineWorker | None = None
@@ -918,6 +919,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_import_sym.setText(tr("btn_import_symbols"))
         self.act_m_load_desc.setText(tr("btn_load_device_desc"))
         self.act_m_load_sigs.setText(tr("btn_load_signatures"))
+        self.act_m_extract_sigs_current.setText(tr("btn_extract_signatures_current"))
+        self.act_m_extract_sigs_elf.setText(tr("btn_extract_signatures_elf"))
         self.act_m_fw_diff.setText(tr("btn_firmware_diff"))
         self.act_m_rizin_import.setText(tr("btn_rizin_import"))
         self.act_m_git.setText(tr("btn_open_git"))
@@ -1761,6 +1764,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             QMessageBox.critical(self, tr("title_atdf_load_error"), str(exc))
             return
         self._device_desc = desc
+        config.set("device_desc_path", str(Path(path)))
         summary = desc.format_summary()
         self.statusBar().showMessage(f"{summary} (будет использовано при Автоанализе)")
         QMessageBox.information(
@@ -1787,6 +1791,90 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         msg = f"Загружено сигнатур (включая встроенные): {len(sdb.rules)} ({Path(path).name})."
         self.statusBar().showMessage(msg)
         QMessageBox.information(self, tr("msg_signatures_loaded"), msg)
+
+    def _restore_persisted_databases(self) -> None:
+        """Восстановить описание МК и автоизвлечённую базу сигнатур при старте.
+
+        Описание МК: путь из настроек (`device_desc_path`, пишется при ручной
+        загрузке). Сигнатуры: `signatures_custom.json` в папке настроек
+        приложения, если файл существует (его пополняет извлечение ниже).
+        Битые файлы молча игнорируются — встроенные правила остаются.
+        """
+        try:
+            desc_path = str(config.get("device_desc_path", "") or "")
+            if desc_path and Path(desc_path).is_file():
+                self._device_desc = load_device_description(desc_path)
+        except Exception:
+            self._device_desc = None
+        try:
+            from core.analysis.signature_extractor import get_custom_signature_db_path
+
+            custom = get_custom_signature_db_path()
+            if custom.is_file():
+                self._signature_db = SignatureDatabase.from_json_file(
+                    custom, include_builtin=True)
+        except Exception:
+            self._signature_db = None
+
+    def action_extract_signatures_current(self) -> None:
+        """Выучить сигнатуры из текущей прошивки по уже известным именам функций.
+
+        Имена берутся из AnalysisDB без слоя [AUTO] (imported/user/original):
+        из догадок сигнатур учить нельзя — это круг. Голой прошивке без
+        импортированных символов извлекать нечего: инструкции есть, имён нет.
+        """
+        raw_asm = self._get_raw_asm()
+        if not raw_asm.strip():
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_disassemble_first"))
+            return
+        names_by_addr: dict[int, str] = {}
+        for fn in self.analysis_db.functions.values():
+            resolved = self.analysis_db.resolve_function_name(
+                fn.address_hex, hidden_layers=("auto",))
+            names_by_addr[int(fn.address)] = str(resolved.get("name") or "")
+        if not names_by_addr:
+            QMessageBox.warning(
+                self, tr("title_signature_extract_error"),
+                "В базе анализа пока нет функций. Сначала выполните дизассемблирование "
+                "и при необходимости импортируйте символы (.elf/.map/.sym).")
+            return
+        prof = get_mcu_profile(self.current_mcu) or {}
+        src_name = "текущая прошивка"
+        if self.current_project_dir is not None:
+            src_name = f"проект {Path(self.current_project_dir).name}"
+        self._start_worker(
+            "extract_signatures_current",
+            "Извлечение сигнатур из текущей прошивки…",
+            raw_asm=raw_asm,
+            mcu_type=self.current_mcu,
+            f_cpu=self.current_f_cpu,
+            arch=str(prof.get("architecture", "avr")),
+            names_by_addr=names_by_addr,
+            source=src_name,
+        )
+
+    def action_extract_signatures_elf(self) -> None:
+        """Выучить сигнатуры из ELF с символами (своя сборка .ino через arduino-cli,
+        Arduino IDE build-артефакт *.ino.elf и т.п.)."""
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Извлечь сигнатуры из ELF с символами",
+            "",
+            "ELF (*.elf *.axf *.out);;All (*.*)",
+        )
+        if not path:
+            return
+        prof = get_mcu_profile(self.current_mcu) or {}
+        tc_bin = self.toolchain.avr_gcc.parent if self.toolchain and self.toolchain.avr_gcc else None
+        self._start_worker(
+            "extract_signatures_elf",
+            "Извлечение сигнатур из ELF…",
+            elf_path=path,
+            mcu_type=self.current_mcu,
+            f_cpu=self.current_f_cpu,
+            arch=str(prof.get("architecture", "avr")),
+            toolchain_bin_dir=str(tc_bin) if tc_bin else None,
+        )
 
     def action_firmware_diff(self) -> None:
         if self._analysis_db_busy():

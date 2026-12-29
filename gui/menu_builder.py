@@ -93,6 +93,10 @@ def build_menus(win) -> None:
     win.act_m_import_sym = win.tools_menu.addAction(tr("btn_import_symbols"), win.action_import_symbols)
     win.act_m_load_desc = win.tools_menu.addAction(tr("btn_load_device_desc"), win.action_load_device_desc)
     win.act_m_load_sigs = win.tools_menu.addAction(tr("btn_load_signatures"), win.action_load_signatures)
+    win.act_m_extract_sigs_current = win.tools_menu.addAction(
+        tr("btn_extract_signatures_current"), win.action_extract_signatures_current)
+    win.act_m_extract_sigs_elf = win.tools_menu.addAction(
+        tr("btn_extract_signatures_elf"), win.action_extract_signatures_elf)
     win.act_m_fw_diff = win.tools_menu.addAction(tr("btn_firmware_diff"), win.action_firmware_diff)
     win.act_m_rizin_import = win.tools_menu.addAction(tr("btn_rizin_import"), win.action_rizin_import)
     win.tools_menu.addSeparator()

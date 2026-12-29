@@ -612,6 +612,45 @@ class WorkerResultsMixin:
                     )
                     self._auto_commit("Static auto-analysis [auto]")
 
+        elif w_type == "extract_signatures":
+            from core.analysis.signatures import SignatureDatabase
+
+            target = res.get("path") or ""
+            loaded_msg = ""
+            try:
+                if target and Path(target).is_file():
+                    self._signature_db = SignatureDatabase.from_json_file(
+                        target, include_builtin=True)
+                    loaded_msg = (
+                        f"База перезагружена: {len(self._signature_db.rules)} правил "
+                        "(включая встроенные) — будут применены при следующем "
+                        "Автоанализе/реконструкции."
+                    )
+            except Exception as exc:
+                loaded_msg = f"Файл базы записан, но перезагрузить его не удалось: {exc}"
+            skipped = res.get("skipped") or []
+            skip_text = ""
+            if skipped:
+                lines = [
+                    f"{s.get('name', '?')}: {s.get('reason', '')}"
+                    for s in skipped[:15]
+                ]
+                skip_text = "\nПропущено:\n" + "\n".join(lines)
+            names = res.get("rule_names") or []
+            names_text = ("\nПравила: " + ", ".join(names[:30])) if names else ""
+            summary = (
+                f"Источник: {res.get('source', '')}\n"
+                f"Рассмотрено функций: {res.get('considered', 0)}\n"
+                f"Извлечено правил: {res.get('rules_count', 0)}; добавлено новых: "
+                f"{res.get('added', 0)}; уже было в базе: {res.get('unchanged', 0)}; "
+                f"всего в файле: {res.get('total', 0)}.\n"
+                f"Файл пользовательской базы: {target}\n{loaded_msg}{names_text}{skip_text}"
+            )
+            self.statusBar().showMessage(
+                f"Сигнатуры извлечены: добавлено {res.get('added', 0)}, "
+                f"всего в базе {res.get('total', 0)}.")
+            QMessageBox.information(self, tr("msg_signatures_extracted"), summary)
+
         elif w_type == "check_syntax":
             _variant = str(res.get("variant") or "cpp")
             self._apply_variant_diagnostics(_variant, res.get("diagnostics") or [])
