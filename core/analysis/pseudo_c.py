@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any
 
 from core.analysis.arduino_semantic import (
     cleanup_decompiled_lines, cleanup_translit_lines, rename_decompiled_vars)
@@ -276,7 +276,7 @@ def build_pseudo_c(program: Any, lift_result: Any = None, heuristic: Any = None)
         lines.append(f"/* ── {disp} @ 0x{entry:04X} — {tech or status} {mark} ── */")
         if not body and not sig:
             lines.append("{")
-            lines.append(f"    /* ? тело не поднято ни строгим, ни эвристическим треком */")
+            lines.append("    /* ? тело не поднято ни строгим, ни эвристическим треком */")
             lines.append("}")
             lines.append("")
             continue

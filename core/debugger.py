@@ -16,7 +16,7 @@ Qt-независимое ядро: GUI-док только отображает
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Optional
+from typing import Any, Optional
 
 from core.analysis.avr_executor import AVRExecutionState
 from core.analysis.ir_program import IRProgram

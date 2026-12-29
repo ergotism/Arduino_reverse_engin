@@ -14,7 +14,7 @@ for _p in [_curr] + list(_curr.parents):
             sys.path.insert(0, str(_p))
         break
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDockWidget, QFileDialog, QGridLayout, QHBoxLayout,
@@ -45,7 +45,7 @@ from core.mcu_profiles import MCU_PROFILES, get_mcu_profile
 from core.project_manager import ProjectManager
 from core.toolchain_finder import ToolchainFinder, ToolchainPaths
 
-from gui.highlighters import AsmHighlighter, CppHighlighter
+from gui.highlighters import AsmHighlighter
 from gui.asm_view_mixin import AsmViewMixin
 from gui.icons import create_app_icon
 from gui.ir_tabs_mixin import ASM_SKELETON_TAB, IR_SKELETON_TAB, IrTabsMixin

@@ -107,12 +107,10 @@ HEX/ASM → round-trip ASM → IR → анализ пинов → evidence (пл
 - [Политика, требования, ожидания и планы](docs/POLICY.md) — действующие принципы продукта, поддерживаемые МК/среда, обещания и не-обещания, дорожная карта. Нормативный источник вместо прежних планов.
 - [Руководство пользователя и разработчика](docs/MANUAL.md) — установка, сценарии работы, GUI, headless, разработка и точки расширения. Начинать здесь.
 - [Справочник модулей](docs/MODULE_REFERENCE.md) — сгенерированный обзор каждого модуля, класса и функции (обновляется `python tools/gen_module_docs.py`).
-- [План двух треков и верификации](docs/PLAN_DUAL_TRACK_DREAD.md) — архитектура стадий (исторический план; действующая политика — [POLICY.md](docs/POLICY.md)).
-- [Аудит реконструкции](docs/AUDIT_RECONSTRUCTION.md) — инвентарь генераторов и разбор причин прежнего устройства; текст про VM-генераторы и прочую удалённую технику сохранён как история диагноза.
-- [План реформы](docs/REFORM_PLAN.md), [первоначальный план офлайн-скетчей и SimulIDE](ARDUINO_OFFLINE_SIMULIDE_PLAN.md) — история постановки задачи.
+- План двух треков и верификации (`docs/PLAN_DUAL_TRACK_DREAD.md`), аудит реконструкции (`docs/AUDIT_RECONSTRUCTION.md`), план реформы (`docs/REFORM_PLAN.md`), первоначальный план офлайн-скетчей (`ARDUINO_OFFLINE_SIMULIDE_PLAN.md`) — исторические документы (исторический документ; в репозиторий не включён — ссылка оставлена как след аудита). Действующая нормативная часть — [POLICY.md](docs/POLICY.md).
 - [Автоматизация SimulIDE](docs/SIMULIDE_AUTOMATION.md), [проверка скетча в SimulIDE](docs/simulide_sketch_verification.md), [живой e2e-прогон](docs/simulide_e2e_test.md).
 - [Детекторы API по регистрам](docs/arduino_api_detectors.md), [компиляторный каталог API](docs/arduino_api_catalog.md), [native lifter](docs/native_lifter.md).
-- [статус прежних пожеланий](docs/LEGACY_REQUESTS_STATUS.md), [архитектура](docs/ARCHITECTURE.md), [редактируемая схема планов](docs/MCU_RECONSTRUCTION_IDE_PLAN.drawio).
+- [архитектура](docs/ARCHITECTURE.md). Статус прежних пожеланий (`docs/LEGACY_REQUESTS_STATUS.md`) и схема планов (`docs/MCU_RECONSTRUCTION_IDE_PLAN.drawio`) — (исторический документ; в репозиторий не включён — ссылка оставлена как след аудита).
 - [Правила разработки](AGENTS.md).
 
 ## Разработка и CI

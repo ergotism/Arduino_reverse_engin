@@ -176,7 +176,6 @@ def _loop_anchor_labels(body_lines: list[str], start: int) -> int | None:
 def _split_main(body: str) -> tuple[str, str, str]:
     """(decls, pre_loop, loop_part): верхние объявления и тело по бесконечному циклу."""
     lines = body.splitlines()
-    depths = _depths(lines)
     decls: list[str] = []
     rest_start = 0
     li = 0
