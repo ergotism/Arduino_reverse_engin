@@ -2,7 +2,7 @@
 
 <!-- Сгенерировано tools/gen_module_docs.py. Не править вручную: после изменения кода выполните `python tools/gen_module_docs.py` и закоммитьте результат. -->
 
-Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 134. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
+Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 135. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
 
 ## `core`
 
@@ -2468,6 +2468,118 @@ pgm_read_byte без pgmspace.h и SFR-имена без avr/io.h — добав
 ### Функция `build_decompiled_bundle(analysis_result: Dict[str, Any], db: Optional[AnalysisDB]=None) -> str`
 
 Объединяет все `pdg`-фрагменты из `analyze_firmware` в один C-текст.
+
+## `core.analysis.signature_extractor`
+
+> Модуль:
+> Автоматическое извлечение сигнатур функций из сборок с символами
+> (ELF `.elf` со `.symtab`, либо текущая прошивка с уже известными именами функций).
+>
+> Смысл: сигнатура можно выучить только там, где имя функции уже известно.
+> Голая прошивка `.hex`/`.bin` имен не содержит — из неё имена не извлечь.
+> Поэтому источники истины для обучения:
+>
+> 1. Собственные сборки: `.ino` собирается arduino-cli (см. `ArduinoCliCompiler`),
+>    готовый `.elf` в выходном каталоге содержит таблицу символов. Имена функций
+>    берутся из `.symtab` (`symbol_importer.parse_elf_symbols`), инструкции —
+>    дизассемблированием исполняемых секций.
+> 2. Текущая загруженная прошивка, по именам которой уже применён импорт символов
+>    (`imported`), ручная разметка (`user`) или оригинал дизассемблера:
+>    `rules_from_ir_program` по IR-программе и карте адрес -> имя.
+>
+> Извлечённое правило обобщает инструкцию так, чтобы оно переживало
+> перелинковку другой прошивки того же тулчейна:
+>
+> - операнды переходов/вызовов (`call/jmp/rcall/rjmp/br*/icall/...`) -> `*`;
+> - абсолютный адрес в `lds/sts` -> `<addr>`;
+> - регистры и непосредственные операнды арифметики сохраняются как есть
+>   (это семантика библиотечной функции; другой `-O`/тулчейн = другое правило,
+>   при слиянии варианты одного имени сосуществуют).
+>
+> Правила копятся в пользовательской базе `signatures_custom.json` рядом с
+> настройками приложения (`config/` в папке приложения, см. `config_manager`),
+> слияние с существующим файлом — без дублей, атомарной заменой. GUI при этом
+> подмешивает файл к встроенным правилам автоматически при старте.
+>
+> Модуль Qt-независимый, `shell=True` нигде нет; дизассемблирование ELF
+> выполняет вызывающий код через переданный `disassembler` (GUI-воркер на
+> avr-objdump) либо локальный capstone, если он установлен.
+
+Константы модуля: `CUSTOM_SIGNATURES_FILENAME = 'signatures_custom.json'`, `DEFAULT_EXTRACT_PRIORITY = 30`, `DEFAULT_MAX_PATTERN_INSNS = 14`, `MIN_PATTERN_INSNS = 3`, `_MAX_ELF_SECTIONS = 4096`, `_ELF_MAGIC = b'\x7fELF'`, `_SHT_PROGBITS = 1`, `_SHF_EXECINSTR = 4`
+
+### Функция `_is_control(mnemonic: str) -> bool`
+
+### Класс `ExtractionReport`
+
+Итог извлечения: построенные правила и пропущенные имена с причинами.
+
+#### Метод `to_dict(self) -> Dict[str, Any]`
+
+### Класс `MergeReport`
+
+#### Метод `to_dict(self) -> Dict[str, Any]`
+
+### Функция `get_custom_signature_db_path() -> Path`
+
+Файл пользовательской базы сигнатур в каталоге настроек приложения.
+
+### Класс `_Insn`
+
+### Функция `_coerce_insn(item: Any) -> Optional[_Insn]`
+
+### Функция `_coerce_insns(insns: Sequence[Any]) -> List[_Insn]`
+
+### Функция `_generalize_operand(mnemonic: str, operand: str) -> str`
+
+### Функция `generalize_mnemonic_seq(insns: Sequence[Any], *, max_pattern_insns: int=DEFAULT_MAX_PATTERN_INSNS) -> Tuple[str, ...]`
+
+Шаблонная последовательность инструкций: адреса переходов обобщены.
+
+### Функция `_build_pattern_hex(coerced: Sequence[_Insn], *, max_bytes_insns: int=8) -> str`
+
+Байтовый префикс функции; инструкции переходов маскируются целиком.
+
+### Функция `rule_from_instructions(name: str, insns: Sequence[Any], *, source: str='', arch: str='avr', priority: int=DEFAULT_EXTRACT_PRIORITY, max_pattern_insns: int=DEFAULT_MAX_PATTERN_INSNS) -> Optional[FunctionSignatureRule]`
+
+Одно правило из инструкций функции или None, если учить нечего.
+
+### Функция `_skip_reason(name: str, skip_names: frozenset) -> Optional[str]`
+
+### Функция `rules_from_named_instructions(named_insns: Mapping[str, Sequence[Any]], *, source: str='', arch: str='avr', skip_names: frozenset=DEFAULT_SKIP_NAMES, priority: int=DEFAULT_EXTRACT_PRIORITY, max_pattern_insns: int=DEFAULT_MAX_PATTERN_INSNS) -> ExtractionReport`
+
+Правила по карте «имя функции -> её инструкции» с отчётом о пропущенных.
+
+### Функция `rules_from_ir_program(program: Any, names_by_addr: Mapping[int, str], *, source: str='', arch: str='avr', **kwargs: Any) -> ExtractionReport`
+
+Правила по IR-программе и известным именам функций (адрес -> имя).
+
+### Функция `rule_to_dict(rule: FunctionSignatureRule) -> Dict[str, Any]`
+
+Правило -> JSON-объект в формате `SignatureDatabase.from_json_file`.
+
+### Функция `_rule_from_dict(item: Any) -> FunctionSignatureRule`
+
+### Функция `_rule_key(rule: FunctionSignatureRule) -> Tuple[str, str, str, Tuple[str, ...]]`
+
+### Функция `merge_rules_into_file(path: str | Path, rules: Sequence[FunctionSignatureRule]) -> MergeReport`
+
+Слить правила в JSON-базу пользователя: без дублей, атомарно.
+
+### Класс `ElfCodeSection`
+
+### Функция `_read_cstr(buf: bytes, offset: int) -> str`
+
+### Функция `elf_code_sections(data: bytes) -> List[ElfCodeSection]`
+
+Исполняемые секции ELF32/ELF64 (LE/BE) с их байтами.
+
+### Функция `_capstone_named_instructions(sections: Sequence[ElfCodeSection], symbols: Sequence[Any], mcu_type: str) -> Dict[str, List[Dict[str, Any]]]`
+
+Инструкции по символам через capstone (если установлен).
+
+### Функция `extract_from_elf(path: str | Path, *, mcu_type: str='atmega328p', f_cpu: int=16000000, arch: str='avr', disassembler: Optional[Callable[[Sequence[ElfCodeSection], str], str]]=None, source: Optional[str]=None) -> ExtractionReport`
+
+Сигнатуры из ELF с `.symtab`: имена — из символов, код — дизассемблированием.
 
 ## `core.analysis.signatures`
 
@@ -5496,6 +5608,18 @@ Show conservative reachable ASM regions from reset and named ISR roots.
 #### Метод `action_load_device_desc(self) -> None`
 
 #### Метод `action_load_signatures(self) -> None`
+
+#### Метод `_restore_persisted_databases(self) -> None`
+
+Восстановить описание МК и автоизвлечённую базу сигнатур при старте.
+
+#### Метод `action_extract_signatures_current(self) -> None`
+
+Выучить сигнатуры из текущей прошивки по уже известным именам функций.
+
+#### Метод `action_extract_signatures_elf(self) -> None`
+
+Выучить сигнатуры из ELF с символами (своя сборка .ino через arduino-cli, Arduino IDE build-артефакт *.ino.elf и т.п.).
 
 #### Метод `action_firmware_diff(self) -> None`
 

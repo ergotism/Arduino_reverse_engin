@@ -51,6 +51,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "agent_review_before_apply": True,
     "git_auto_commit": True,      # авто-коммиты, только если Git включён в проекте
     "default_mcu": "atmega328p",
+    "device_desc_path": "",       # последнее загруженное описание МК (ATDF/SVD); пусто — не восстанавливать
     "default_baudrate": 115200,
     "log_level": "INFO",          # DEBUG/INFO/WARNING/ERROR — файл logs/mcu_ide.log
 }
