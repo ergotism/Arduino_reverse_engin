@@ -211,6 +211,61 @@ def test_filter_lifted_code_removes_bodies_and_prototypes():
     assert "fn_0x0300" in out
 
 
+def test_bodies_fallback_when_records_lack_targets():
+    # Рекорды без target/successors (цели вызовов только именами) — IR-детект
+    # входа слеп, но тела эвристики содержат main с for(;;): setup — последний
+    # вызов перед циклом, loop — первый в его голове.
+    prog = _synthetic_program()
+    for rec in prog.records.values():
+        rec["target"] = None
+        rec.pop("successors", None)
+        # rjmp-операнды вида '0x010A' тоже убираем — пусть решает текст тел
+        rec["operands"] = [op if not op.startswith("0x") else "0x0000"
+                           for op in rec["operands"]]
+    bodies = {
+        0x0000: "static void fn_0x0000(void)\n{\n  fn_0x0100();\n}\n",
+        0x0100: ("static void fn_0x0100(void)\n{\n  fn_0x0200();\n"
+                 "  fn_0x0300();\n  for (;;) {\n    fn_0x0340();\n  }\n}\n"),
+    }
+    cls = classify_program(prog, bodies=bodies)
+    assert cls.main_addr == 0x0100
+    assert cls.setup_addr == 0x0300
+    assert cls.loop_addr == 0x0340
+    assert cls.user  # фильтр применим, а не молчаливый откат к полному выводу
+    assert any("по текстам тел" in d for d in cls.diagnostics)
+
+
+def test_classify_never_raises_on_broken_program():
+    prog = SimpleNamespace(
+        mcu_type=None, reset_address=0x0100, f_cpu=0,
+        functions={0x0100: _fn(0x0100, [0x0100])},
+        records=None, flash=None, vectors=None,
+    )
+    cls = classify_program(prog, bodies={})
+    assert not cls.user
+    assert cls.diagnostics  # причина видна, а не тихий откат на полный вывод
+
+
+def test_main_pattern_without_rewind_record():
+    # Форма main на ATmega2560 без USB: IR-билдер выбрасывает блок
+    # `call loop; rjmp назад` — у вызова loop() нет return-site, а rjmp-
+    # записи в рекордах нет вовсе. Паттерн должен распознать loop() как
+    # последний вызов main, setup() — как предыдущий.
+    prog = _synthetic_program()
+    prog.records.pop(0x0112, None)          # rjmp назад на голову цикла
+    prog.records.pop(0x010E, None)          # serialEventRun (нет на mega без USB)
+    main_fn = prog.functions[0x0100]
+    main_fn.addresses = [a for a in main_fn.addresses
+                         if a not in (0x010E, 0x0112)]
+    cls = classify_program(prog)
+    assert cls.main_addr == 0x0100
+    assert cls.setup_addr == 0x0300
+    assert cls.loop_addr == 0x0340
+    assert not cls.monolithic_main
+    assert 0x0300 in cls.user and 0x0340 in cls.user
+    assert 0x0100 not in cls.user  # main ядра не пользовательский код
+
+
 def test_heuristic_excludes_reset_on_fixture():
     prog = build_ir_program(FIXTURE.read_text(encoding="utf-8"),
                             mcu_type="atmega328p", f_cpu=16_000_000)

@@ -557,10 +557,15 @@ class PipelineWorker(QThread):
                 heur = build_heuristic_cpp(program, f_cpu=f_cpu)
                 src_code, src_prov = heur.code, dict(heur.provenance)
                 _cls = getattr(heur, "classification", None)
-                if _cls is not None:
+                if _cls is not None and _cls.user:
                     self.progress.emit(
                         f"Пользовательский код: {_cls.summary()['user_functions']} функций; "
                         f"тел ядра/библиотек исключено {len(_cls.excluded_addrs)}")
+                elif _cls is not None:
+                    _diag = (_cls.diagnostics[0] if _cls.diagnostics
+                             else "setup/loop не определены")
+                    self.progress.emit(
+                        f"⚠ Фильтр пользовательского кода не сработал: {_diag}")
                 dread_report = None
                 smt_blocks = None
                 try:

@@ -49,6 +49,9 @@ class CodeClassification:
     setup_addr: Optional[int] = None
     loop_addr: Optional[int] = None
     monolithic_main: bool = False
+    # Диагностика определения входа (почему setup/loop не нашлись, какие
+    # фазы упали) — чтобы отказ фильтра был виден, а не молчаливым откатом.
+    diagnostics: list[str] = field(default_factory=list)
 
     @property
     def excluded(self) -> dict[int, str]:
@@ -74,6 +77,7 @@ class CodeClassification:
             "loop": f"0x{self.loop_addr:04X}" if self.loop_addr is not None else None,
             "monolithic_main": self.monolithic_main,
             "named_api": len(self.names),
+            "diagnostics": list(self.diagnostics),
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -184,26 +188,80 @@ def _detect_entries(program: Any, cls: CodeClassification) -> None:
             cls.main_addr = cand
             cls.setup_addr, cls.loop_addr = found
             return
-    # Монолитный main (bare-metal / фикстуры): первая же цель reset.
+    # Монолитный main (bare-metal / фикстуры): лучшая из целей reset —
+    # первая цель часто CRT-хелпер (clear bss), а не main: предпочитаем
+    # функцию с бесконечным циклом и несколькими вызовами внутри.
     if candidates:
-        cls.main_addr = candidates[0]
-        cls.setup_addr = candidates[0]
-        cls.loop_addr = candidates[0]
+        def _mono_score(c: int) -> int:
+            score = 0
+            try:
+                if _rewind_target(program, c) is not None:
+                    score += 2
+            except Exception:
+                pass
+            if len(getattr(functions[c], "callees", ()) or ()) >= 2:
+                score += 1
+            return score
+        best = max(candidates, key=_mono_score)
+        cls.main_addr = best
+        cls.setup_addr = best
+        cls.loop_addr = best
         cls.monolithic_main = True
+    else:
+        cls.diagnostics.append(
+            f"IR-детект: целей вызовов из reset не найдено "
+            f"(reset={cls.reset_addr})")
+
+
+def _return_site(program: Any, site: int) -> Optional[int]:
+    """Адрес возврата вызова (successor kind=return-site), если записан."""
+    rec = _record(program, site)
+    for succ in (rec.get("successors") or []):
+        if isinstance(succ, dict) and succ.get("kind") == "return-site":
+            try:
+                return int(str(succ.get("to")), 0)
+            except (TypeError, ValueError):
+                return None
+    return None
 
 
 def _arduino_main_pattern(program: Any, cand: int,
                           functions: dict) -> Optional[tuple[int, int]]:
     """(setup, loop), если cand — main() ядра Arduino, иначе None."""
+    sites = [(s, t) for (s, t) in _call_sites(program, cand) if t in functions]
+    if len(sites) < 2:
+        return None
     head = _rewind_target(program, cand)
     if head is None:
-        return None
-    sites = _call_sites(program, cand)
-    loop_at_head = [t for (s, t) in sites if s == head and t in functions]
+        # IR-билдер может выбросить блок обратного перехода после вызова
+        # loop(): тогда return-site ведёт на rjmp/jmp, прыгающий назад на
+        # голову цикла, а иногда return-site вообще не записан, и вызов
+        # loop() оказывается последним в функции без продолжения.
+        by_addr = {s: t for (s, t) in sites}
+        for (s, _t) in sites:
+            rs = _return_site(program, s)
+            if rs is None:
+                continue
+            rs_rec = _record(program, rs)
+            if str(rs_rec.get("mnemonic", "")).lower() in ("rjmp", "jmp"):
+                tgt = _target_of(rs_rec)
+                if tgt is not None and cand <= tgt <= s and tgt in by_addr:
+                    head = tgt
+                    break
+        if head is None:
+            # Вызов без return-site — последний вызов main и есть loop().
+            s0, t0 = sites[-1]
+            if _return_site(program, s0) is None:
+                pre = [t for (s, t) in sites[:-1]
+                       if t != t0 or s < s0]
+                if pre:
+                    return (pre[-1], t0)
+            return None
+    loop_at_head = [t for (s, t) in sites if s == head]
     if not loop_at_head:
         return None
     pre = [t for (s, t) in sites
-           if s < head and t in functions and t != loop_at_head[0]]
+           if s < head and t != loop_at_head[0]]
     if not pre:
         return None  # монолитный main: вызовов до цикла нет
     return (pre[-1], loop_at_head[0])  # ближайший к циклу вызов — setup()
@@ -541,7 +599,82 @@ def _uart_ctor_index(sig: _FnSignals, uart_addrs: dict[int, set[int]]) -> Option
     return None
 
 
-def classify_program(program: Any) -> CodeClassification:
+_INF_LOOP_LINE_RE = re.compile(
+    r"^\s*(for\s*\(\s*;\s*;\s*\)|while\s*\(\s*(1|true)\s*\))")
+_FN_CALL_RE = re.compile(r"\bfn_0x([0-9A-Fa-f]+)\s*\(")
+
+
+def _body_inf_loop_index(lines: list[str]) -> Optional[int]:
+    """Строка начала бесконечного цикла в тексте тела (for(;;)/while(1)/L: goto L)."""
+    for j, ln in enumerate(lines):
+        if _INF_LOOP_LINE_RE.match(ln):
+            return j
+        m = re.match(r"^\s*([\w]+):\s*$", ln)
+        if m:
+            k = j + 1
+            while k < len(lines) and (not lines[k].strip()
+                                      or lines[k].strip().startswith("//")
+                                      or lines[k].strip().startswith("/*")):
+                k += 1
+            if k < len(lines) and re.fullmatch(
+                    rf"goto\s+{re.escape(m.group(1))}\s*;", lines[k].strip()):
+                return j
+    return None
+
+
+def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
+                        functions: dict) -> None:
+    """Фолбэк определения main/setup/loop по текстам тел эвристики.
+
+    Нужен, когда рекорды IR не дают целей вызовов (нет target/successors):
+    текстовая эвристика та же, что исторически работала в sketch_ready
+    (тело с бесконечным циклом, вызов loop() в его голове, setup() —
+    последний вызов перед циклом).
+    """
+    def calls_in(text: str, exclude: int) -> list[int]:
+        out: list[int] = []
+        for mm in _FN_CALL_RE.finditer(text):
+            t = int(mm.group(1), 16)
+            if t in functions and t != exclude and t not in out:
+                out.append(t)
+        return out
+
+    ordered = sorted(bodies)
+    # Сначала кандидаты из тела reset (как _find_main_addr в sketch_ready).
+    if cls.reset_addr is not None and cls.reset_addr in bodies:
+        reset_calls = calls_in(bodies[cls.reset_addr], cls.reset_addr)
+        with_loop = [a for a in reset_calls
+                     if a in bodies and _body_inf_loop_index(
+                         bodies[a].splitlines()) is not None]
+        ordered = with_loop + [a for a in ordered if a not in with_loop]
+    for addr in ordered:
+        if addr == cls.reset_addr:
+            continue
+        lines = bodies[addr].splitlines()
+        loop_idx = _body_inf_loop_index(lines)
+        if loop_idx is None:
+            continue
+        pre_calls = calls_in("\n".join(lines[:loop_idx]), addr)
+        head_calls = calls_in("\n".join(lines[loop_idx:loop_idx + 5]), addr)
+        if head_calls and pre_calls:
+            cls.main_addr = addr
+            cls.setup_addr = pre_calls[-1]
+            cls.loop_addr = head_calls[0]
+            cls.monolithic_main = False
+            cls.diagnostics.append(
+                f"main/setup/loop по текстам тел: main @0x{addr:04X}")
+            return
+        if not pre_calls and not head_calls and cls.main_addr is None:
+            cls.main_addr = addr
+            cls.setup_addr = addr
+            cls.loop_addr = addr
+            cls.monolithic_main = True
+            cls.diagnostics.append(
+                f"монолитный main по текстам тел: @0x{addr:04X}")
+            return
+
+
+def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> CodeClassification:
     """Разделить функции программы на user/core/library/unreachable."""
     cls = CodeClassification()
     functions = getattr(program, "functions", None) or {}
@@ -549,7 +682,19 @@ def classify_program(program: Any) -> CodeClassification:
         return cls
     entries = sorted(functions)
     entry_set = set(entries)
-    _detect_entries(program, cls)
+    # Детект входа не имеет права ронять классификацию: тела/диагностика
+    # позже объяснят, что именно не нашлось.
+    try:
+        _detect_entries(program, cls)
+    except Exception as exc:
+        cls.diagnostics.append(f"детект входа по IR упал: {exc!r}")
+    if bodies and (cls.setup_addr is None or cls.monolithic_main):
+        # Текстовый детект может перебить монолитное предположение IR
+        # (например, монолит «назначили» на CRT-хелпер из reset).
+        try:
+            _detect_from_bodies(cls, bodies, functions)
+        except Exception as exc:
+            cls.diagnostics.append(f"детект входа по телам упал: {exc!r}")
 
     # Графы: прямые вызовы (для user-достижимости) и полное замыкание
     # (callees_of с косвенными целями — для «достижимо вообще»).
@@ -574,8 +719,18 @@ def classify_program(program: Any) -> CodeClassification:
 
     defs = _defs_for(program)
     reg_sets = _port_register_sets(defs)
-    signals = _signals(program, defs, reg_sets)
-    vtable = _vtable_members(program, entry_set)
+    try:
+        signals = _signals(program, defs, reg_sets)
+    except Exception as exc:
+        cls.diagnostics.append(f"сигнатуры функций не собраны: {exc!r}")
+        signals = {}
+    for _e in entries:
+        signals.setdefault(_e, _FnSignals())
+    try:
+        vtable = _vtable_members(program, entry_set)
+    except Exception as exc:
+        cls.diagnostics.append(f"vtable-скан упал: {exc!r}")
+        vtable = set()
 
     # main-вызовы ядра (init/initVariant/USB/serialEventRun): все прямые
     # цели main, кроме setup/loop.
@@ -592,7 +747,11 @@ def classify_program(program: Any) -> CodeClassification:
                 break
 
     # --- сильные сигнатуры ядра -------------------------------------------
-    uart_addrs = _uart_register_addrs(defs)
+    try:
+        uart_addrs = _uart_register_addrs(defs)
+    except Exception as exc:
+        cls.diagnostics.append(f"карта регистров UART не построена: {exc!r}")
+        uart_addrs = {}
     strong: dict[int, str] = {}
     for entry in entries:
         fn = functions[entry]
@@ -736,6 +895,11 @@ def classify_program(program: Any) -> CodeClassification:
         # C++-классы ядра (Print/Stream/WString), avr-libc и служебные хелперы.
         cls.library[entry] = ("вне объекта скетча (библиотека/ядро); "
                               "вызывается из пользовательского кода, тело не перенесено")
+    if not cls.user:
+        cls.diagnostics.append(
+            "пользовательский код не выделен: setup/loop не определены "
+            f"(reset={cls.reset_addr}, main={cls.main_addr}, "
+            f"функций всего {len(entries)}) — фильтр отключён, вывод полный")
     return cls
 
 
