@@ -475,7 +475,7 @@ def test_ai_reconstruction_asks_before_replacing_cpp(window):
         return "ollama" if key == "ai_provider" else original_get(key, default)
 
     window.disasm_meta = {"asm_text": "ret"}
-    window.cpp_editor.setPlainText("// мой код")
+    window.cpp_heuristic_editor.setPlainText("// мой код")
     with patch.object(module.config, "get", side_effect=fake_get), \
             patch.object(window, "_start_worker") as start:
         with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.No):
@@ -488,7 +488,7 @@ def test_ai_reconstruction_asks_before_replacing_cpp(window):
 
 def test_replaced_cpp_is_backed_up(window):
     project = _open_new_project(window)
-    window.cpp_editor.setPlainText("// мой код")
+    window.cpp_heuristic_editor.setPlainText("// мой код")
     name = window._backup_cpp_before_replace("// новый код")
     assert (project / "reconstructed_src" / name).read_text(encoding="utf-8") == "// мой код"
     assert window._backup_cpp_before_replace("// мой код") == ""
@@ -533,14 +533,14 @@ def test_failed_backup_keeps_the_editor_and_says_so(window):
     _open_new_project(window)
     window.current_mcu = "atmega328p"
     window._set_raw_asm((Path(__file__).parent / "fixtures" / "ir_timer_table.asm").read_text(encoding="utf-8"))
-    window.cpp_editor.setPlainText("// мой код")
+    window.cpp_heuristic_editor.setPlainText("// мой код")
     with patch.object(window.pm, "save_reconstructed_cpp", side_effect=OSError("только чтение")), \
             patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes) as ask, \
             patch.object(QMessageBox, "warning") as warning:
         window.action_generate_cpp_from_ir()
     assert "reconstructed_before_ir_" in ask.call_args.args[2]
     warning.assert_called_once()
-    assert window.cpp_editor.toPlainText() == "// мой код"
+    assert window.cpp_heuristic_editor.toPlainText() == "// мой код"
 
 
 def test_shared_default_vector_is_bad_interrupt_not_an_isr():

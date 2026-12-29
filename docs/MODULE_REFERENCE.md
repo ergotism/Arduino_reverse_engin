@@ -5421,7 +5421,7 @@ Install and retain the app-wide QMessageBox copyability filter.
 > Модуль:
 > Вкладки «ASM-скелет» и «IR-скелет» правой панели и генерация C++ из IR.
 
-Константы модуля: `MAIN_TAB_ASM = 'asm'`, `MAIN_TAB_CPP = 'cpp'`, `MAIN_TAB_ARDUINO = 'arduino'`, `MAIN_TAB_ASM_SKELETON = 'asm_skeleton'`, `MAIN_TAB_IR_SKELETON = 'ir_skeleton'`, `MAIN_TAB_STRINGS = 'strings'`, `MAIN_TAB_HEX = 'hex'`, `MAIN_TAB_GRAPH = 'graph'`, `MAIN_TAB_CPP_STRICT = 'cpp_strict'`, `MAIN_TAB_CPP_HEURISTIC = 'cpp_heuristic'`, `MAIN_TAB_PSEUDO_C = 'pseudo_c'`, `MAIN_TAB_C_SKELETON = 'c_skeleton'`, `MAIN_TAB_MERGED_CPP = 'merged_cpp'`
+Константы модуля: `MAIN_TAB_ASM = 'asm'`, `MAIN_TAB_ARDUINO = 'arduino'`, `MAIN_TAB_ASM_SKELETON = 'asm_skeleton'`, `MAIN_TAB_IR_SKELETON = 'ir_skeleton'`, `MAIN_TAB_STRINGS = 'strings'`, `MAIN_TAB_HEX = 'hex'`, `MAIN_TAB_GRAPH = 'graph'`, `MAIN_TAB_CPP_STRICT = 'cpp_strict'`, `MAIN_TAB_CPP_HEURISTIC = 'cpp_heuristic'`, `MAIN_TAB_PSEUDO_C = 'pseudo_c'`, `MAIN_TAB_C_SKELETON = 'c_skeleton'`, `MAIN_TAB_MERGED_CPP = 'merged_cpp'`
 
 ### Класс `IrTabsMixin`
 
@@ -5433,9 +5433,9 @@ Install and retain the app-wide QMessageBox copyability filter.
 
 Страница трека плана v2: read-only C++-редактор + статусная строка.
 
-#### Метод `_build_main_tabs(self, asm_page: QWidget, strings_widget: QWidget, hex_widget: QWidget, graph_widget: QWidget, cpp_page: QWidget, theme_name: str) -> QTabWidget`
+#### Метод `_build_main_tabs(self, asm_page: QWidget, strings_widget: QWidget, hex_widget: QWidget, graph_widget: QWidget, theme_name: str) -> QTabWidget`
 
-Единый центральный QTabWidget: ASM/CPP/Arduino/скелеты/строки/hex/граф.
+Единый центральный QTabWidget: ASM/треки C++/Arduino/скелеты/строки/hex/граф.
 
 #### Метод `_project_root(self) -> Path | None`
 
@@ -5505,8 +5505,6 @@ Install and retain the app-wide QMessageBox copyability filter.
 
 #### Метод `_set_cpp_button_tips(self) -> None`
 
-#### Метод `_show_cpp_tab(self) -> None`
-
 #### Метод `_retranslate_right_tabs(self) -> None`
 
 #### Метод `_apply_skeleton_theme(self, theme_name: str) -> None`
@@ -5571,7 +5569,7 @@ C-скелет: вся программа одним читаемым C-файл
 
 #### Метод `action_compile_current_variant(self) -> None`
 
-Компиляция варианта ТЕКУЩЕЙ вкладки в HEX (legacy cpp — как раньше).
+Компиляция варианта ТЕКУЩЕЙ вкладки в HEX.
 
 #### Метод `action_check_current_syntax(self) -> None`
 
@@ -5669,7 +5667,7 @@ HEX-файл → страница HEX: инспектор бинарника п�
 
 #### Метод `_open_file_tab(self, path: Path) -> None`
 
-Исходный файл проекта — собственная редактируемая вкладка с кнопкой «Сохранить» в свой файл. Несколько файлов одного типа (cpp, ino, asm…) открываются одновременно в разных вкладках и не затирают друг друга и рабочие редакторы инструментов (cpp_editor/asm_editor/Arduino).
+Исходный файл проекта — собственная редактируемая вкладка с кнопкой «Сохранить» в свой файл. Несколько файлов одного типа (cpp, ino, asm…) открываются одновременно в разных вкладках и не затирают друг друга и рабочие редакторы инструментов (треки C++/asm_editor/Arduino).
 
 #### Метод `_open_document_tab(self, path: Path) -> None`
 
@@ -5720,10 +5718,6 @@ HEX-файл → страница HEX: инспектор бинарника п�
 #### Метод `_build_asm_page(self, theme_name)`
 
 Страница ASM: шапки с кнопками/опциями overlay, редактор, строки/hex-энтропия/граф.
-
-#### Метод `_build_cpp_page(self, theme_name)`
-
-Страница legacy reconstructed.cpp (пул вкладок; см. _build_main_tabs).
 
 #### Метод `_build_docks(self, theme_name)`
 
@@ -5778,6 +5772,20 @@ HEX-файл → страница HEX: инспектор бинарника п�
 #### Метод `action_clear_agent_chat(self) -> None`
 
 #### Метод `action_save_asm(self) -> None`
+
+#### Метод `_active_doc_editor(self)`
+
+Редактор текущей документ-вкладки дерева проекта или None.
+
+#### Метод `_active_cpp_editor(self)`
+
+Редактор C++ для compile/check/save/агента: текущий вариант → документ-вкладка → heuristic-пул (главная рабочая поверхность C++ после удаления legacy-страницы reconstructed.cpp).
+
+#### Метод `_active_cpp_text(self) -> str`
+
+#### Метод `_save_path_for_active_cpp(self, editor) -> Path | None`
+
+Куда сохранять текст активного C++: свой файл документ-вкладки, канонический файл трека или legacy reconstructed.cpp (фолбэк).
 
 #### Метод `action_save_cpp(self) -> None`
 
@@ -5867,10 +5875,6 @@ Show conservative reachable ASM regions from reset and named ISR roots.
 
 #### Метод `action_rizin_import(self) -> None`
 
-#### Метод `_refresh_cpp_outline(self) -> None`
-
-#### Метод `_on_cpp_outline_selected(self, index: int) -> None`
-
 #### Метод `_goto_cpp_symbol(self, token: str) -> None`
 
 #### Метод `action_check_cpp_syntax(self) -> None`
@@ -5959,11 +5963,15 @@ Prepare an isolated circuit and open it in the external simulator.
 
 #### Метод `action_list_pins(self) -> None`
 
+#### Метод `_main_cpp_editor(self)`
+
+Главная рабочая поверхность C++: heuristic-пул (после удаления legacy-страницы reconstructed.cpp); фолбэк на cpp_editor для голых экземпляров миксина в тестах.
+
 #### Метод `_pins_supported(self) -> bool`
 
 #### Метод `action_generate_cpp_from_ir(self) -> None`
 
-C++ из IR в основной (legacy) редактор + фоновый список пинов.
+C++ из IR в основной редактор + фоновый список пинов.
 
 #### Метод `_request_pin_list(self, *, note: str='', save: bool=False) -> None`
 
@@ -7044,6 +7052,10 @@ Draft a terminal command for the managed runner, never physical TX.
 #### Метод `_cpp_backup_hint(self, tag: str) -> str`
 
 Что случится с текущим C++ при замене (для диалога подтверждения).
+
+#### Метод `_main_cpp_editor(self)`
+
+Главная рабочая поверхность C++ (heuristic-пул после удаления legacy-страницы); фолбэк для голых экземпляров в тестах.
 
 #### Метод `_backup_cpp_before_replace(self, new_code: str, tag: str='ai') -> str | None`
 

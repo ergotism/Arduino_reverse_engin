@@ -24,7 +24,9 @@ class WorkerResultsMixin:
     """Обработка результатов фоновых задач PipelineWorker в MainWindow."""
 
     _VARIANT_EDITORS = {
-        "cpp": "cpp_editor",
+        # "cpp" — легаси-метка фолбэк-компиляции (см. action_compile_cpp):
+        # диагностики по ней показываем в heuristic-пуле.
+        "cpp": "cpp_heuristic_editor",
         "strict": "cpp_strict_editor",
         "heuristic": "cpp_heuristic_editor",
         "merged": "merged_cpp_editor",
@@ -34,7 +36,7 @@ class WorkerResultsMixin:
         "sketch_ready": "arduino_editor",
     }
     _VARIANT_TABS = {
-        "cpp": "cpp",
+        "cpp": "cpp_heuristic",
         "strict": "cpp_strict",
         "heuristic": "cpp_heuristic",
         "merged": "merged_cpp",
@@ -146,9 +148,8 @@ class WorkerResultsMixin:
             pass
 
     _PROBLEM_EDITOR_VARIANTS = {
-        "cpp_editor": ("cpp",),
         "cpp_strict_editor": ("strict",),
-        "cpp_heuristic_editor": ("heuristic",),
+        "cpp_heuristic_editor": ("heuristic", "cpp"),
         "merged_cpp_editor": ("merged",),
         "c_skeleton_editor": ("c_skeleton",),
         "pseudo_c_editor": ("pseudo",),
@@ -311,13 +312,22 @@ class WorkerResultsMixin:
             return tr("msg_backup_hint_no_project")
         return tr("msg_backup_hint_saved").format(tag=tag)
 
+    def _main_cpp_editor(self):
+        """Главная рабочая поверхность C++ (heuristic-пул после удаления
+        legacy-страницы); фолбэк для голых экземпляров в тестах."""
+        editor = getattr(self, "cpp_heuristic_editor", None)
+        if editor is None:
+            editor = getattr(self, "cpp_editor", None)
+        return editor
+
     def _backup_cpp_before_replace(self, new_code: str, tag: str = "ai") -> str | None:
         """Сохраняет текущий C++ перед заменой.
 
         Возвращает имя файла копии, пустую строку, если сохранять нечего,
         или None, если копию записать не удалось.
         """
-        current = self.cpp_editor.toPlainText()
+        _main_editor = self._main_cpp_editor()
+        current = _main_editor.toPlainText() if _main_editor is not None else ""
         if not current.strip() or self._without_inserted_pins(current).strip() == new_code.strip():
             return ""
         if not self.current_project_dir:
@@ -628,8 +638,10 @@ class WorkerResultsMixin:
                         return
                     if backup_note:
                         done_message += f" Прежний код: {backup_note}."
-                    self.cpp_editor.setPlainText(c_code)
-                    self._show_cpp_tab()
+                    _main_editor = self._main_cpp_editor()
+                    if _main_editor is not None:
+                        _main_editor.setPlainText(c_code)
+                    self.ensure_main_page("cpp_heuristic")
                     if self.current_project_dir:
                         try:
                             self.pm.save_reconstructed_cpp(c_code)
@@ -842,13 +854,14 @@ class WorkerResultsMixin:
                 if data.get("include_decompile"):
                     bundle = build_decompiled_bundle(res, db=self.analysis_db)
                     if bundle.strip():
-                        existing = self.cpp_editor.toPlainText()
-                        if not existing.strip():
-                            self.cpp_editor.setPlainText(bundle)
-                        else:
-                            self.cpp_editor.setPlainText(existing.rstrip() + "\n\n" + bundle)
-                        self._refresh_cpp_outline()
-                        self._show_cpp_tab()
+                        _main_editor = self._main_cpp_editor()
+                        if _main_editor is not None:
+                            existing = _main_editor.toPlainText()
+                            if not existing.strip():
+                                _main_editor.setPlainText(bundle)
+                            else:
+                                _main_editor.setPlainText(existing.rstrip() + "\n\n" + bundle)
+                        self.ensure_main_page("cpp_heuristic")
                 self.statusBar().showMessage(
                     f"Rizin импортирован: ф-ций {rep.functions_registered}, имён {rep.functions_renamed}, "
                     f"переменных {rep.vars_added}, xrefs {rep.xrefs_added}."
@@ -862,10 +875,11 @@ class WorkerResultsMixin:
                 code = str(res.get("code") or "").strip()
                 if code:
                     header = f"\n// === Декомпиляция Rizin + rz-ghidra @ {res.get('address_hex')} ===\n"
-                    existing = self.cpp_editor.toPlainText()
-                    self.cpp_editor.setPlainText((existing.rstrip() + "\n" + header + code + "\n") if existing.strip() else (header + code + "\n"))
-                    self._refresh_cpp_outline()
-                    self._show_cpp_tab()
+                    _main_editor = self._main_cpp_editor()
+                    if _main_editor is not None:
+                        existing = _main_editor.toPlainText()
+                        _main_editor.setPlainText((existing.rstrip() + "\n" + header + code + "\n") if existing.strip() else (header + code + "\n"))
+                    self.ensure_main_page("cpp_heuristic")
                     self.statusBar().showMessage(f"Декомпиляция {res.get('address_hex')} добавлена в редактор C++.")
                 else:
                     QMessageBox.information(self, tr("title_decompilation"), tr("msg_rzghidra_empty"))
