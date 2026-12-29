@@ -252,6 +252,30 @@ class ReconstructionPipeline:
 
         # 3) Evidence ---------------------------------------------------------------
         started = time.monotonic()
+        if not opts.signature_matches and self.program is not None:
+            # Раньше signature_matches никто не заполнял в проде: детектор
+            # arduino_init никогда не срабатывал (arduino_core.present=false
+            # на настоящем скетче). Считаем сигнатуры тут, по IR-трек.
+            try:
+                from types import SimpleNamespace
+
+                from core.analysis.signatures import get_default_signature_db
+
+                db = get_default_signature_db()
+                for entry, function in sorted(self.program.functions.items()):
+                    insns = [
+                        SimpleNamespace(
+                            mnemonic=str(record.get("mnemonic", "")),
+                            operands=tuple(part.strip() for part in str(record.get("operands", "")).split(",") if part.strip()),
+                        )
+                        for addr in function.addresses
+                        if (record := self.program.records.get(int(addr))) is not None
+                    ]
+                    match = db.match_function(str(entry), insns)
+                    if match is not None:
+                        opts.signature_matches.append(match)
+            except Exception:
+                pass
         self.evidence = build_evidence(
             self.program, self.raw_asm, mcu_type=self.mcu_type, f_cpu=self.f_cpu,
             board_id=opts.board_id, firmware_sha256=original_sha,

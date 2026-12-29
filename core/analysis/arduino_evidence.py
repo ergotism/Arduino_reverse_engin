@@ -993,11 +993,17 @@ def _signature_items(signature_matches: Iterable[Any] | None) -> list[dict[str, 
     return items
 
 
-def _arduino_pin_number(label: str) -> Optional[int]:
-    """'D13 / PB5' -> 13; 'A0'/'PB5' -> None (цифрового номера Arduino нет)."""
+def _arduino_pin_number(label: str, mcu: str = "", port: str = "", bit: int = -1) -> Optional[int]:
+    """'D13 / PB5' -> 13; 'A0' -> None — на Mega 2560/1280 PF0..7 = A0..A7 =
+    цифровые 54..61 и PK0..7 = A8..A15 = 62..69: метка «A0» для PF0 прятала
+    настоящий цифровой пин (pinMode шага AccelStepper приходил с pin=null)."""
     head = label.split(" / ")[0].strip()
     match = re.fullmatch(r"D(\d+)", head)
-    return int(match.group(1)) if match else None
+    if match:
+        return int(match.group(1))
+    if (mcu or "").lower() in ("atmega2560", "atmega1280") and port in ("F", "K") and 0 <= bit <= 7:
+        return 54 + bit if port == "F" else 62 + bit
+    return None
 
 
 def build_evidence(
@@ -1127,7 +1133,7 @@ def build_evidence(
             actions = set(pin.sites)
             label = pin.name.split(" / ")[0]
             sites = sorted({site.text() for bucket in pin.sites.values() for site in bucket})[:5]
-            arduino_number = _arduino_pin_number(pin.name)
+            arduino_number = _arduino_pin_number(pin.name, mcu=bundle.mcu, port=pin.port, bit=int(pin.bit))
             if "OUTPUT" in actions:
                 add_api("pinMode", CERT_PIN_EXPLORER, mode="OUTPUT", pin=arduino_number,
                         pin_label=label, port=pin.port, bit=pin.bit, sites=sites,
