@@ -388,6 +388,59 @@ def test_main_window_ide_tooling_wiring(tmp_path: Path) -> None:
         win.deleteLater()
 
 
+def test_current_variant_editor_recognizes_doc_tabs(tmp_path: Path) -> None:
+    """Регрессия: вариант, открытый документом из дерева проекта
+    (heuristic.cpp -> _open_file_tab), а не трековой кнопкой (pool-страница),
+    обязан распознаваться текущим вариантом для запуска/компиляции;
+    переход по «Проблемам» остаётся на документ-вкладке. Файлы вне каталога
+    скетча вариантом не являются."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+        from gui.main_window import MainWindow
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    proj = tmp_path / "proj"
+    sketch_dir = proj / "reconstructed_src"
+    sketch_dir.mkdir(parents=True)
+    (sketch_dir / "heuristic.cpp").write_text("void loop() {}\n", encoding="utf-8")
+    (sketch_dir / "proj.ino").write_text("void setup() {}\n", encoding="utf-8")
+    (proj / "proj.ino").write_text("void setup() {}\n", encoding="utf-8")
+    (proj / "other.cpp").write_text("int x;\n", encoding="utf-8")
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        win.current_project_dir = proj
+        # Документ дерева: heuristic.cpp — текущий вариант heuristic
+        win._open_file_tab(sketch_dir / "heuristic.cpp")
+        variant, editor = win._current_variant_editor()
+        assert variant == "heuristic"
+        doc_entries = [e for e in win._doc_editors
+                       if str(e.get("path", "")).endswith("heuristic.cpp")]
+        assert doc_entries and editor is doc_entries[0]["editor"]
+        assert win._variant_editor("heuristic") is editor
+        # Переход по проблеме не покидает документ-вкладку, pool не открывается
+        page_before = win.main_tabs.currentWidget()
+        win._goto_problem("heuristic", 1)
+        assert win.main_tabs.currentWidget() is page_before
+        assert "cpp_heuristic" not in win._open_pages
+        # Канонический скетч проекта в каталоге скетча — вариант sketch
+        win._open_file_tab(sketch_dir / "proj.ino")
+        variant, _editor = win._current_variant_editor()
+        assert variant == "sketch"
+        # Произвольный .cpp вне каталога скетча вариантом не является
+        win._open_file_tab(proj / "other.cpp")
+        variant, editor = win._current_variant_editor()
+        assert variant is None and editor is None
+        # .ino вне каталога скетча — тоже не вариант
+        win._open_file_tab(proj / "proj.ino")
+        variant, _editor = win._current_variant_editor()
+        assert variant is None
+    finally:
+        win.close()
+        win.deleteLater()
+
+
 # ----------------------------------------------------------------------- logging
 
 def test_log_setup_writes_file_and_is_idempotent(tmp_path: Path, monkeypatch) -> None:

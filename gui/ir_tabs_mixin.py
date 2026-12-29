@@ -30,7 +30,15 @@ from core.dependencies import dependency_report
 from core.mcu_profiles import get_mcu_profile
 from core.profiler import profile_program
 from gui.widgets.dependencies_dialog import DependenciesDialog
-from core.artifacts import stage_relpath
+from core.artifacts import (
+    STAGE_CPP_HEURISTIC,
+    STAGE_CPP_STRICT,
+    STAGE_C_SKELETON,
+    STAGE_MERGED_CPP,
+    STAGE_PSEUDO_C,
+    STAGE_SKETCH,
+    stage_relpath,
+)
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
 from core.verification.sketch_ready import build_ready_sketch
@@ -884,8 +892,63 @@ class IrTabsMixin:
         rel = stage_relpath("cpp_strict", self._arduino_project_name())
         return (root / rel).parent if rel else None
 
+    def _variant_for_doc_path(self, doc_path: str) -> str | None:
+        """Вариант по пути документа дерева проекта.
+
+        Канонические файлы стадий в каталоге скетча (strict.cpp /
+        heuristic.cpp / merged.cpp / c_skeleton.c / pseudo.c / <проект>.ino)
+        мапятся на варианты; legacy reconstructed.cpp — вариант "cpp";
+        любой другой .ino напрямую в каталоге скетча — тоже скетч.
+        Иначе None (не файл варианта).
+        """
+        root = self._project_root()
+        if root is None or not doc_path:
+            return None
+        try:
+            target = Path(doc_path).resolve()
+        except OSError:
+            return None
+        stages = (
+            (STAGE_CPP_STRICT, "strict"),
+            (STAGE_CPP_HEURISTIC, "heuristic"),
+            (STAGE_MERGED_CPP, "merged"),
+            (STAGE_C_SKELETON, "c_skeleton"),
+            (STAGE_PSEUDO_C, "pseudo"),
+            (STAGE_SKETCH, "sketch"),
+        )
+        project_name = self._arduino_project_name()
+        for stage, variant in stages:
+            rel = stage_relpath(stage, project_name)
+            if not rel:
+                continue
+            try:
+                if (root / rel).resolve() == target:
+                    return variant
+            except OSError:
+                continue
+        sketch_dir = self._project_sketch_dir()
+        if sketch_dir is None:
+            return None
+        try:
+            same_dir = target.parent == sketch_dir.resolve()
+        except OSError:
+            return None
+        if not same_dir:
+            return None
+        if target.name == "reconstructed.cpp":
+            return "cpp"
+        if target.suffix == ".ino":
+            return "sketch"
+        return None
+
     def _current_variant_editor(self):
-        """(variant, editor) текущей открытой страницы или (None, None)."""
+        """(variant, editor) текущей открытой страницы или (None, None).
+
+        Страница пула — по _open_pages; если текущая вкладка — документ
+        дерева проекта (strict.cpp/heuristic.cpp/… открыто из дерева, а не
+        трековой кнопкой), вариант определяется по каноническому пути файла
+        стадии, а редактором служит редактор документ-вкладки.
+        """
         mapping = {
             "cpp": ("cpp", "cpp_editor"),
             "cpp_strict": ("strict", "cpp_strict_editor"),
@@ -898,10 +961,46 @@ class IrTabsMixin:
         tabs = getattr(self, "_open_pages", None) or {}
         idx = self.main_tabs.currentIndex() if hasattr(self, "main_tabs") else -1
         key = next((k for k, i in tabs.items() if i == idx), None)
-        if key not in mapping:
-            return None, None
-        variant, attr = mapping[key]
-        return variant, getattr(self, attr, None)
+        if key in mapping:
+            variant, attr = mapping[key]
+            return variant, getattr(self, attr, None)
+        widget = self.main_tabs.currentWidget() if hasattr(self, "main_tabs") else None
+        doc_path = str(widget.property("doc_path") or "") if widget is not None else ""
+        if doc_path:
+            for entry in getattr(self, "_doc_editors", ()) or ():
+                if entry.get("path") == doc_path:
+                    variant = self._variant_for_doc_path(doc_path)
+                    editor = entry.get("editor")
+                    if variant and editor is not None:
+                        return variant, editor
+                    break
+        return None, None
+
+    def _adopt_doc_editor_text(self, variant: str, editor) -> None:
+        """Перенести текст документ-вкладки варианта в pool-редактор.
+
+        Нужно только для cpp/sketch: их pool-действия (action_compile_cpp /
+        action_arduino_compile) читают текст pool-редактора, а пользователь
+        видит и правит документ-вкладку — без синхронизации скомпилировался
+        бы не тот текст. Прочие варианты идут в worker напрямую с текстом
+        переданного редактора. Для скетча синхронизируем лишь когда pool
+        показывает .ino (при native не трогаем pool вообще).
+        """
+        if editor is None:
+            return
+        if variant == "cpp":
+            pool = getattr(self, "cpp_editor", None)
+            if pool is not None and editor is not pool:
+                pool.setPlainText(editor.toPlainText())
+        elif variant == "sketch":
+            pool = getattr(self, "arduino_editor", None)
+            if pool is not None and editor is not pool \
+                    and getattr(self, "_arduino_source_kind", "ino") == "ino":
+                text = editor.toPlainText()
+                pool.setPlainText(text)
+                texts = getattr(self, "_arduino_texts", None)
+                if isinstance(texts, dict):
+                    texts["ino"] = text
 
     def _variant_compile_prereqs(self, variant: str) -> Path | None:
         """Общие проверки компиляции варианта; возвращает build-каталог или None."""
@@ -927,9 +1026,11 @@ class IrTabsMixin:
             self.action_compile_cpp()
             return
         if variant == "cpp":
+            self._adopt_doc_editor_text(variant, editor)
             self.action_compile_cpp()
             return
         if variant in ("sketch", "sketch_ready"):
+            self._adopt_doc_editor_text("sketch", editor)
             self.action_arduino_compile()
             return
         code = editor.toPlainText() if editor is not None else ""
@@ -950,9 +1051,12 @@ class IrTabsMixin:
         """Проверка синтаксиса варианта ТЕКУЩЕЙ вкладки."""
         variant, editor = self._current_variant_editor()
         if variant is None or variant == "cpp":
+            if variant == "cpp":
+                self._adopt_doc_editor_text(variant, editor)
             self.action_check_cpp_syntax()
             return
         if variant in ("sketch", "sketch_ready"):
+            self._adopt_doc_editor_text("sketch", editor)
             self.action_arduino_compile()
             return
         code = editor.toPlainText() if editor is not None else ""

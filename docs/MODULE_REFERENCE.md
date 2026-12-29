@@ -5454,9 +5454,17 @@ C-скелет: вся программа одним читаемым C-файл
 
 Каталог скетча проекта (reconstructed_src, плоско) или None.
 
+#### Метод `_variant_for_doc_path(self, doc_path: str) -> str | None`
+
+Вариант по пути документа дерева проекта.
+
 #### Метод `_current_variant_editor(self)`
 
 (variant, editor) текущей открытой страницы или (None, None).
+
+#### Метод `_adopt_doc_editor_text(self, variant: str, editor) -> None`
+
+Перенести текст документ-вкладки варианта в pool-редактор.
 
 #### Метод `_variant_compile_prereqs(self, variant: str) -> Path | None`
 
@@ -6841,6 +6849,8 @@ Draft a terminal command for the managed runner, never physical TX.
 Обработка результатов фоновых задач PipelineWorker в MainWindow.
 
 #### Метод `_variant_editor(self, variant: str)`
+
+Редактор варианта для подсветки/перехода.
 
 #### Метод `_apply_variant_diagnostics(self, variant: str, diagnostics) -> None`
 
