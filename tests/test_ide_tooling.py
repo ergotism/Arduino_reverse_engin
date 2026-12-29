@@ -398,9 +398,15 @@ def test_log_setup_writes_file_and_is_idempotent(tmp_path: Path, monkeypatch) ->
     before_level = root.level
     added: list[logging.Handler] = []
     log_path = tmp_path / "logs" / "mcu_ide.log"
+    def _our_handlers() -> list[logging.Handler]:
+        # у pytest есть собственный FileHandler(/dev/null) — фильтруем по пути
+        return [h for h in root.handlers
+                if isinstance(h, logging.FileHandler)
+                and getattr(h, "baseFilename", "") == str(log_path)]
+
     try:
         returned = log_setup.setup_logging(log_path, level="DEBUG")
-        added = [h for h in root.handlers if isinstance(h, logging.FileHandler)]
+        added = _our_handlers()
         assert returned == log_path and len(added) == 1
         logging.getLogger("test_ide_tooling").info("привет-лог")
         for handler in added:
@@ -410,8 +416,7 @@ def test_log_setup_writes_file_and_is_idempotent(tmp_path: Path, monkeypatch) ->
         again = log_setup.setup_logging(tmp_path / "other.log", level="WARNING")
         assert again == log_path  # первый путь выигрывает
         assert root.level == logging.WARNING
-        file_handlers = [h for h in root.handlers if isinstance(h, logging.FileHandler)]
-        assert len(file_handlers) == len(added)  # без дублей
+        assert len(_our_handlers()) == 1  # без дублей
     finally:
         for handler in added:
             root.removeHandler(handler)
