@@ -56,6 +56,19 @@ class WorkerResultsMixin:
             return fn()
         return None, None
 
+    def _refresh_project_files_if_any(self) -> None:
+        """Обновить дерево файлов проекта после сборки — новые HEX видны сразу.
+
+        Безопасность для неполных фейков миксина: метода может не быть,
+        а сбой перестройки дерева не должен ломать показ результата сборки.
+        """
+        fn = getattr(self, "_refresh_project_files", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+
     def _variant_editor(self, variant: str):
         """Редактор варианта для подсветки/перехода.
 
@@ -214,13 +227,30 @@ class WorkerResultsMixin:
         layout.addWidget(QLabel(summary))
         if res.get("note"):
             layout.addWidget(QLabel(str(res["note"])))
-        if res.get("error"):
-            layout.addWidget(QLabel(str(res["error"])))
+        err_text = str(res.get("error") or "")
+        stderr_text = str(res.get("stderr") or "")
+        if err_text:
+            layout.addWidget(QLabel(err_text))
+        # Причина отказа сборки — сразу и с действием, а не спрятана в stderr:
+        # отсутствующий заголовок библиотеки или хост-компилятор.
+        from core.dependencies import missing_include_hint
+
+        hint_info = missing_include_hint(err_text + "\n" + stderr_text)
+        if hint_info is not None:
+            hint_text = str(hint_info.get("install_hint") or "").strip()
+            header = str(hint_info.get("header") or "")
+            label_text = f"{header}: {hint_text}" if hint_text else header
+            if label_text:
+                layout.addWidget(QLabel(label_text))
+        elif not res.get("compiled") and "не найден" in err_text:
+            layout.addWidget(QLabel(tr("run_hint_no_host_compiler")))
         out = QPlainTextEdit()
         out.setReadOnly(True)
         text = str(res.get("stdout") or "")
-        if res.get("stderr"):
-            text += ("\n--- stderr ---\n" if text else "") + str(res["stderr"])
+        if stderr_text:
+            text += ("\n--- stderr ---\n" if text else "") + stderr_text
+        if not res.get("compiled") and err_text and err_text not in text:
+            text = err_text + (("\n" + text) if text else "")
         out.setPlainText(text or tr("run_no_output"))
         layout.addWidget(out)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
@@ -407,11 +437,17 @@ class WorkerResultsMixin:
                     res.get("hex_path"), generator="compile_cpp",
                     variant=str(res.get("variant") or "cpp"))
                 self._auto_commit("Compile C++ to HEX")
-                self.statusBar().showMessage("C++ скомпилирован в HEX.")
+                hex_path = str(res.get("hex_path") or "")
+                self.statusBar().showMessage(
+                    f"C++ скомпилирован в HEX: {Path(hex_path).name}" if hex_path
+                    else "C++ скомпилирован в HEX.")
+                self._refresh_project_files_if_any()
                 message = (
                     "C++ скомпилирован в .HEX. Это подтверждает успешную сборку, "
                     "но само по себе не доказывает функциональную эквивалентность прошивке."
                 )
+                if hex_path:
+                    message += f"\n\nHEX: {hex_path}"
                 used, total = res.get("flash_used"), res.get("flash_size")
                 if used is not None and total:
                     message += f"\n\nFlash: {used} из {total} байт."
@@ -757,6 +793,7 @@ class WorkerResultsMixin:
             _summary = res.get("summary") or {}
             self.statusBar().showMessage(
                 f"Сборка вариантов: OK {_summary.get('ok', 0)}/{_summary.get('total', 0)}")
+            self._refresh_project_files_if_any()
             self._show_build_all_dialog(res)
 
         elif w_type == "run_variant":
@@ -770,6 +807,25 @@ class WorkerResultsMixin:
                 f"Хост-запуск: {'таймаут' if res.get('timed_out') else res.get('exit_code')} "
                 f"({res.get('wall_s')} с)")
             self._show_run_dialog(res)
+
+        elif w_type == "install_libraries":
+            _names = ", ".join(str(n) for n in (res.get("libraries") or []))
+            _tail = "\n".join(
+                part for part in (str(res.get("stdout") or "").strip(),
+                                  str(res.get("stderr") or "").strip()) if part)
+            if res.get("success"):
+                self.statusBar().showMessage(tr("dep_install_done").format(names=_names))
+                QMessageBox.information(
+                    self, tr("btn_dependencies"),
+                    tr("dep_install_done").format(names=_names)
+                    + (f"\n\n{_tail[-3000:]}" if _tail else ""))
+            else:
+                self.statusBar().showMessage(tr("dep_install_failed"))
+                QMessageBox.critical(
+                    self, tr("btn_dependencies"),
+                    f"{res.get('error') or tr('dep_install_failed')}"
+                    + (f"\n\n{_tail[-3000:]}" if _tail else ""))
+            self._refresh_project_files_if_any()
 
         elif w_type == "profile_execution":
             self._last_execution_profile = res
@@ -1020,6 +1076,7 @@ class WorkerResultsMixin:
                 hex_path = res.get("hex_path") or ""
                 self._register_built_hex(
                     hex_path, generator="arduino_compile", variant="sketch")
+                self._refresh_project_files_if_any()
                 self.statusBar().showMessage(f"{tr('status_arduino_compiled')} {hex_path}")
                 QMessageBox.information(
                     self, tr("btn_arduino_compile"),

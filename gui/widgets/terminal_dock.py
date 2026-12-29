@@ -6,6 +6,11 @@ $SHELL/bash/sh на POSIX) в каталоге проекта. Это не PTY: 
 одной строкой достаточно. Процесс — единственный ребёнок дока; закрытие
 дока/окна убивает оболочку. Никакого shell=True со склейкой строк: одна
 программа + фиксированные аргументы.
+
+Кодировки (Windows): русская консоль по умолчанию — OEM CP866, и наивное
+чтение её вывода как UTF-8 даёт кашу в баннере и выводе. Поэтому PowerShell
+стартует с явной UTF-8-инициализацией консоли, cmd — с `chcp 65001`, а
+вывод дополнительно декодируется с fallback'ом UTF-8 → CP866 → CP1251.
 """
 from __future__ import annotations
 
@@ -28,13 +33,19 @@ from core.i18n import tr
 def default_shell() -> tuple[str, list[str]]:
     """(программа, аргументы) системной оболочки пользователя."""
     if sys.platform == "win32":
-        for candidate, args in (
-                ("pwsh", []), ("powershell", []), ("powershell.exe", [])):
+        # PowerShell 5.1 на русской Windows выводит в OEM CP866 — баннер и
+        # кириллический вывод превращаются в кашу при чтении как UTF-8.
+        # -NoExit -Command с UTF-8-инициализацией: команды выполняются, затем
+        # сессия остаётся интерактивной; вывод и ввод — UTF-8.
+        ps_init = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+                   "[Console]::InputEncoding=[System.Text.Encoding]::UTF8; "
+                   "$OutputEncoding=[System.Text.Encoding]::UTF8")
+        for candidate in ("pwsh", "powershell", "powershell.exe"):
             found = shutil.which(candidate)
             if found:
-                return found, args
+                return found, ["-NoLogo", "-NoExit", "-Command", ps_init]
         comspec = os.environ.get("COMSPEC") or "cmd.exe"
-        return comspec, ["/K"]
+        return comspec, ["/K", "chcp 65001"]
     shell = os.environ.get("SHELL") or ""
     if shell and Path(shell).is_file():
         return shell, []
@@ -43,6 +54,22 @@ def default_shell() -> tuple[str, list[str]]:
         if found:
             return found, []
     return "/bin/sh", []
+
+
+def decode_terminal_output(data: bytes) -> str:
+    """Декодировать вывод оболочки: строгий UTF-8 (PowerShell после UTF-8-
+    инициализации, современные инструменты), затем OEM CP866 и CP1251
+    (русская Windows-консоль по умолчанию), в конце — UTF-8 с заменой."""
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        pass
+    for encoding in ("cp866", "cp1251"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
 
 
 class TerminalDockWidget(QDockWidget):
@@ -147,8 +174,7 @@ class TerminalDockWidget(QDockWidget):
     def _on_output(self) -> None:
         if self._process is None:
             return
-        data = bytes(self._process.readAllStandardOutput()).decode(
-            "utf-8", errors="replace")
+        data = decode_terminal_output(bytes(self._process.readAllStandardOutput()))
         if data:
             self.output.appendPlainText(data.rstrip("\n"))
             self.output.verticalScrollBar().setValue(

@@ -279,6 +279,7 @@ class CppCompiler:
             self.gpp_path = find_tool("avr-g++", custom_bin_dir)
             self.objcopy_path = find_tool("avr-objcopy", custom_bin_dir)
         self._include_dir_cache: dict[tuple[str, str], list[Path]] = {}
+        self._lib_dirs_cache: dict[tuple[str, ...], tuple[Path, ...]] = {}
 
     def check_tools(self) -> bool:
         return self.gcc_path is not None or self.gpp_path is not None
@@ -318,13 +319,36 @@ class CppCompiler:
             self._include_dir_cache[key] = dirs
         return self._include_dir_cache[key]
 
-    def _foreign_include(self, compiler, gcc_mcu: str, work_dir: Path, stderr: str) -> str | None:
-        """Первый подключённый файл вне временного каталога и тулчейна (по выводу `-H`)."""
+    def _library_include_dirs(self, cpp_code: str, extra_include_dirs=()) -> list[Path]:
+        """Каталоги для `-I`: установленные библиотеки под `#include` кода
+        (Arduino15/sketchbook, поиск в core.dependencies) + явно переданные
+        каталоги (свои заголовки проекта, напр. каталог скетча)."""
+        from core.dependencies import find_include_dirs, scan_includes
+
+        headers = tuple(scan_includes(cpp_code))
+        if headers not in self._lib_dirs_cache:
+            found = find_include_dirs(headers)
+            self._lib_dirs_cache[headers] = tuple(
+                sorted({p.resolve() for p in found.values()}))
+        dirs = list(self._lib_dirs_cache[headers])
+        for extra in extra_include_dirs or ():
+            candidate = Path(extra).expanduser()
+            if candidate.is_dir():
+                resolved = candidate.resolve()
+                if resolved not in dirs:
+                    dirs.append(resolved)
+        return dirs
+
+    def _foreign_include(self, compiler, gcc_mcu: str, work_dir: Path, stderr: str,
+                         extra_allowed=()) -> str | None:
+        """Первый подключённый файл вне временного каталога, тулчейна и явно
+        разрешённых каталогов (библиотеки/`-I` проекта) — по выводу `-H`."""
         headers = [m.group(1) for line in str(stderr or "").splitlines()
                    if (m := _HEADER_TRACE_RE.match(line))]
         if not headers:
             return None
-        allowed = [work_dir.resolve(), *self._system_include_dirs(compiler, gcc_mcu, work_dir)]
+        allowed = [work_dir.resolve(), *self._system_include_dirs(compiler, gcc_mcu, work_dir),
+                   *[Path(p).resolve() for p in extra_allowed]]
         for header in headers:
             path = Path(header)
             resolved = (path if path.is_absolute() else work_dir / path).resolve()
@@ -338,10 +362,16 @@ class CppCompiler:
         output_hex: Path,
         mcu_type: str = "atmega328p",
         f_cpu: int | None = None,
-        *, diagnostic_elf: Path | None = None,
+        *, diagnostic_elf: Path | None = None, extra_include_dirs=(),
     ) -> dict:
-        """Собирает C++ в HEX; optional exact linked ELF for diagnostics only."""
-        result = self._compile_cpp(cpp_code, output_hex, mcu_type, f_cpu, diagnostic_elf)
+        """Собирает C++ в HEX; optional exact linked ELF for diagnostics only.
+
+        `extra_include_dirs` — дополнительные каталоги `-I` (свои заголовки
+        проекта); установленные Arduino-библиотеки под `#include` кода
+        добавляются автоматически.
+        """
+        result = self._compile_cpp(cpp_code, output_hex, mcu_type, f_cpu, diagnostic_elf,
+                                   extra_include_dirs=extra_include_dirs)
         if result.get("success") or result.get("stage") in ("security_check", "compilation", "objcopy", "size"):
             self._record_build(Path(output_hex), cpp_code, mcu_type, f_cpu, result)
         return result
@@ -377,6 +407,7 @@ class CppCompiler:
         mcu_type: str,
         f_cpu: int | None,
         diagnostic_elf: Path | None = None,
+        extra_include_dirs=(),
     ) -> dict:
         safety_err = check_cpp_safety(cpp_code)
         if safety_err:
@@ -411,12 +442,14 @@ class CppCompiler:
                 return failure("security_check", "Диагностический ELF не может заменить HEX.")
             diagnostic_elf.unlink(missing_ok=True)
 
+        include_dirs = self._library_include_dirs(cpp_code, extra_include_dirs)
         base_flags = [
             f"-mmcu={gcc_mcu_name}",
             f"-DF_CPU={effective_f_cpu}UL",
             "-Os",
             "-Wall",
             "-std=c++14",
+            *[f"-I{dir}" for dir in include_dirs],
         ]
         command = [Path(str(compiler)).name, *base_flags]
         stage = "compilation"
@@ -431,7 +464,8 @@ class CppCompiler:
             try:
                 # 1. Препроцессор с трассировкой include: посторонние файлы запрещены.
                 pre = self._run([str(compiler), *base_flags, "-H", "-E", "-o", str(pre_file), str(src_file)], work_dir)
-                foreign = self._foreign_include(compiler, gcc_mcu_name, work_dir, pre.stderr)
+                foreign = self._foreign_include(compiler, gcc_mcu_name, work_dir, pre.stderr,
+                                                extra_allowed=include_dirs)
                 if foreign:
                     return failure("security_check", f"Подключение файла вне тулчейна запрещено: {foreign}")
                 if pre.returncode != 0:
@@ -528,8 +562,14 @@ class CppCompiler:
         cpp_code: str,
         mcu_type: str = "atmega328p",
         f_cpu: int | None = None,
+        *,
+        extra_include_dirs=(),
     ) -> dict:
-        """Быстрая проверка синтаксиса и предупреждений через avr-g++ -fsyntax-only."""
+        """Быстрая проверка синтаксиса и предупреждений через avr-g++ -fsyntax-only.
+
+        Как и compile_cpp: установленные библиотеки под `#include` кода и
+        `extra_include_dirs` проекта добавляются в `-I` автоматически.
+        """
         safety_err = check_cpp_safety(cpp_code)
         if safety_err:
             return {"success": False, "stage": "security_check", "error": safety_err, "diagnostics": []}
@@ -550,6 +590,7 @@ class CppCompiler:
         if effective_f_cpu <= 0:
             return {"success": False, "stage": "config", "error": f"Некорректная F_CPU: {effective_f_cpu}.", "diagnostics": []}
 
+        include_dirs = self._library_include_dirs(cpp_code, extra_include_dirs)
         base_flags = [
             f"-mmcu={gcc_mcu_name}",
             f"-DF_CPU={effective_f_cpu}UL",
@@ -557,6 +598,7 @@ class CppCompiler:
             "-Wall",
             "-Wextra",
             "-std=c++14",
+            *[f"-I{dir}" for dir in include_dirs],
         ]
         with tempfile.TemporaryDirectory() as tmp_dir:
             work_dir = Path(tmp_dir)
@@ -565,7 +607,8 @@ class CppCompiler:
             src_file.write_text(cpp_code, encoding="utf-8")
             try:
                 res = self._run([str(compiler), *base_flags, "-H", "-E", "-o", str(pre_file), str(src_file)], work_dir)
-                foreign = self._foreign_include(compiler, gcc_mcu_name, work_dir, res.stderr)
+                foreign = self._foreign_include(compiler, gcc_mcu_name, work_dir, res.stderr,
+                                                extra_allowed=include_dirs)
                 if foreign:
                     return {
                         "success": False, "stage": "security_check", "diagnostics": [],

@@ -599,7 +599,9 @@ def _capstone_named_instructions(
     except ImportError as exc:
         raise RuntimeError(
             "Нет дизассемблера для ELF: установите capstone (`pip install capstone`) "
-            "или avr-objdump в составе тулчейна AVR."
+            "или avr-objdump в составе тулчейна AVR (приложение находит его через "
+            "ToolchainFinder, включая автоматическое обнаружение Arduino IDE 2.x "
+            "и каталога Arduino15; альтернатива — путь в Настройки → Тулчейн)."
         ) from exc
     from core.backends.capstone_backend import _resolve_capstone_arch_mode
 

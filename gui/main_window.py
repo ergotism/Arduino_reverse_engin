@@ -2059,6 +2059,11 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         if not code.strip():
             QMessageBox.warning(self, tr("title_attention"), tr("msg_cpp_editor_empty"))
             return
+        sketch_include: tuple[str, ...] = ()
+        if self.current_project_dir:
+            _sd = self.current_project_dir / "reconstructed_src"
+            if _sd.is_dir():
+                sketch_include = (str(_sd),)
         self._start_worker(
             "check_syntax",
             "Проверка синтаксиса C++ (avr-g++ -fsyntax-only)...",
@@ -2066,6 +2071,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             cpp_code=code,
             mcu_type=self.current_mcu,
             f_cpu=self.current_f_cpu,
+            include_dirs=sketch_include,
         )
 
     def action_compile_cpp(self):
@@ -2111,6 +2117,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             output_hex=out_hex,
             mcu_type=self.current_mcu,
             f_cpu=self.current_f_cpu,
+            include_dirs=(str(out_hex.parent),),
         )
 
     def _simulide_setup(self, *, force_prompt: bool = False):

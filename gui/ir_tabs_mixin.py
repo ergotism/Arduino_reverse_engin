@@ -26,7 +26,7 @@ from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pseudo_c import build_pseudo_c
 from core.analysis.readable_cpp import readable_cpp_code
-from core.dependencies import dependency_report
+from core.dependencies import dependency_report, sanitize_library_names
 from core.mcu_profiles import get_mcu_profile
 from core.profiler import profile_program
 from gui.widgets.dependencies_dialog import DependenciesDialog
@@ -1045,7 +1045,7 @@ class IrTabsMixin:
             compiler=self.compiler, cpp_code=code,
             output_hex=build_dir / f"{variant}.hex",
             mcu_type=self.current_mcu, f_cpu=self.current_f_cpu,
-            variant=variant)
+            variant=variant, include_dirs=(str(build_dir.parent),))
 
     def action_check_current_syntax(self) -> None:
         """Проверка синтаксиса варианта ТЕКУЩЕЙ вкладки."""
@@ -1063,11 +1063,13 @@ class IrTabsMixin:
         if not code.strip():
             QMessageBox.warning(self, tr("title_attention"), tr("msg_variant_empty"))
             return
+        sketch_dir = self._project_sketch_dir()
         self._start_worker(
             "check_syntax", "Проверка синтаксиса C++ (avr-g++ -fsyntax-only)...",
             compiler=self.compiler, cpp_code=code,
             mcu_type=self.current_mcu, f_cpu=self.current_f_cpu,
-            variant=variant)
+            variant=variant,
+            include_dirs=(str(sketch_dir),) if sketch_dir is not None else ())
 
     def action_run_current_variant(self) -> None:
         """Хост-запуск варианта ТЕКУЩЕЙ вкладки (хост-g++ + стабы, таймаут)."""
@@ -1153,7 +1155,22 @@ class IrTabsMixin:
             sources, toolchain=getattr(self, "toolchain", None),
             arduino_compiler=ArduinoCliCompiler.from_config(),
             board_id=getattr(self, "current_board_id", "") or "")
-        DependenciesDialog(report, self).exec()
+        DependenciesDialog(report, self, on_install=self.action_install_libraries).exec()
+
+    def action_install_libraries(self, names) -> None:
+        """Установка отсутствующих библиотек через arduino-cli (кнопка в диалоге
+        «Зависимости»). Сеть — только после явного подтверждения пользователя;
+        сами имена дополнительно санитизируются перед worker'ом."""
+        clean = sanitize_library_names(names)
+        if not clean:
+            return
+        answer = QMessageBox.question(
+            self, tr("btn_dependencies"),
+            tr("dep_install_confirm").format(names=", ".join(clean)))
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._start_worker(
+            "install_libraries", tr("dep_install_libraries"), libraries=clean)
 
     def action_show_profiler(self) -> None:
         """Профиль прошивки: статика IR сразу, динамический прогон — воркером."""

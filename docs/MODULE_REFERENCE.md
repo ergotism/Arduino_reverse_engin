@@ -3703,19 +3703,23 @@ Repairs common non-C identifiers emitted from Rizin/Ghidra pseudocode.
 
 Каталоги `#include <...>` самого тулчейна (кешируются).
 
-#### Метод `_foreign_include(self, compiler, gcc_mcu: str, work_dir: Path, stderr: str) -> str | None`
+#### Метод `_library_include_dirs(self, cpp_code: str, extra_include_dirs=()) -> list[Path]`
 
-Первый подключённый файл вне временного каталога и тулчейна (по выводу `-H`).
+Каталоги для `-I`: установленные библиотеки под `#include` кода (Arduino15/sketchbook, поиск в core.dependencies) + явно переданные каталоги (свои заголовки проекта, напр. каталог скетча).
 
-#### Метод `compile_cpp(self, cpp_code: str, output_hex: Path, mcu_type: str='atmega328p', f_cpu: int | None=None, *, diagnostic_elf: Path | None=None) -> dict`
+#### Метод `_foreign_include(self, compiler, gcc_mcu: str, work_dir: Path, stderr: str, extra_allowed=()) -> str | None`
+
+Первый подключённый файл вне временного каталога, тулчейна и явно разрешённых каталогов (библиотеки/`-I` проекта) — по выводу `-H`.
+
+#### Метод `compile_cpp(self, cpp_code: str, output_hex: Path, mcu_type: str='atmega328p', f_cpu: int | None=None, *, diagnostic_elf: Path | None=None, extra_include_dirs=()) -> dict`
 
 Собирает C++ в HEX; optional exact linked ELF for diagnostics only.
 
 #### Метод `_record_build(self, output_hex: Path, source: str, mcu_type: str, f_cpu: int | None, result: dict) -> None`
 
-#### Метод `_compile_cpp(self, cpp_code: str, output_hex: Path, mcu_type: str, f_cpu: int | None, diagnostic_elf: Path | None=None) -> dict`
+#### Метод `_compile_cpp(self, cpp_code: str, output_hex: Path, mcu_type: str, f_cpu: int | None, diagnostic_elf: Path | None=None, extra_include_dirs=()) -> dict`
 
-#### Метод `check_syntax(self, cpp_code: str, mcu_type: str='atmega328p', f_cpu: int | None=None) -> dict`
+#### Метод `check_syntax(self, cpp_code: str, mcu_type: str='atmega328p', f_cpu: int | None=None, *, extra_include_dirs=()) -> dict`
 
 Быстрая проверка синтаксиса и предупреждений через avr-g++ -fsyntax-only.
 
@@ -3821,10 +3825,12 @@ Repairs common non-C identifiers emitted from Rizin/Ghidra pseudocode.
 >
 > Отчёт для IDE («Зависимости»): какие `#include` встречаются в сгенерированных
 > вариантах, чем каждый заголовок обеспечивается (avr-libc тулчейна, ядро
-> Arduino, известная библиотека, неизвестно), какие бинарники тулчейна найдены
-> и установлено ли нужное ядро arduino-cli. Сеть не используется: установка
-> ядер/библиотек — только через doctor-подсказки `ArduinoCliCompiler`
-> (офлайн-дисциплина проекта), здесь — диагностика и маршрутизация причин.
+> Arduino, известная библиотека, неизвестно), какие бинарники тулчейна найдены,
+> установлено ли нужное ядро arduino-cli и фактически ли установлена библиотека
+> (поиск заголовка в каталогах библиотек Arduino15/sketchbook). Отчёт сам сеть
+> не использует и ничего не устанавливает: для отсутствующих известных
+> библиотек он лишь называет команду `arduino-cli lib install <имя>`; установка
+> в GUI — отдельное явное действие пользователя кнопкой в диалоге зависимостей.
 
 Константы модуля: `_STD_HEADERS = {'algorithm', 'assert.h', 'cmath', 'cstddef', 'cstdint', 'cstdio', 'cstdlib',…`, `_ARDUINO_CORE_HEADERS = {'arduino.h', 'client.h', 'hardwareserial.h', 'ipaddress.h', 'pins_arduino.h'…`, `_KNOWN_LIBRARIES = {'aafont.h': ('AdafruitGFX', False), 'eeprom.h': ('EEPROM', True), 'ethernet.…`
 
@@ -3836,7 +3842,27 @@ Repairs common non-C identifiers emitted from Rizin/Ghidra pseudocode.
 
 Категория заголовка и ответственный за него компонент.
 
-### Функция `dependency_report(sources: dict[str, str], *, toolchain: Any=None, arduino_compiler: Any=None, board_id: str='', fqbn: str='') -> dict[str, Any]`
+### Функция `sanitize_library_names(names) -> list[str]`
+
+Имена библиотек для `arduino-cli lib install`: только безопасные токены (без пробелов, разделителей путей и метасимволов оболочки), без дублей.
+
+### Функция `missing_include_hint(text: str) -> dict[str, Any] | None`
+
+Подсказка по первой ошибке «X.h: No such file or directory» в выводе компилятора: какой компонент отвечает за заголовок и как его установить.
+
+### Функция `library_search_roots(arduino15_roots=None) -> list[Path]`
+
+Каталоги установленных библиотек Arduino: `<Arduino15>/libraries` каждого обнаруженного корня данных + sketchbook (`Documents/Arduino/ libraries`, `~/Arduino/libraries`). Существующие каталоги, без дублей.
+
+### Функция `find_header_include_dir(header: str, roots=None) -> Path | None`
+
+Каталог для `-I`, под которым компилятор найдёт заголовок установленной библиотеки (`src/` или корень библиотеки Library Manager); None, если заголовок в установленных библиотеках не найден. Пути с `..`/абсолютные не обслуживаются (их запрещает и проверка безопасности компилятора).
+
+### Функция `find_include_dirs(headers, roots=None) -> dict[str, Path]`
+
+{заголовок: include-каталог} для найденных в библиотеках заголовков.
+
+### Функция `dependency_report(sources: dict[str, str], *, toolchain: Any=None, arduino_compiler: Any=None, board_id: str='', fqbn: str='', library_roots: Any=None) -> dict[str, Any]`
 
 Отчёт зависимостей по вариантам источников.
 
@@ -4800,6 +4826,10 @@ InstallLocation/DisplayIcon установки «Arduino IDE» из реестр
 
 Существующие каталоги Arduino15 + portable-каталог установки IDE.
 
+### Функция `discover_arduino15_roots() -> List[Path]`
+
+Обнаруженные корни Arduino15 — публичный доступ для поиска библиотек (каталоги `<root>/libraries`) вне toolchain_finder.
+
 ### Функция `_get_extra_search_dirs(custom_bin_dir: Optional[Union[str, Path]]=None) -> List[Path]`
 
 Формирует дедуплицированный список каталогов поиска (Arduino15, PlatformIO, WinAVR).
@@ -5490,6 +5520,10 @@ C-скелет: вся программа одним читаемым C-файл
 
 Диалог зависимостей: заголовки вариантов × тулчейны × ядро Arduino.
 
+#### Метод `action_install_libraries(self, names) -> None`
+
+Установка отсутствующих библиотек через arduino-cli (кнопка в диалоге «Зависимости»). Сеть — только после явного подтверждения пользователя; сами имена дополнительно санитизируются перед worker'ом.
+
 #### Метод `action_show_profiler(self) -> None`
 
 Профиль прошивки: статика IR сразу, динамический прогон — воркером.
@@ -5859,7 +5893,7 @@ C++ из IR в основной (legacy) редактор + фоновый сп�
 
 #### Метод `_disassemble_sections_objdump(self, sections, mcu_type, search_dirs=None) -> str`
 
-ASM-текст ELF-секций через GenericObjdumpBackend (временные .bin).
+ASM-текст ELF-секций через objdump-бэкенд по архитектуре MCU.
 
 #### Метод `run(self)`
 
@@ -6175,7 +6209,7 @@ ASM-текст ELF-секций через GenericObjdumpBackend (временн
 
 Отчёт `core.dependencies.dependency_report` таблицей и текстом.
 
-#### Метод `__init__(self, report: dict, parent: Optional[object]=None)`
+#### Метод `__init__(self, report: dict, parent: Optional[object]=None, on_install=None)`
 
 ## `gui.widgets.dump_mcu_dialog`
 
@@ -6768,10 +6802,19 @@ Draft a terminal command for the managed runner, never physical TX.
 > одной строкой достаточно. Процесс — единственный ребёнок дока; закрытие
 > дока/окна убивает оболочку. Никакого shell=True со склейкой строк: одна
 > программа + фиксированные аргументы.
+>
+> Кодировки (Windows): русская консоль по умолчанию — OEM CP866, и наивное
+> чтение её вывода как UTF-8 даёт кашу в баннере и выводе. Поэтому PowerShell
+> стартует с явной UTF-8-инициализацией консоли, cmd — с `chcp 65001`, а
+> вывод дополнительно декодируется с fallback'ом UTF-8 → CP866 → CP1251.
 
 ### Функция `default_shell() -> tuple[str, list[str]]`
 
 (программа, аргументы) системной оболочки пользователя.
+
+### Функция `decode_terminal_output(data: bytes) -> str`
+
+Декодировать вывод оболочки: строгий UTF-8 (PowerShell после UTF-8- инициализации, современные инструменты), затем OEM CP866 и CP1251 (русская Windows-консоль по умолчанию), в конце — UTF-8 с заменой.
 
 ### Класс `TerminalDockWidget(QDockWidget)`
 
@@ -6851,6 +6894,10 @@ Draft a terminal command for the managed runner, never physical TX.
 #### Метод `_current_variant_if_any(self)`
 
 (variant, editor) текущей вкладки, если миксин собран полностью.
+
+#### Метод `_refresh_project_files_if_any(self) -> None`
+
+Обновить дерево файлов проекта после сборки — новые HEX видны сразу.
 
 #### Метод `_variant_editor(self, variant: str)`
 
