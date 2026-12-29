@@ -166,15 +166,26 @@ class IRProgram:
 
 
 def _function_body(
-    records: Mapping[int, Mapping[str, Any]], flash: Mapping[int, int], entry: int, tables: JumpTables
+    records: Mapping[int, Mapping[str, Any]], flash: Mapping[int, int], entry: int, tables: JumpTables,
+    boundaries: Optional[Set[int]] = None,
 ) -> Tuple[List[int], Dict[int, List[int]]]:
-    """Адреса функции и ветви её таблиц переходов: цели зависят от того, какие switch в ней есть."""
+    """Адреса функции и ветви её таблиц переходов: цели зависят от того, какие switch в ней есть.
+
+    ``boundaries`` — множество чужих точек входа (цели call/rcall, векторы,
+    indirect-цели): переход в чужую точку входа — хвостовой вызов, а не
+    внутренняя метка, поэтому тело на ней останавливается. Без разбиения
+    тела пересекались и «съедали» соседние функции: jmp в общий хвост
+    (shared tail либgcc/проводки) тащил хвост в каждую функцию, а вход
+    из середины чужого тела дублировал тело целиком.
+    """
     seen: Set[int] = set()
     indirect: Dict[int, Set[int]] = {}
     pending = [entry]
     while pending:
         address = pending.pop()
         if address in seen or address not in records:
+            continue
+        if boundaries is not None and address != entry and address in boundaries:
             continue
         seen.add(address)
         pending.extend(successor_addresses(address, records, flash))
@@ -325,6 +336,14 @@ def build_ir_program(
             value: callee for value, callee in indirect_targets.items()
             if all(records[a]["mnemonic"] != "reti" for a in _function_body(records, flash, callee, tables)[0])
         }
+
+    # Границы функций: reset, векторы, все прямые цели вызовов и indirect-цели.
+    # Тела ниже не пересекают чужие границы (хвостовые jmp — рёбра вызовов).
+    boundaries: Set[int] = {reset, *handlers, *indirect_targets.values()}
+    for _rec in records.values():
+        _t = call_target(_rec)
+        if _t is not None:
+            boundaries.add(_t)
     for root in [reset, *handlers]:
         if root not in records:
             problems.append(f"Точка входа 0x{root:04X} не является инструкцией ASM.")
@@ -345,12 +364,20 @@ def build_ir_program(
         if name in used_names:
             name = f"{name}_{entry:04x}"
         used_names.add(name)
-        addresses, indirect = _function_body(records, flash, entry, tables)
+        addresses, indirect = _function_body(records, flash, entry, tables, boundaries)
         function = IRFunction(
             entry, name, addresses, is_isr=entry in handlers, is_reset=entry == reset, indirect=indirect,
         )
         functions[entry] = function
         function.callees.update(t for t in (call_target(records[a]) for a in function.addresses) if t is not None)
+        # Хвостовые переходы (jmp/rjmp/условные) в чужую точку входа — вызовы:
+        # без этих рёбер граф вызовов терял общие хвосты и setup/loop-правопреемников.
+        for a in function.addresses:
+            rec = records[a]
+            if rec["mnemonic"] in JUMP_MNEMS or is_branch(rec["mnemonic"]):
+                tgt = record_target(rec)
+                if tgt is not None and tgt != entry and tgt in boundaries:
+                    function.callees.add(tgt)
         jump = tables.entries.get(entry)  # функция __tablejump2__: переход на конструктор
         if jump in function.addresses:
             targets = sorted({t for start, ctors in tables.calls.values() if start == entry for t in ctors})

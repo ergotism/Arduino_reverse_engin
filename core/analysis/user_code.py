@@ -152,6 +152,56 @@ def _rewind_target(program: Any, entry: int) -> Optional[int]:
     return None
 
 
+def _api_entries(program: Any, functions: dict) -> set[int]:
+    """Точки входа, уверенно распознанные как Arduino API/проводка ядра.
+
+    main() ядра вызывает setup()/loop() — они не могут оказаться функциями
+    pinMode/digitalWrite/millis: те распознаются по таблицам портов и
+    регистрам () и не должны назначаться setup/loop даже если их вызов
+    стоит в голове какого-нибудь цикла.
+    """
+    try:
+        defs = _defs_for(program)
+        reg_sets = _port_register_sets(defs)
+        sigs = _signals(program, defs, reg_sets)
+    except Exception:
+        return set()
+    out: set[int] = set()
+    for entry, sig in sigs.items():
+        if entry not in functions:
+            continue
+        if sig.port_table:
+            out.add(entry)
+        elif _api_name(entry, sig, bool(getattr(functions[entry], "is_isr", False)), ""):
+            out.add(entry)
+    return out
+
+
+def _plausible_setup_loop(program: Any, functions: dict, entry: int,
+                          api_entries: set[int]) -> bool:
+    """setup()/loop() — обычные вызываемые функции: не ядро/ISR и не хвост.
+
+    Общий хвост (shared tail) вида «Z*=2; RAMPZ; elpm; eijmp» не имеет ret
+    и заканчивается косвенным переходом — это не точка входа, хотя на него
+    ведут jmp из многих функций и его легко принять за setup. pinMode /
+    digitalWrite (таблицы портов) — ядро, не loop().
+    """
+    fn = functions.get(entry)
+    if fn is None or entry in api_entries:
+        return False
+    if getattr(fn, "is_isr", False):
+        return False
+    mnems = {
+        str(_record(program, int(a)).get("mnemonic", "")).lower()
+        for a in (getattr(fn, "addresses", ()) or ())
+    }
+    if mnems & {"ret", "reti"}:
+        return True
+    # ret может отсутствовать в синтетических/частичных телах, но shared
+    # tail всегда заканчивается косвенным прыжком (ijmp/eijmp).
+    return not (mnems & {"ijmp", "eijmp", "icall", "eicall"})
+
+
 def _detect_entries(program: Any, cls: CodeClassification) -> None:
     """reset/main/setup/loop по графу вызовов и рекордам (без текстов тел)."""
     functions = getattr(program, "functions", None) or {}
@@ -160,6 +210,10 @@ def _detect_entries(program: Any, cls: CodeClassification) -> None:
     if reset is None:
         reset = _try_int(getattr(program, "reset_address", None))
     cls.reset_addr = reset
+    try:
+        api_entries = _api_entries(program, functions)
+    except Exception:
+        api_entries = set()
     candidates: list[int] = []
     if reset is not None and reset in functions:
         for _site, tgt in _call_sites(program, reset):
@@ -173,7 +227,7 @@ def _detect_entries(program: Any, cls: CodeClassification) -> None:
             candidates.append(tgt)
     # Arduino-паттерн: голова бесконечного цикла main — инструкция call loop().
     for cand in candidates:
-        found = _arduino_main_pattern(program, cand, functions)
+        found = _arduino_main_pattern(program, cand, functions, api_entries)
         if found is not None:
             cls.main_addr = cand
             cls.setup_addr, cls.loop_addr = found
@@ -183,7 +237,7 @@ def _detect_entries(program: Any, cls: CodeClassification) -> None:
     for cand in sorted(functions):
         if cand == reset:
             continue
-        found = _arduino_main_pattern(program, cand, functions)
+        found = _arduino_main_pattern(program, cand, functions, api_entries)
         if found is not None:
             cls.main_addr = cand
             cls.setup_addr, cls.loop_addr = found
@@ -226,8 +280,19 @@ def _return_site(program: Any, site: int) -> Optional[int]:
 
 
 def _arduino_main_pattern(program: Any, cand: int,
-                          functions: dict) -> Optional[tuple[int, int]]:
-    """(setup, loop), если cand — main() ядра Arduino, иначе None."""
+                          functions: dict,
+                          api_entries: Optional[set[int]] = None) -> Optional[tuple[int, int]]:
+    """(setup, loop), если cand — main() ядра Arduino, иначе None.
+
+    Кандидаты setup/loop дополнительно проходят проверку правдоподобия
+    (возврат ret, не Arduino API, не ISR): без неё паттерн назначал
+    loop() в pinMode, а setup() — в общий хвост с eijmp.
+    """
+    if api_entries is None:
+        try:
+            api_entries = _api_entries(program, functions)
+        except Exception:
+            api_entries = set()
     sites = [(s, t) for (s, t) in _call_sites(program, cand) if t in functions]
     if len(sites) < 2:
         return None
@@ -254,7 +319,8 @@ def _arduino_main_pattern(program: Any, cand: int,
             if _return_site(program, s0) is None:
                 pre = [t for (s, t) in sites[:-1]
                        if t != t0 or s < s0]
-                if pre:
+                if pre and _plausible_setup_loop(program, functions, pre[-1], api_entries) \
+                        and _plausible_setup_loop(program, functions, t0, api_entries):
                     return (pre[-1], t0)
             return None
     loop_at_head = [t for (s, t) in sites if s == head]
@@ -264,6 +330,9 @@ def _arduino_main_pattern(program: Any, cand: int,
            if s < head and t != loop_at_head[0]]
     if not pre:
         return None  # монолитный main: вызовов до цикла нет
+    if not _plausible_setup_loop(program, functions, pre[-1], api_entries) \
+            or not _plausible_setup_loop(program, functions, loop_at_head[0], api_entries):
+        return None
     return (pre[-1], loop_at_head[0])  # ближайший к циклу вызов — setup()
 
 
@@ -640,6 +709,10 @@ def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
         return out
 
     ordered = sorted(bodies)
+    try:
+        api_entries = _api_entries(program, functions)
+    except Exception:
+        api_entries = set()
     # Сначала кандидаты из тела reset (как _find_main_addr в sketch_ready).
     if cls.reset_addr is not None and cls.reset_addr in bodies:
         reset_calls = calls_in(bodies[cls.reset_addr], cls.reset_addr)
@@ -650,6 +723,8 @@ def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
     for addr in ordered:
         if addr == cls.reset_addr:
             continue
+        if addr in api_entries:
+            continue
         lines = bodies[addr].splitlines()
         loop_idx = _body_inf_loop_index(lines)
         if loop_idx is None:
@@ -657,6 +732,8 @@ def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
         pre_calls = calls_in("\n".join(lines[:loop_idx]), addr)
         head_calls = calls_in("\n".join(lines[loop_idx:loop_idx + 5]), addr)
         if head_calls and pre_calls:
+            if pre_calls[-1] in api_entries or head_calls[0] in api_entries:
+                continue
             cls.main_addr = addr
             cls.setup_addr = pre_calls[-1]
             cls.loop_addr = head_calls[0]
@@ -815,7 +892,24 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
     expand_anchors = set(strong) | icall_set | vtable
     span: set[int] = set()
     expanded: set[int] = set()
-    if user_roots:
+    # Корни обязаны быть правдоподобными setup/loop: без ret (общий хвост
+    # с eijmp) или узнанное Arduino API в корнях = неверный детект, и тогда
+    # интервал между корнями отравлен (84 «пользовательские» функции).
+    try:
+        roots_api = _api_entries(program, functions)
+    except Exception:
+        roots_api = set()
+    roots_ok = bool(user_roots) and all(
+        _plausible_setup_loop(program, functions, r, roots_api)
+        and r not in strong
+        for r in user_roots
+    )
+    if not roots_ok and user_roots:
+        cls.diagnostics.append(
+            "корни setup/loop не прошли проверку правдоподобия "
+            f"({[hex(r) for r in sorted(user_roots)]}): интервал между ними "
+            "не trusted, классификация только по сильным сигнатурам")
+    if roots_ok:
         root_idx = [entries.index(r) for r in user_roots if r in entries]
         lo_i, hi_i = min(root_idx), max(root_idx)
         span.update(entries[lo_i:hi_i + 1])
@@ -870,11 +964,14 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
         if entry == cls.reset_addr:
             cls.core[entry] = strong.get(entry, "reset (CRT-код avr-libc)")
             continue
-        if entry in user_roots or entry in span:
-            cls.user.add(entry)
-            continue
         if entry in strong:
             cls.core[entry] = strong[entry]
+            continue
+        if entry in user_roots:
+            cls.user.add(entry)
+            continue
+        if entry in span and roots_ok:
+            cls.user.add(entry)
             continue
         if entry not in expanded and entry not in reach_app \
                 and entry not in vector_handlers:
@@ -889,12 +986,12 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
             cls.library[entry] = ("C++-метод класса (vtable/icall) вне объекта "
                                   "скетча — библиотека/ядро")
             continue
-        if entry in expanded:
-            cls.user.add(entry)
-            continue
         if signals[entry].port_table or cls.names.get(entry) in (
                 "pinMode", "digitalWrite", "digitalRead", "millis", "micros"):
             cls.core[entry] = "Arduino API ядра"
+            continue
+        if entry in expanded:
+            cls.user.add(entry)
             continue
         # Достижимо из приложения, но вне объекта скетча: библиотеки,
         # C++-классы ядра (Print/Stream/WString), avr-libc и служебные хелперы.
