@@ -572,7 +572,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_rizin_skeleton = self.toolbar_generate.addAction(
             tr("tbtn_rizin"), self.action_rizin_import)
         self.act_t_rizin_skeleton.setToolTip(tr("tip_rizin_skeleton"))
-        # Скетч и представления C++ всех трёх треков (план v2) — в нижнем ряду.
+        # Скетч и представления C++ всех трёх треков — в нижнем ряду.
         self.act_t_arduino_generate = self.toolbar_generate.addAction(
             tr("tbtn_arduino"), self.action_arduino_generate)
         self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))

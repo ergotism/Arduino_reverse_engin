@@ -1,6 +1,6 @@
-# new — Как честно закрыть pulseIn/shiftOut/shiftIn/SoftwareSerial: компиляторные пробы
+# pulseIn/shiftOut/shiftIn/SoftwareSerial: компиляторные пробы
 
-Дата: 2026-12-28. Продолжение `docs/new_api_waves_2_3.md` (R8): там эти API
+Дата: 2026-12-28. Продолжение `docs/arduino_api_detectors.md`: там эти API
 сознательно не детектируются эвристиками. Здесь — рецепт фикса и статус.
 
 ## Почему эвристики нельзя (именно для этих четырёх)
@@ -17,7 +17,7 @@
 - `SoftwareSerial` — класс: конструктор, PCINT/таймер, буферы; без пробы
   отличить от самодельного bitbang-UART нельзя.
 
-План §7.1/§7.3 требует: отпечаток снят с настоящего скомпилированного
+План «Метод probe-скетч → отпечаток»/«Сигнатуры» требует: отпечаток снят с настоящего скомпилированного
 ядра → совпадение = `certainty: fingerprint`; частичное (Jaccard) = только
 `hint`; `pulseIn` — лишь если отпечаток устойчив на двух платах.
 
@@ -34,7 +34,7 @@
 
 ## Готовый путь (инструмент и CI уже в репозитории)
 
-`tools/build_arduino_api_catalog.py` (план §7.1) + workflow
+`tools/build_arduino_api_catalog.py` (план «Метод probe-скетч → отпечаток») + workflow
 `.github/workflows/arduino-api-catalog.yml`:
 
 1. Минимальные probe-скетчи: pulseIn, pulseInLong, shiftOut, shiftIn

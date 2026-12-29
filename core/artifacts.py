@@ -1,7 +1,7 @@
 # core/artifacts.py
 """Реестр артефактов проекта: происхождение, SHA-связки и устаревание.
 
-Реформа R1 (см. docs/REFORM_PLAN.md). Раньше результат каждой кнопки жил сам
+См. docs/REFORM_PLAN.md. Раньше результат каждой кнопки жил сам
 по себе, а три генератора C++ писали в один редактор поверх друг друга.
 Теперь каждый продукт — отдельный артефакт со своим файлом, SHA-256,
 версией генератора и входными SHA. Любая правка входа делает зависимые
@@ -56,6 +56,7 @@ KIND_PSEUDO_C = "pseudo_c"
 KIND_C_SKELETON = "c_skeleton"
 KIND_MERGED_CPP = "merged_cpp"
 KIND_DREAD_REPORT = "dread_report"
+KIND_ADDRESS_MAP = "address_map"
 KIND_SMT_REPORT = "smt_report"
 KIND_CODE_MAP = "code_map"
 KIND_SKETCH = "sketch_ino"

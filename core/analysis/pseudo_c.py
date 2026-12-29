@@ -224,7 +224,7 @@ def build_pseudo_c(program: Any, lift_result: Any = None, heuristic: Any = None)
     provenance: dict[int, str] = getattr(heuristic, "provenance", {}) or {}
 
     lines = [
-        "// Псевдо-C (план v2): читаемое представление прошивки — тела эвристического",
+        "// Псевдо-C: читаемое представление прошивки — тела эвристического",
         "// трека (строгие тела как есть, остальное — транслитерация с убранной",
         "// регистрово-флаговой бухгалтерией). Имена объектов (ticks, table) — догадки GUESS.",
         PSEUDO_MARKER,

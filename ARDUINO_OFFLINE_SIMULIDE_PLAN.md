@@ -88,7 +88,7 @@ fail-closed дисциплина) уже на месте и должна пер�
 ### 4.1 Функциональные
 
 - **FR-1.** Сборка пользовательских `.ino` офлайн через arduino-cli для карт
-  §4.3; результат — HEX (+ELF при наличии), манифест сборки, проверка свежести.
+  «Матрица поддержки»; результат — HEX (+ELF при наличии), манифест сборки, проверка свежести.
 - **FR-2.** Детектор Arduino по HEX: наличие Arduino Core, плата-кандидаты,
   baud UART0, используемые API (`pinMode/digital*/analog*/Serial/delay/millis/
   pulseIn/shiftOut/Tone/interrupts` — по мере покрытия каталога), предполагаемые
@@ -125,12 +125,12 @@ fail-closed дисциплина) уже на месте и должна пер�
 
 | Этап | Платы/MCU | FQBN (arduino-cli) | SimulIDE auto |
 |---|---|---|---|
-| P0 (первый) | Uno R3 (`atmega328p`), Nano new/old, Pro Mini 5V/3.3V, Mega 2560 (`atmega2560`) | `arduino:avr:uno`, `nano:cpu=atmega328/atmega328old`, `pro:cpu=16MHzatmega328/8MHzatmega328`, `mega:cpu=atmega2560` | `mega328`, `mega2560` (уже поддержаны) |
-| P1 | Nano 168, Mega 1280, Leonardo/Micro (`atmega32u4`), Diecimila, NG | по `boards.txt` установленной версии | только если runner подтвердит MCU |
-| P2 (отдельно) | Nano Every / Uno WiFi Rev2 (`atmega4809`, megaavr core), ATtiny85 (неофициальные ядра) | другой core/package | не обещать без проверки runner |
+| Первый | Uno R3 (`atmega328p`), Nano new/old, Pro Mini 5V/3.3V, Mega 2560 (`atmega2560`) | `arduino:avr:uno`, `nano:cpu=atmega328/atmega328old`, `pro:cpu=16MHzatmega328/8MHzatmega328`, `mega:cpu=atmega2560` | `mega328`, `mega2560` (уже поддержаны) |
+| Второй | Nano 168, Mega 1280, Leonardo/Micro (`atmega32u4`), Diecimila, NG | по `boards.txt` установленной версии | только если runner подтвердит MCU |
+| Отдельно | Nano Every / Uno WiFi Rev2 (`atmega4809`, megaavr core), ATtiny85 (неофициальные ядра) | другой core/package | не обещать без проверки runner |
 
 Точные FQBN брать из `boards.txt` фактически установленного ядра и покрывать
-тестом, а не хранить «по памяти» (см. §9.3).
+тестом, а не хранить «по памяти» (см. «Выходные файлы»).
 
 ---
 
@@ -139,19 +139,19 @@ fail-closed дисциплина) уже на месте и должна пер�
 ```text
 HEX ──disasm──► IRProgram ──┬─► PinReport (pin_explorer/pin_usage)
                             ├─► StaticAnalysis (sfr/dataflow/baud/strings/struct/PROGMEM)
-                            ├─► Signatures (расширенные, §7)
+                            ├─► Signatures (расширенные, «Каталог API-паттернов и библиотек»)
                             └─► Subtraction vs empty-sketch (firmware_diff)
                                        │
                                        ▼
-                              EvidenceBundle (JSON, §6)  ──конфликты──► unknown
+                              EvidenceBundle (JSON, «EvidenceBundle: единый вход генераторов»)  ──конфликты──► unknown
                                        │
               ┌────────────────────────┼─────────────────────────┐
               ▼                        ▼                         ▼
-     Native C++ lifter (§8)    Arduino emitter (§9)     SimulIDE scenario (§12)
+     Native C++ lifter («Native C++ lifter»)    Arduino emitter («Arduino-emitter»)     SimulIDE scenario («Верификация в SimulIDE»)
               │                        │
               └─────────┬──────────────┘
                         ▼
-              ArduinoCliCompiler (§10) ──► HEX + manifest ──► SimulIDE verify
+              ArduinoCliCompiler («Backend сборки Arduino») ──► HEX + manifest ──► SimulIDE verify
 ```
 
 Ключевой принцип: **evidence сначала, код потом**. Генератор никогда не
@@ -240,7 +240,7 @@ pin-эксплорер + UBRR-анализ. Совпадение отпечат�
 | 1 | `Serial.begin/print/println/write/available/read`, `delay`, `delayMicroseconds`, `millis`, `micros` | `millis/delayMicroseconds` сигнатуры уже есть; `begin` — UBRR+конфиг USART; Print-паттерны — пробы `print/read/begin` |
 | 2 | `pulseIn`, `shiftOut`, `shiftIn`, `tone/noTone`, `attachInterrupt`, `interrupts/noInterrupts` | `shiftOut`-правило включить заново по пробе; `pulseIn` — только если паттерн устойчив на двух FQBN |
 | 2 | `String` (reserve/append/trim/equals) | Пробы String/static уже есть в CI; распознавать осторожно: heap-аллокации видны, но семантику не угадывать |
-| 3 | Библиотеки ядра: `Wire`, `SPI`, `EEPROM`, `Servo`, `SoftwareSerial` | Каждая — отдельная волна с пробами; версии фиксируются |
+| 3 | Библиотеки ядра: `Wire`, `SPI`, `EEPROM`, `Servo`, `SoftwareSerial` | Каждая — отдельный набор детекторов с пробами; версии фиксируются |
 | 3+ | Внешние библиотеки (AccelStepper, GyverStepper и т. п.) | **Не угадывать.** Только если пользователь указал локальную папку библиотеки: тогда проба компилируется из неё. Иначе — `unsupported: library unresolved` |
 
 ### 7.3 Сигнатуры (`core/analysis/signatures.py`)
@@ -280,7 +280,7 @@ pin-эксплорер + UBRR-анализ. Совпадение отпечат�
    если fallback-семантика сохранена (метки/адреса), иначе — кандидат не собирается.
 
 Честная граница: это **не универсальный декомпилятор**. Покрытие наращивается
-по фикстурам (§14), а не обещается для произвольной прошивки.
+по фикстурам («Тестовая матрица»), а не обещается для произвольной прошивки.
 
 ---
 
@@ -291,7 +291,7 @@ native-модель + `AnalysisDB` (имена слоёв user/imported имею
 
 ### 9.1 Разбиение на `setup()/loop()` и хелперы
 
-- Если Arduino Core найден (см. §7): точки входа берутся из evidence —
+- Если Arduino Core найден (см. «Каталог API-паттернов и библиотек»): точки входа берутся из evidence —
   `core_main → init() → setup() → while(1) loop()`. Если адреса setup/loop
   определены отпечатками пустого скетча/проб или импортированными символами —
   их тела переносятся в `setup()`/`loop()`; остальные пользовательские функции
@@ -322,8 +322,8 @@ native-модель + `AnalysisDB` (имена слоёв user/imported имею
 ```text
 reconstructed_src/sketch/<project>/<project>.ino      ← основной артефакт
 reconstructed_src/sketch/<project>/native.cpp         ← та же логика без Core
-reconstructed_src/sketch/<project>/evidence.json      ← EvidenceBundle (§6)
-reconstructed_src/sketch/<project>/sketch.build.json  ← манифест (§10.3)
+reconstructed_src/sketch/<project>/evidence.json      ← EvidenceBundle («EvidenceBundle: единый вход генераторов»)
+reconstructed_src/sketch/<project>/sketch.build.json  ← манифест («Манифест и свежесть»)
 ```
 
 Шапка `.ino` обязана содержать: MCU/плату/FQBN, SHA оригинала,
@@ -380,7 +380,7 @@ arduino-cli compile \
   (полноценная проверка включает прототипы `.ino` — одной строкой `.ino` не проверить).
 - Таймауты и `LC_ALL=C` — как в `CppCompiler._run`.
 - Диагностика «нет ядра/библиотеки» превращается в человекочитаемую подсказку
-  мастера (§13, PR-1), а не сырой stderr.
+  мастера («Поэтапный план работ»), а не сырой stderr.
 
 ### 10.3 Манифест и свежесть
 
@@ -422,7 +422,7 @@ arduino-cli compile \
 | Сгенерировать скетч | `arduino_generate` | папка sketch/, вкладка открыта, статус PARTIAL/OK |
 | Проверить синтаксис (.ino) | `arduino_syntax` | диагностика с переходом к строке |
 | Собрать Arduino | `arduino_compile` | HEX + манифест, размер Flash/SRAM |
-| Проверить в SimulIDE | (существующие simulide_*) | §12 |
+| Проверить в SimulIDE | (существующие simulide_*) | «Верификация в SimulIDE» |
 
 Все генераторы (IR/I/O/exact/Arduino) получают **разные** артефакты; вставка
 в общий редактор C++ сохраняется только для IR-семейства, Arduino в него
@@ -460,7 +460,7 @@ arduino-cli compile \
 
 Мастер «Проверить Arduino-скетч» (`gui` диалог + `tools/verify_arduino_sketch.py`):
 
-1. **Предусловия**: скетч собран и не устарел (§10.3); runner отвечает на
+1. **Предусловия**: скетч собран и не устарел («Манифест и свежесть»); runner отвечает на
    `--mcu-ide-capabilities`; CircId MCU в схеме совпадает с платой
    (`mega328`/`mega2560`).
 2. **Инвентаризация** схемы (`inspect_circuit`): MCU, SerialTerm, Voltage
@@ -470,7 +470,7 @@ arduino-cli compile \
    - цифровые входы → только существующие подключённые `Voltage Source`
      (`pinid`); если источника нет — мастер честно говорит «добавьте Voltage
      Source в схему или пропустите вход», сам схему пользователя не переписывает
-     (генерация собственной копии — только из шаблонов §12.3);
+     (генерация собственной копии — только из шаблонов «Шаблоны схем»);
    - UART0: если evidence нашёл `Serial.begin(baud)` и в схеме есть
      `SerialTerm` с тем же baudrate — блок `serial` с `required_outputs`
      из выбранных пользователем строк/маркеров.
@@ -506,10 +506,10 @@ arduino-cli compile \
 Каждый этап — отдельный PR, предыдущие не ломаются; этапы 2–4 можно пропускать,
 пользуясь ручным скетчем (этап 1 уже даёт ценность).
 
-### PR-1. ArduinoCliCompiler + FQBN + мастер зависимостей (без генератора)
+### ArduinoCliCompiler + FQBN + мастер зависимостей (без генератора)
 
 - Файлы: `core/mcu_profiles.py` (поле `fqbn` пресетов P0), `core/config_manager.py`
-  (ключи §10.1), `core/toolchain_finder.py` (`arduino_cli`),
+  (ключи «Поиск и конфигурация»), `core/toolchain_finder.py` (`arduino_cli`),
   новый `core/arduino_compiler.py`, `core/arduino_toolchain.py` (проверки/подсказки).
 - GUI: путь в настройках, действие «Собрать Arduino-скетч…» для выбора папки
   с `.ino` пользователем (вне проекта — тоже можно: HEX во временный каталог проекта).
@@ -519,12 +519,12 @@ arduino-cli compile \
   установки — только в CI-настройке, как сейчас в `convey15-build.yml`).
 - Готово, когда: пользователь может собрать любой `.ino` кнопкой, офлайн.
 
-### PR-2. EvidenceBundle и детектор (только отчёт, без генерации кода)
+### EvidenceBundle и детектор (только отчёт, без генерации кода)
 
 - Файлы: новый `core/analysis/arduino_evidence.py`; подключить
   `analyze_pins`, `StaticAnalysisPipeline`, сигнатуры, строки, вычитание
   пустого скетча; `tools/build_arduino_api_catalog.py` + `arduino_catalog.json`
-  (волна 1 §7.2), пустой скетч строится локально arduino-cli в кэш проекта
+  («Порядок наполнения каталога»), пустой скетч строится локально arduino-cli в кэш проекта
   (хеш в evidence).
 - GUI: действие «Arduino: офлайн-анализ», отчёт текстом + сохранение JSON.
 - Тесты: на CI-HEXах фикстур — poll→`Serial.begin/read/write`,
@@ -532,7 +532,7 @@ arduino-cli compile \
 - Готово, когда: отчёт по `convey15`-HEX показывает плату/baud/API-гипотезы
   и честный список unresolved.
 
-### PR-3. Native C++ lifter (подмножество)
+### Native C++ lifter (подмножество)
 
 - Файлы: новый `core/analysis/ir_native_cpp.py` (обобщение
   `ir_structured_loops`), статус функций, fallback-пометки.
@@ -542,18 +542,18 @@ arduino-cli compile \
 - Готово, когда: простые опрос/ответ и GPIO-фикстуры поднимаются в читаемый
   native C++ без VM; остальное — документированный отказ.
 
-### PR-4. Arduino-emitter
+### Arduino-emitter
 
-- Файлы: новый `core/analysis/arduino_emitter.py`; разбиение setup/loop (§9.1),
-  подстановки §9.2 по каталогу волны 1–2; выход §9.3 + маркеры статуса.
-- GUI: вкладка «Arduino», действия генерации/синтаксиса/сборки (§11).
+- Файлы: новый `core/analysis/arduino_emitter.py`; разбиение setup/loop («Разбиение на `setup()/loop()` и хелперы»),
+  подстановки «Подстановка API» по каталогу API; выход «Выходные файлы» + маркеры статуса.
+- GUI: вкладка «Arduino», действия генерации/синтаксиса/сборки («GUI и проект»).
 - Тесты: golden-сниппеты по фикстурам (poll/banner/static-line) — наличие
   `Serial.begin`, пинов из PinReport; негативные: конфликт доказательств ⇒
   в .ino native-кусок + TODO, а не вызов API.
 - Готово, когда: poll/banner-фикстуры дают собираемый `.ino`, а `convey15` —
   `PARTIAL`-скетч с unresolved-библиотеками (не ложный «полный» скетч).
 
-### PR-5. SimulIDE-мастер для скетча
+### SimulIDE-мастер для скетча
 
 - Файлы: `tools/verify_arduino_sketch.py`, диалог мастера в GUI, интеграция
   `stale_sketch_reason` в существующие SimulIDE-действия.
@@ -562,14 +562,14 @@ arduino-cli compile \
 - Готово, когда: одна кнопка «собрать скетч → проверить в SimulIDE» даёт отчёт
   PASS выбранных каналов / FAIL / NOT_VERIFIED по фикстурам.
 
-### PR-6. Библиотеки волн 2–3 и платы P1
+### Библиотеки по регистрам и платы
 
 - Каталог: `pulseIn/shiftOut/tone/interrupts`, затем `Wire/SPI/EEPROM/Servo/SoftwareSerial`
-  пробами §7.1; платы по матрице §4.3.
-- Каждая библиотека — отдельная волна с фикстурой и негативным контролем
+  пробами «Метод probe-скетч → отпечаток»; платы по матрице «Матрица поддержки».
+- Каждая библиотека — отдельный набор детекторов с фикстурой и негативным контролем
   (похожее имя ≠ доказательство).
 
-### PR-7 (опционально). Усилители поверх готового скетча
+### Усилители поверх готового скетча (опционально)
 
 - Имена переменных/комментарии от локальной LLM (Ollama) — только как
   предложения в слой `ai`, без влияния на компиляцию; не блокирует офлайн-путь.
@@ -614,10 +614,10 @@ arduino-cli compile \
 
 ## 16. Решения по умолчанию и открытые вопросы
 
-Принятые по умолчанию (можно изменить до начала PR-1):
+Принятые по умолчанию (можно изменить до начала работ):
 
 - Приоритет плат: Uno/Nano (328P) и Mega 2560; ATmega4809/ATtiny85 — позже.
-- Первая версия генератора — только Arduino Core API; библиотеки — волнами.
+- Первая версия генератора — только Arduino Core API; библиотеки — набором детекторов.
 - `.ino` создаётся только при найденном Arduino Core; иначе native `.cpp`.
 - Мастер SimulIDE не правит схему пользователя; правки — только в копии/шаблоне.
 
@@ -668,7 +668,7 @@ IDs — только из конкретной схемы пользовател
 
 ## Приложение C. Definition of Done для фичи в целом
 
-- [ ] PR-1…PR-5 влиты, существующие тесты зелёны.
+- [ ] этапы влиты, существующие тесты зелёны.
 - [ ] Офлайн-прогон без сети: анализ → скетч → сборка → SimulIDE-отчёт на poll-фикстуре.
 - [ ] `convey15.ino` собирается из UI; его HEX даёт `PARTIAL`-скетч без ложных API.
 - [ ] Ни один путь не вызывает сетевой CLI в рантайме (тест состава команды).

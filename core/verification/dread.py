@@ -1,19 +1,26 @@
 # core/verification/dread.py
-"""S4 (план v2): DREAD как конвейер поверх двух треков.
+"""DREAD как конвейер поверх двух треков (строгий + эвристический).
 
 DREAD-1 «Поэтапная замена»: тела функций по одной подставляются из строгого
 трека в эвристическую программу; замена проходит только если (а) SMT-блоки
 тела не опровергнуты, (б) тело не содержит TODO(native), (в) хост-синтаксис
 компиляции после замены цел — иначе откат именно этого тела.
-DREAD-2 «Эмуляция + сравнение»: функции-кандидаты компилируются хост-g++
-и сравниваются с исполнением оригинального ASM на `avr_executor` при тех
-же входных регистрах (стимулы детерминированы); покрытие инструкций
-оригинальной функции — из трассы исполнителя. Периферия/циклы не моделируются.
+DREAD-2 «Эмуляция + сравнение»: каждая функция-кандидат (листовые и
+нелистовые, если тела вызываемых есть в кандидате) исполняется на хосте
+отдельным процессом-пробой и сравнивается с исполнением оригинального ASM
+на `avr_executor` при тех же входных регистрах: значение возврата, покрытие
+инструкций оригинала и наблюдаемые I/O-события (записи в SFR). Стимулы:
+равномерная сетка «по одному параметру» + пары параметров + конкретные
+кортежи аргументов из мест вызовов в оригинале. Перед сравнением —
+контроль детерминизма: повторный прогон первой пробы на обеих сторонах
+обязан совпасть, иначе вердикт функции UNKNOWN (прибор нестабилен).
 DREAD-3 «Покрытие + мутации»: мутанты кандидатных строк доказанных блоков
 (числовой литерал +1) обязаны опровергаться SMT; kill-rate и выжившие — в отчёт.
 
 Честность: нет g++ — DREAD-2 UNKNOWN; нет сравнимых функций — NOT_VERIFIED;
-вердикт PASS только при выполненных порогах покрытия и kill-rate.
+I/O-события кандидата недоступны (стабы без лога) и оригинал писал в каналы —
+вердикт функции не выше UNKNOWN; PASS трека — только при порогах покрытия
+и kill-rate и PASS всех сравнённых функций.
 """
 from __future__ import annotations
 
@@ -34,6 +41,10 @@ from core.analysis.ir_native_cpp import lift_program
 from core.verification.block_smt import (
     STATUS_PROVEN, STATUS_REFUTED, _check_block, _segment_blocks, check_blocks,
 )
+from core.verification.io_observables import (
+    candidate_writes_sfrs, compare_event_sequences, io_write_events,
+    sfr_name_by_address,
+)
 
 _STIMULI = (0, 1, 2, 3, 4, 5, 7, 8, 15, 16, 63, 127, 128, 255)
 _UPPER_RE = re.compile(r"\b[A-Z][A-Z0-9_]{2,}\b")
@@ -48,14 +59,39 @@ def _try_int_entry(value: Any) -> Optional[int]:
 
 # --- хост-стабы AVR-заголовков ---------------------------------------------------
 
-def _stub_headers(root: Path, code: str, *, for_run: bool) -> list[str]:
-    """Стабы avr/*.h в root/avr; возвращает имена extern-SFR для определений."""
+def _stub_headers(root: Path, code: str, *, for_run: bool,
+                  io_cells: Optional[dict[str, int]] = None) -> list[str]:
+    """Стабы avr/*.h в root/avr; возвращает имена extern-SFR для определений.
+
+    `io_cells` (имя SFR -> адрес данных) включает логгирующие стабы: каждая
+    запись кандидатом в такой SFR печатает ``IO <addr> <value>`` в stdout
+    пробы. Имена вне карты остаются обычными ``volatile uint8_t`` — их записи
+    не наблюдаются, и вызывающий код обязан это честно отразить в вердикте.
+    """
     avr = root / "avr"
     avr.mkdir(parents=True, exist_ok=True)
     names = sorted(set(_UPPER_RE.findall(code)) - {"PROGMEM"})
-    (avr / "io.h").write_text(
-        "#pragma once\n#include <stdint.h>\n"
-        + "".join(f"extern volatile uint8_t {n};\n" for n in names), encoding="utf-8")
+    cells = {n: a for n, a in (io_cells or {}).items() if n in names}
+    if cells:
+        head = (
+            "#pragma once\n#include <stdint.h>\n#include <cstdio>\n"
+            "inline void __io_log(unsigned addr, unsigned value) {"
+            " std::printf(\"IO %u %u\\n\", addr, value); }\n"
+            "template <unsigned A> struct __SfrCell {\n"
+            "  uint8_t v = 0;\n"
+            "  __SfrCell& operator=(uint8_t x) { v = x; __io_log(A, x); return *this; }\n"
+            "  __SfrCell& operator=(const __SfrCell& o) { return (*this) = o.v; }\n"
+            "  operator uint8_t() const { return v; }\n"
+            "};\n")
+        body = "".join(
+            (f"extern __SfrCell<{addr}> {n};\n" if n in cells
+             else f"extern volatile uint8_t {n};\n")
+            for n in names for addr in [cells.get(n, 0)])
+        (avr / "io.h").write_text(head + body, encoding="utf-8")
+    else:
+        (avr / "io.h").write_text(
+            "#pragma once\n#include <stdint.h>\n"
+            + "".join(f"extern volatile uint8_t {n};\n" for n in names), encoding="utf-8")
     (avr / "interrupt.h").write_text(
         "#pragma once\nstatic inline void sei(void) {}\nstatic inline void cli(void) {}\n",
         encoding="utf-8")
@@ -273,28 +309,148 @@ def _candidate_signature(code: str, entry: int) -> Optional[tuple[str, list[int]
 
 
 def _executor_run(program, entry: int, fn, values: dict[int, int],
-                  ret_addrs: list[int]) -> tuple[Optional[int], set[int], str]:
-    """Оригинал по avr_executor: входные регистры -> (r24|r25<<8, посещённые PC, статус)."""
-    width_regs = [24, 25]
+                  ret_addrs: list[int]) -> tuple[Optional[int], set[int], str, list[dict]]:
+    """Оригинал по avr_executor: входные регистры -> (r24|r25<<8, посещённые PC, статус, IO-события).
+
+    Неподдержанная инструкция исполнителя — не исключение наружу, а статус
+    ``executor_error``: проба просто не сравнивается, а не роняет весь прогон.
+    """
     state = AVRExecutionState(pc=entry, flash=getattr(program, "flash", b""),
                               trace_enabled=True)
     state.registers[1] = 0
     for reg, value in values.items():
         state.registers[reg] = value & 0xFF
-    result = state.run_until(program.records, stop_pcs=ret_addrs, max_steps=100000)
+    status = ""
+    try:
+        result = state.run_until(program.records, stop_pcs=ret_addrs, max_steps=100000)
+        status = str(result.get("status") or "")
+    except Exception as exc:  # неподдержанная форма инструкции и т.п.
+        status = f"executor_error: {type(exc).__name__}: {exc}"
     visited: set[int] = set()
     for step in state.trace:
         try:
             visited.add(int(str(step.get("address")), 0))
         except (TypeError, ValueError):
             continue
-    out = state.registers[width_regs[0]] | (state.registers[width_regs[1]] << 8)
-    return (out if result["status"] == "stop_pc_reached" else None), visited, result["status"]
+    out = state.registers[24] | (state.registers[25] << 8)
+    events = io_write_events(state.trace, str(getattr(program, "mcu_type", "") or ""))
+    return (out if status == "stop_pc_reached" else None), visited, status, events
+
+
+_CONTROL_MNEMONICS = frozenset({
+    "call", "rcall", "jmp", "rjmp", "ret", "reti", "ijmp", "eijmp", "icall", "eicall",
+    "breq", "brne", "brcs", "brcc", "brlo", "brsh", "brmi", "brpl", "brvs", "brvc",
+    "brlt", "brge", "cpse", "sbrc", "sbrs", "sbic", "sbis",
+})
+_REG_TOKEN = re.compile(r"^r(\d+)$")
+
+
+def _callsite_tuples(program, entry: int, params: list[int]) -> list[tuple[int, ...]]:
+    """Конкретные кортежи аргументов из мест вызовов в оригинале.
+
+    Обратный проход по инструкциям перед call/rcall внутри вызывающей
+    функции: последние известные константы регистров-параметров (ldi/ser/clr)
+    с момента последнего управляющего перехода; любое другое определение
+    регистра-параметра снимает известность. В стимулы идёт только полный
+    кортеж — остальные значения не выдумываются.
+    """
+    if not params:
+        return []
+    records = getattr(program, "records", None) or {}
+    functions = getattr(program, "functions", None) or {}
+    owner: dict[int, int] = {}
+    for fentry, fn in functions.items():
+        for addr in getattr(fn, "addresses", ()) or ():
+            owner[int(addr)] = int(fentry)
+    param_set = set(params)
+    tuples: list[tuple[int, ...]] = []
+    seen: set[tuple[int, ...]] = set()
+    for addr in sorted(records):
+        rec = records.get(addr) or {}
+        if str(rec.get("mnemonic") or "").lower() not in ("call", "rcall"):
+            continue
+        if _try_int_entry(rec.get("target")) != entry:
+            continue
+        caller = owner.get(int(addr))
+        if caller is None:
+            continue
+        fn_addrs = sorted(int(a) for a in (getattr(functions[caller], "addresses", ()) or ()))
+        if int(addr) not in fn_addrs:
+            continue
+        idx = fn_addrs.index(int(addr))
+        known: dict[int, int] = {}
+        # Регистры, чьё последнее (в прямом порядке) определение перед вызовом
+        # не константно: дальше назад по тексту их значения уже не восстановить.
+        dead: set[int] = set()
+        for prev in reversed(fn_addrs[max(0, idx - 24):idx]):
+            prec = records.get(prev) or {}
+            mn = str(prec.get("mnemonic") or "").lower()
+            if mn in _CONTROL_MNEMONICS:
+                break
+            ops = [str(o).strip() for o in (prec.get("operands") or [])]
+            m = _REG_TOKEN.match(ops[0]) if ops else None
+            if mn in ("ldi", "ser", "clr") and m:
+                reg = int(m.group(1))
+                if reg in param_set and reg not in dead:
+                    if mn == "ser":
+                        known[reg] = 0xFF
+                    elif mn == "clr":
+                        known[reg] = 0
+                    else:
+                        val = _try_int_entry(ops[1]) if len(ops) >= 2 else None
+                        if val is not None:
+                            known[reg] = val & 0xFF
+                continue
+            for wname in prec.get("register_writes") or ():
+                wm = _REG_TOKEN.match(str(wname).strip())
+                if wm and int(wm.group(1)) in param_set:
+                    reg = int(wm.group(1))
+                    known.pop(reg, None)
+                    dead.add(reg)
+        if all(p in known for p in params):
+            tup = tuple(known[p] for p in params)
+            if tup not in seen:
+                seen.add(tup)
+                tuples.append(tup)
+                if len(tuples) >= 32:
+                    break
+    return tuples
+
+
+def _transitive_section_text(candidate_code: str, entry: int) -> str:
+    """Текст тела функции и (рекурсивно) тел вызываемых ею функций кандидата."""
+    parts: list[str] = []
+    seen: set[int] = set()
+    stack = [entry]
+    while stack:
+        cur = stack.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        sec = _extract_section(candidate_code, cur)
+        if not sec:
+            continue
+        parts.append(sec)
+        for x in re.findall(r"\bfn_0x([0-9A-Fa-f]{4,6})\s*\(", sec):
+            stack.append(int(x, 16))
+    return "\n".join(parts)
 
 
 def dread2_function_differential(program, candidate_code: str, lift_statuses,
                                  *, width_by_entry: Optional[dict[int, int]] = None,
-                                 entries: Optional[set[int]] = None) -> dict[str, Any]:
+                                 entries: Optional[set[int]] = None,
+                                 max_probes: int = 800,
+                                 probe_timeout_s: int = 5) -> dict[str, Any]:
+    """Хост-дифференциал функций: кандидат (g++, процесс на пробу) против
+    оригинального ASM на avr_executor. Сравниваются значение возврата,
+    покрытие инструкций оригинала и наблюдаемые I/O-события (записи в SFR).
+
+    Стимулы: конкретные значения из мест вызовов в оригинале + сетка
+    (ноль, по одному параметру, пары параметров для многопараметровых).
+    Перед сравнением первой пробы каждой функции — контроль детерминизма
+    обеих сторон. Бюджет проб (`max_probes`) режет лишнее честно, с счётчиком
+    в отчёте, а не молча.
+    """
     statuses: dict[int, dict[str, Any]] = {}
     for st in lift_statuses or []:
         try:
@@ -302,8 +458,8 @@ def dread2_function_differential(program, candidate_code: str, lift_statuses,
         except (TypeError, ValueError, AttributeError):
             continue
     functions = getattr(program, "functions", None) or {}
-    # Отбор сравнимых функций. Если задан entries (пользовательский код),
-    # ядро/библиотеки в сравнение не берём — их тел в кандидате нет.
+    present_sections = {int(m.group(1), 16) for m in
+                        re.finditer(r"^// fn_0x([0-9A-Fa-f]+) \(", candidate_code, re.M)}
     comparable: dict[int, dict[str, Any]] = {}
     skipped: dict[str, str] = {}
     for entry in sorted(functions):
@@ -328,10 +484,24 @@ def dread2_function_differential(program, candidate_code: str, lift_statuses,
             ln for ln in section.splitlines()
             if not ln.lstrip().startswith("//")
             and not re.match(r"static\s+\w+\s+fn_0x[0-9A-Fa-f]+\s*\(", ln.strip())]
-        if re.findall(r"\bfn_0x[0-9A-Fa-f]{4,6}\s*\(", "\n".join(body_lines)):
-            skipped[label] = "вызывает другие функции (не листовая)"
-            continue
         fn = functions[entry]
+        callees: set[int] = set()
+        for c in getattr(fn, "callees", ()) or ():
+            try:
+                callees.add(int(c))
+            except (TypeError, ValueError):
+                continue
+        called_text = {int(x, 16) for x in
+                       re.findall(r"\bfn_0x([0-9A-Fa-f]{4,6})\s*\(", "\n".join(body_lines))}
+        required = callees | called_text
+        if entry in required:
+            skipped[label] = "рекурсивная функция вне пилота DREAD-2"
+            continue
+        missing = sorted(required - present_sections)
+        if missing:
+            skipped[label] = ("вызывает функции без тел в кандидате: "
+                              + ", ".join(f"0x{m:04X}" for m in missing))
+            continue
         addrs = sorted(int(a) for a in (getattr(fn, "addresses", ()) or ()))
         ret_addrs = [a for a in addrs
                      if str((program.records.get(a) or {}).get("mnemonic", "")).lower()
@@ -340,125 +510,288 @@ def dread2_function_differential(program, candidate_code: str, lift_statuses,
             skipped[label] = "нет ret в IR"
             continue
         comparable[entry] = {"params": params, "width": width,
-                             "ret_addrs": ret_addrs, "addrs": addrs, "ret_type": ret_type}
+                             "ret_addrs": ret_addrs, "addrs": addrs, "ret_type": ret_type,
+                             "callees": sorted(required), "non_leaf": bool(required)}
 
     report: dict[str, Any] = {"functions": {}, "skipped": skipped,
-                              "compared": 0, "mismatches": [], "candidate_compiled": False}
+                              "compared": 0, "mismatches": [], "candidate_compiled": False,
+                              "io_mode": "unavailable", "probes_total": 0,
+                              "probes_evaluated": 0, "probes_skipped_budget": 0,
+                              "probes_candidate_timeouts": 0,
+                              "determinism": {"status": "PASS", "failed_entries": []}}
     if not comparable:
-        report["reason"] = "нет сравнимых листовых функций"
+        report["reason"] = "нет сравнимых функций"
         return report
     compiler = shutil.which("g++") or shutil.which("c++")
     if compiler is None:
         report["reason"] = "хост-компилятор g++ не найден: DREAD-2 UNKNOWN"
         return report
 
-    # Стимулы: ноль + по одному параметру за раз.
+    # --- стимулы: места вызовов + сетка -------------------------------------------
     combos: dict[int, list[tuple[int, ...]]] = {}
+    stimuli_info: dict[str, Any] = {}
     for entry, info in comparable.items():
         params = info["params"]
-        seen: list[tuple[int, ...]] = [tuple(0 for _ in params)]
+        grid: list[tuple[int, ...]] = [tuple(0 for _ in params)]
         for pi in range(len(params)):
             for value in _STIMULI:
                 combo = [0] * len(params)
                 combo[pi] = value
-                if tuple(combo) not in seen:
-                    seen.append(tuple(combo))
-        combos[entry] = seen
+                t = tuple(combo)
+                if t not in grid:
+                    grid.append(t)
+        if len(params) >= 2:
+            for i in range(len(params)):
+                for j in range(i + 1, len(params)):
+                    for vi in (1, 255):
+                        for vj in (1, 255):
+                            combo = [0] * len(params)
+                            combo[i] = vi
+                            combo[j] = vj
+                            t = tuple(combo)
+                            if t not in grid:
+                                grid.append(t)
+        site = _callsite_tuples(program, entry, params)
+        merged_combos: list[tuple[int, ...]] = []
+        for t in site + grid:
+            if t not in merged_combos:
+                merged_combos.append(t)
+        combos[entry] = merged_combos
+        stimuli_info[f"0x{entry:04X}"] = {"grid": len(grid), "callsite": len(site)}
+    report["probes_total"] = sum(len(v) for v in combos.values())
+    budget_left = max(0, int(max_probes))
+    for entry in sorted(combos):
+        keep = combos[entry][:budget_left]
+        report["probes_skipped_budget"] += len(combos[entry]) - len(keep)
+        combos[entry] = keep
+        budget_left -= len(keep)
 
-    # Ожидаемое от исполнителя + покрытие.
+    # --- SFR-карта для I/O-наблюдений ---------------------------------------------
+    mcu_type = str(getattr(program, "mcu_type", "") or "")
+    name_to_addr: dict[str, int] = {}
+    for addr, nm in sfr_name_by_address(mcu_type).items():
+        name_to_addr.setdefault(nm, addr)
+    code_sfr_names = set(_UPPER_RE.findall(candidate_code)) - {"PROGMEM", "ISR"}
+    io_cells = {n: a for n, a in name_to_addr.items() if n in code_sfr_names}
+    report["io_mapped_sfrs"] = sorted(io_cells)[:64]
+    report["io_unmapped_names"] = sorted(code_sfr_names - set(io_cells))[:64]
+
+    # --- ожидаемое от исполнителя + покрытие + детерминизм -------------------------
     expected: dict[tuple[int, tuple[int, ...]], int] = {}
+    expected_events: dict[tuple[int, tuple[int, ...]], list[dict]] = {}
     coverage: dict[str, Any] = {}
+    det_failed: set[int] = set()
     for entry, info in comparable.items():
         fn = functions[entry]
         visited_all: set[int] = set()
         for combo in combos[entry]:
             values = {reg: val for reg, val in zip(info["params"], combo)}
-            out, visited, _st = _executor_run(program, entry, fn, values, info["ret_addrs"])
+            out, visited, status, events = _executor_run(
+                program, entry, fn, values, info["ret_addrs"])
             visited_all |= visited
-            if out is not None:
-                expected[(entry, combo)] = out
+            if status == "stop_pc_reached":
+                if out is not None:
+                    expected[(entry, combo)] = out
+                expected_events[(entry, combo)] = events
         total = len(info["addrs"])
         hit = len(visited_all & set(info["addrs"]))
         coverage[f"0x{entry:04X}"] = {"visited": hit, "total": total,
                                       "ratio": (hit / total if total else 0.0)}
+        if combos[entry]:
+            c0 = combos[entry][0]
+            values = {reg: val for reg, val in zip(info["params"], c0)}
+            out2, _v, status2, events2 = _executor_run(
+                program, entry, fn, values, info["ret_addrs"])
+            key = (entry, c0)
+            ok = ((status2 == "stop_pc_reached") == (key in expected_events)
+                  and out2 == expected.get(key)
+                  and events2 == expected_events.get(key, events2))
+            if not ok:
+                det_failed.add(entry)
     report["coverage"] = coverage
 
-    # Хост-прогон кандидата.
+    # --- хост-прогон кандидата: процесс на пробу -----------------------------------
     got: dict[tuple[int, tuple[int, ...]], int] = {}
+    got_events: dict[tuple[int, tuple[int, ...]], list[dict]] = {}
+    cand_det_failed: set[int] = set()
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         src = root / "candidate.cpp"
         src.write_text(candidate_code, encoding="utf-8")
-        names = _stub_headers(root, candidate_code, for_run=True)
-        lines = [
-            "#include <cstdint>",
-            "#include <cstdio>",
-            "#include <stddef.h>",
-            "uint8_t __host_flash[65536];",
-        ]
-        lines += [f"volatile uint8_t {n} = 0;" for n in names]
-        lines.append(f'#include "{src}"')
-        lines.append("int main(void) {")
-        flash = getattr(program, "flash", {}) or {}
-        items = flash.items() if hasattr(flash, "items") else enumerate(flash)
-        for addr, value in items:
-            if int(value):
-                lines.append(f"  __host_flash[{int(addr)}] = {int(value)};")
-        for entry, info in comparable.items():
-            ret_type = info["ret_type"]
-            for combo in combos[entry]:
-                args = ", ".join(f"{v}u" for v in combo)
-                lines.append(f"  {{ {ret_type} _r = fn_0x{entry:04X}({args});")
-                tag = ",".join(str(v) for v in combo)
-                lines.append(f'    std::printf("R {entry} {tag} %u\\n", (unsigned)_r); }}')
-        lines.append("  return 0;")
-        lines.append("}")
-        harness = root / "harness.cpp"
-        harness.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        attempts: list[tuple[str, Optional[dict[str, int]]]] = []
+        if io_cells:
+            attempts.append(("logged", dict(io_cells)))
+        attempts.append(("plain", None))
         exe = root / "harness"
-        try:
-            proc = subprocess.run(
-                [compiler, "-std=c++17", "-I", str(root), str(harness), "-o", str(exe)],
-                capture_output=True, text=True, timeout=_HOST_COMPILE_TIMEOUT_S)
-        except subprocess.TimeoutExpired:
-            report["reason"] = ("кандидат не собрался хост-g++: таймаут компиляции "
-                                f"({_HOST_COMPILE_TIMEOUT_S} с)")
-            return report
-        if proc.returncode != 0:
-            report["reason"] = "кандидат не собрался хост-g++: " + (proc.stderr or "")[:300]
+        io_mode = "unavailable"
+        compile_note = ""
+        for mode, cells in attempts:
+            names = _stub_headers(root, candidate_code, for_run=True, io_cells=cells)
+            lines = [
+                "#include <cstdint>",
+                "#include <cstdio>",
+                "#include <cstdlib>",
+                "#include <stddef.h>",
+                "#include <cstring>",
+                '#include "avr/io.h"',
+                "uint8_t __host_flash[65536];",
+            ]
+            for n in names:
+                if mode == "logged" and cells and n in cells:
+                    lines.append(f"__SfrCell<{cells[n]}> {n};")
+                else:
+                    lines.append(f"volatile uint8_t {n} = 0;")
+            lines.append(f'#include "{src}"')
+            flash = getattr(program, "flash", {}) or {}
+            flash_items = flash.items() if hasattr(flash, "items") else enumerate(flash)
+            flash_inits = [f"  __host_flash[{int(a)}] = {int(v)};"
+                             for a, v in flash_items if int(v)]
+            lines.append("int main(int argc, char** argv) {")
+            lines.append("  if (argc < 3) return 2;")
+            lines.append("  unsigned entry = (unsigned)std::strtoul(argv[1], nullptr, 0);")
+            lines.append("  unsigned _a[8] = {0};")
+            lines.append("  if (argv[2][0]) { const char* p = argv[2];"
+                         " for (int i = 0; i < 8 && *p; ++i) {"
+                         " _a[i] = (unsigned)std::strtoul(p, nullptr, 0);"
+                         " p = std::strchr(p, ','); if (!p) break; ++p; } }")
+            for init in flash_inits:
+                lines.append(init)
+            lines.append("  switch (entry) {")
+            for entry2 in sorted(comparable):
+                info2 = comparable[entry2]
+                args = ", ".join(f"_a[{i}]" for i in range(len(info2["params"])))
+                lines.append(
+                    f"    case {entry2}u: {{ {info2['ret_type']} _r ="
+                    f" fn_0x{entry2:04X}({args});"
+                    f" std::printf(\"R %u\\n\", (unsigned)_r); break; }}")
+            lines.append("    default: return 3;")
+            lines.append("  }")
+            lines.append("  return 0;")
+            lines.append("}")
+            harness = root / "harness.cpp"
+            harness.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            try:
+                proc = subprocess.run(
+                    [compiler, "-std=c++17", "-I", str(root), str(harness), "-o", str(exe)],
+                    capture_output=True, text=True, timeout=_HOST_COMPILE_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                compile_note = (f"таймаут компиляции ({_HOST_COMPILE_TIMEOUT_S} с) "
+                                f"в режиме {mode}")
+                continue
+            if proc.returncode == 0:
+                io_mode = mode
+                compile_note = ""
+                break
+            compile_note = (proc.stderr or "")[:300]
+        if io_mode == "unavailable":
+            report["reason"] = "кандидат не собрался хост-g++: " + compile_note
             return report
         report["candidate_compiled"] = True
-        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60)
-    for line in (run.stdout or "").splitlines():
-        m = re.match(r"R (\d+) ([0-9,]*) (\d+)$", line.strip())
-        if not m:
-            continue
-        entry = int(m.group(1))
-        combo = tuple(int(x) for x in m.group(2).split(",") if x != "") if m.group(2) else ()
-        got[(entry, combo)] = int(m.group(3))
+        report["io_mode"] = io_mode
+
+        def run_probe(entry_p: int, combo_p: tuple[int, ...]):
+            argv2 = ",".join(str(v) for v in combo_p)
+            try:
+                pr = subprocess.run([str(exe), f"0x{entry_p:X}", argv2],
+                                    capture_output=True, text=True,
+                                    timeout=max(1, int(probe_timeout_s)))
+            except subprocess.TimeoutExpired:
+                return None, None, True
+            ret_p: Optional[int] = None
+            events_p: list[dict] = []
+            for line in (pr.stdout or "").splitlines():
+                parts = line.split()
+                if len(parts) == 2 and parts[0] == "R":
+                    try:
+                        ret_p = int(parts[1])
+                    except ValueError:
+                        pass
+                elif len(parts) == 3 and parts[0] == "IO":
+                    try:
+                        events_p.append({"address": f"0x{int(parts[1]):04X}",
+                                         "value": int(parts[2]) & 0xFF})
+                    except ValueError:
+                        pass
+            return ret_p, events_p, False
+
+        for entry_p in sorted(comparable):
+            for idx_p, combo_p in enumerate(combos[entry_p]):
+                ret_p, ev_p, timed_out = run_probe(entry_p, combo_p)
+                if idx_p == 0:
+                    ret2, ev2, _to2 = run_probe(entry_p, combo_p)
+                    if ret_p != ret2 or (io_mode == "logged" and ev_p != ev2):
+                        cand_det_failed.add(entry_p)
+                if timed_out:
+                    report["probes_candidate_timeouts"] += 1
+                    continue
+                if ret_p is None:
+                    continue
+                got[(entry_p, combo_p)] = ret_p
+                if ev_p is not None:
+                    got_events[(entry_p, combo_p)] = ev_p
+                report["probes_evaluated"] += 1
+
+    det_failed |= cand_det_failed
+    if det_failed:
+        report["determinism"] = {
+            "status": "FAIL",
+            "failed_entries": [f"0x{e:04X}" for e in sorted(det_failed)]}
 
     mismatches = []
     compared = 0
     for entry, info in comparable.items():
         fn_compared = 0
         fn_mismatch = 0
+        io_compared = 0
+        io_fail: Optional[dict[str, Any]] = None
+        any_expected_events = False
         for combo in combos[entry]:
             key = (entry, combo)
-            if key not in expected or key not in got:
-                continue
-            compared += 1
-            fn_compared += 1
-            if expected[key] != got[key]:
-                fn_mismatch += 1
-                mismatches.append({
-                    "entry": f"0x{entry:04X}", "args": list(combo),
-                    "expected": expected[key], "got": got[key]})
-        verdict = ("PASS" if fn_compared and not fn_mismatch else
-                   "FAIL" if fn_mismatch else "UNKNOWN")
+            if expected_events.get(key):
+                any_expected_events = True
+            if key in expected and key in got:
+                fn_compared += 1
+                if expected[key] != got[key]:
+                    fn_mismatch += 1
+                    mismatches.append({
+                        "entry": f"0x{entry:04X}", "args": list(combo),
+                        "expected": expected[key], "got": got[key]})
+            if (report["io_mode"] == "logged" and key in expected_events
+                    and key in got_events):
+                cmp_res = compare_event_sequences(expected_events[key], got_events[key])
+                io_compared += 1
+                if cmp_res["verdict"] == "FAIL" and io_fail is None:
+                    io_fail = {"args": list(combo), **cmp_res}
+        if io_fail is not None:
+            io_verdict = "FAIL"
+        elif report["io_mode"] == "logged":
+            io_verdict = "PASS" if io_compared else "UNKNOWN"
+        elif not any_expected_events:
+            # Лога нет, но оригинал в каналах не писал; PASS только если и
+            # кандидат по тексту не пишет в известные SFR (согласованная слепота).
+            written = candidate_writes_sfrs(
+                _transitive_section_text(candidate_code, entry), io_cells.keys())
+            io_verdict = "PASS" if not written else "UNKNOWN"
+        else:
+            io_verdict = "UNKNOWN"
+        det_ok = entry not in det_failed
+        ret_verdict = ("PASS" if fn_compared and not fn_mismatch else
+                       "FAIL" if fn_mismatch else "UNKNOWN")
+        verdict = ("FAIL" if ret_verdict == "FAIL" or io_verdict == "FAIL" else
+                   "PASS" if ret_verdict == "PASS" and io_verdict == "PASS" and det_ok
+                   else "UNKNOWN")
         report["functions"][f"0x{entry:04X}"] = {
-            "verdict": verdict, "compared": fn_compared, "mismatches": fn_mismatch}
+            "verdict": verdict, "compared": fn_compared, "mismatches": fn_mismatch,
+            "io_verdict": io_verdict, "io_compared": io_compared,
+            "io_first_divergence": io_fail,
+            "determinism": "PASS" if det_ok else "FAIL",
+            "stimuli": stimuli_info.get(f"0x{entry:04X}", {}),
+            "non_leaf": bool(info.get("callees"))}
+        compared += fn_compared
     report["compared"] = compared
     report["mismatches"] = mismatches[:50]
+    report["non_leaf_compared"] = sum(
+        1 for f in report["functions"].values() if f.get("non_leaf"))
     return report
 
 
@@ -551,7 +884,6 @@ def run_dread(program, strict_lift, heuristic: HeuristicResult, *,
     total = sum(v["total"] for v in coverage_entries.values())
     coverage_ratio = (visited / total) if total else None
     fn_verdicts = [f["verdict"] for f in dread2.get("functions", {}).values()]
-    kill_rate = dread3.get("kill_rate")
     # Выжившие мутанты SMT-доказуемо эквивалентны оригиналу на блоке
     # (напр. <0x98 -> <0x99 при маске 0x03 на входе) — это не провал проверки.
     # Блокирует PASS только нерешенный (UNKNOWN) мутант или отсутствие мутантов.

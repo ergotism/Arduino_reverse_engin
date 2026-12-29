@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Верификация пары HEX в SimulIDE по evidence-сценарию (реформа R7).
+"""Верификация пары HEX в SimulIDE по evidence-сценарию.
 
 Оборачивает `core.emulator.simulide_sketch_verify.verify_sketch_pair`:
 сценарий строится только из evidence + конкретной схемы пользователя

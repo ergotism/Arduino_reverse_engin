@@ -1,5 +1,5 @@
 # core/arduino_compiler.py
-"""Офлайн-сборка Arduino-скетчей через arduino-cli (реформа R1, PR-1 плана).
+"""Офлайн-сборка Arduino-скетчей через arduino-cli.
 
 Принципы:
 - Только локальные ресурсы. Команды `core update-index`, `core install`,

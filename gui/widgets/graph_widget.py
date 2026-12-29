@@ -291,7 +291,7 @@ class GraphWidget(QWidget):
         self._on_controls_changed()
 
     def _ir_program(self):
-        """IR-программа для режимов реформы R6 (кэш по ASM+MCU)."""
+        """IR-программа для IR-режимов графа (кэш по ASM+MCU)."""
         cache_key = (hash(self._raw_asm or ""), str(getattr(self._db, "mcu_type", "") or ""))
         if getattr(self, "_ir_cache_key", None) == cache_key:
             return getattr(self, "_ir_cache_program", None)
@@ -348,7 +348,7 @@ class GraphWidget(QWidget):
         self.fit_graph()
 
     def _ir_graph(self, mode: str, target: str) -> GraphData:
-        """Режимы R6 из IR-программы; пустой граф с честным статусом при недоступности."""
+        """IR-режимы из IR-программы; пустой граф с честным статусом при недоступности."""
         program = self._ir_program()
         if program is None:
             self.lbl_status.setText("IR недоступна: нужен ASM AVR и профиль из AnalysisDB.")

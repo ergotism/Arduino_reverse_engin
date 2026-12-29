@@ -771,7 +771,7 @@ TRANSLATIONS = {
         "menu_arduino_simulide_sketch": "Arduino: verify sketch in SimulIDE…",
         "menu_auto_reconstruct": "Automatic reconstruction (pipeline)",
         "dock_debugger": "Debugger & System Monitor",
-        "ph_arduino": "Run Arduino evidence analysis or Generate sketch first. The sketch is a separate R3 artifact and never overwrites the C++ editor.",
+        "ph_arduino": "Run Arduino evidence analysis or Generate sketch first. The sketch is a separate artifact and never overwrites the C++ editor.",
         "status_arduino_evidence": "Arduino evidence collected (evidence.json).",
         "status_arduino_generated": "Sketch generated. PARTIAL means unproven parts were not carried over — check TODOs and verify the HEX in SimulIDE.",
         "status_arduino_semantic": "Semantic sketch generated: body is sem_* guesses (NOT proven) — verify in SimulIDE.",

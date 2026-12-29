@@ -1,12 +1,11 @@
-# new — Волны API 2–3: детекторы Wire/SPI/EEPROM/Servo/tone/attachInterrupt по регистрам
+# Детекторы API по регистрам: Wire/SPI/EEPROM/Servo/tone/attachInterrupt
 
-Дата: 2026-12-28. Закрывает остаток строки R7 плана реформы
-(`docs/REFORM_PLAN.md`): расширение каталога API пробами, PR-6 плана
+Дата: 2026-12-28. Расширение каталога API пробами; см. `docs/REFORM_PLAN.md` и
 `ARDUINO_OFFLINE_SIMULIDE_PLAN.md`.
 
 ## Принцип
 
-Как и волна 1 (UBRR-скан → `Serial.begin`), новые детекторы работают
+Как и UBRR-скан evidence (→ `Serial.begin`), новые детекторы работают
 линейным проходом по IR с отслеживанием `ldi`/`mov`-констант и известных
 бит SFR (через `sbi`/`cbi` и связку `in → sbr/cbr/andi → out`). Адреса
 регистров берутся из `core/analysis/avr_hardware_defs.py` (`HardwareDefs`)
@@ -30,7 +29,7 @@
 
 ## Чего сознательно НЕТ: pulseIn / shiftOut / shiftIn / SoftwareSerial
 
-План §7.2 требует для них компиляторных проб на двух FQBN
+План «Порядок наполнения каталога» требует для них компиляторных проб на двух FQBN
 (`pulseIn` — «только если паттерн устойчив на двух FQBN»;
 `shiftOut`-правило «переписать по пробе»). В офлайн-контуре песочницы
 нет ни arduino-cli, ни avr-gcc с ядром Arduino, поэтому построить честную
@@ -45,12 +44,12 @@ evidence как общий unsupported с причиной. Когда проб�
 TIMSK2 + TIMER2_COMPA ISR-счётчик) сначала ложно совпало с отпечатком
 tone. Поэтому условие «ISR дёргает пин» стало обязательным, а certainty
 tone понижена до `hint` — периодика Timer2 без проб неотличима от tone()
-достоверно. Фикстура теперь даёт ноль генерирующих записей волн 2–3
+достоверно. Фикстура теперь даёт ноль генерирующих записей регистровых детекторов
 (тест-негативный контроль).
 
 ## Тесты
 
-`tests/test_reform_api_waves.py` — 20 тестов: SPI (sbi и out-пути, SPI2X,
+`tests/test_arduino_api_detectors.py` — 20 тестов: SPI (sbi и out-пути, SPI2X,
 ведомый режим — не begin, неизвестный transfer), Wire (100 кГц без
 setClock, 400 кГц с setClock, TWDR-транзакция → TODO), EEPROM
 (запись/чтение с константами, недоказанный адрес → unsupported),
@@ -63,11 +62,11 @@ pulseIn/shiftOut не выдумываются, render полей.
 ## Ограничения
 
 - Линейный скан не идёт по ветвлениям: значение, известное только на
-  одной ветке, может считаться известным шире — как у UBRR-скана волны 1.
+  одной ветке, может считаться известным шире — как у UBRR-скана evidence.
 - `SPI.begin` по SPCR-паттерну не различает ручную настройку регистров
   пользователем и вызов библиотеки — тот же уровень доверия, что у
-  `pinMode` по DDR в волне 1 (certainty `pattern`).
+  `pinMode` по DDR в evidence (certainty `pattern`).
 - Транзакции Wire/SPI с переменными данными, Servo-объекты и tone-аргументы
   остаются TODO: генератор v1 честно не выдумывает то, что не доказано.
 
-> Дополнение (пробы): инструмент снятия отпечатков — `tools/build_arduino_api_catalog.py` + CI workflow; рецепт и статус — в `docs/new_arduino_api_probes.md`.
+> Дополнение (пробы): инструмент снятия отпечатков — `tools/build_arduino_api_catalog.py` + CI workflow; рецепт и статус — в `docs/arduino_api_catalog.md`.

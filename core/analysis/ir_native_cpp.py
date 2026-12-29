@@ -1,5 +1,5 @@
 # core/analysis/ir_native_cpp.py
-"""Native C++ лифтер (план §8, PR-3): читаемый C++ без VM для функций, где это
+"""Native C++ лифтер: читаемый C++ без VM для функций, где это
 доказуемо; остальное — документированный отказ. Не универсальный декомпилятор:
 покрытие наращивается по фикстурам, а не обещается для произвольной прошивки.
 
@@ -22,7 +22,7 @@
   ребром (do-while / while / if-else / if-skip / for(;;)) — только при строгих
   проверках замкнутости региона (нет входов извне и выходов наружу, кроме
   собственных рёбер конструкции); всё остальное — goto-блоки с метками по
-  адресам (план §8.1 прямо разрешает goto вместо выдуманных структур);
+  адресам (goto вместо выдуманных структур разрешён);
 - условие ветвления доказывается только по непосредственному образцу
   cp/cpi/tst в том же базовом блоке (флаги не трогают не-флаговые инструкции,
   но перезапись операндов и метки входа в блок образец сбрасывают);
@@ -31,7 +31,7 @@
 - статичная SRAM (lds/sts) → глобалы `__sram_0xAAAA`; именованные SFR
   (in/out/sbi/cbi) → присваивания по именам avr-libc.
 
-Статусы (§8.4): native_ok | native_partial (TODO внутри) | fallback_ir
+Статусы: native_ok | native_partial (TODO внутри) | fallback_ir
 (тело не эмитится, только комментарий с причиной). Целиком отказываются:
 ISR и reset-вектор, рекурсия, косвенные вызовы/переходы (исключение —
 покрытые таблицей переходов ijmp/eijmp: тела ветвей лифтятся,
@@ -141,7 +141,7 @@ class NativeLiftResult:
 
 
 def _sfr_maps(mcu_type: str) -> tuple[dict[int, str], dict[int, str]]:
-    """(data-адреса -> имя, io-адреса -> имя) как в волновом скане evidence."""
+    """(data-адреса -> имя, io-адреса -> имя) как в регистровом скане evidence."""
     try:
         defs = get_hardware_defs(mcu_type)
     except Exception:
@@ -1823,7 +1823,7 @@ def lift_program(program: Any, semantic: bool = False) -> NativeLiftResult:
     """Весь набор функций IRProgram -> (код, статусы). Детерминированно."""
     if program is None or not getattr(program, "functions", None):
         return NativeLiftResult(
-            "// Native C++ lifter (§8 v1): функций нет — лифтить нечего.\n", [])
+            "// Native C++ lifter: функций нет — лифтить нечего.\n", [])
     data_map, io_map = _sfr_maps(str(getattr(program, "mcu_type", "") or ""))
     name_to_entry = {str(fn.name): entry for entry, fn in program.functions.items()
                      if getattr(fn, "name", "")}
@@ -1918,7 +1918,7 @@ def lift_program(program: Any, semantic: bool = False) -> NativeLiftResult:
         counts[status] += 1
 
     lines: list[str] = [
-        "// Сгенерировано native C++ lifter (план §8, ir_native_cpp v1)"
+        "// Сгенерировано native C++ lifter (ir_native_cpp)"
         + (" [semantic: ABI-аргументы в вызовах]." if semantic else "."),
         f"// native_ok={counts[STATUS_OK]} native_partial={counts[STATUS_PARTIAL]} "
         f"fallback_ir={counts[STATUS_FALLBACK]} — тела fallback_ir остаются в IR-скелете.",

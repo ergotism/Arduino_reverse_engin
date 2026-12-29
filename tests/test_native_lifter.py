@@ -1,10 +1,10 @@
-"""Native C++ lifter (план §8, PR-3): ir_native_cpp v1.
+"""Native C++ lifter (ir_native_cpp).
 
-Проверяются: классификация native_ok/native_partial/fallback_ir (гейты §8.3:
+Проверяются: классификация native_ok/native_partial/fallback_ir (гейты полноты:
 ISR, reset, рекурсия, косвенные вызовы, указатели, timed-регистры, непокрытые
 инструкции), доказуемые условия ветвлений по образцу cp/cpi/tst, вызовы,
 push/pop-стек, статичная SRAM, именованные SFR, компилируемость (host g++),
-интеграция с emitter/evidence. Стабы программ — как в волнах API.
+интеграция с emitter/evidence. Стабы программ — рукописные IR-записи.
 """
 import shutil
 import subprocess

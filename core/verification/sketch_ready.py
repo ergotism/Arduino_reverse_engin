@@ -1,4 +1,4 @@
-"""S5 (план v2 §5): готовый Arduino-скетч из merged-тел + метки готовности.
+"""Готовый Arduino-скетч из merged-тел + метки готовности.
 
 Скетч собирается из тел merged-трека, а не из evidence в вакууме:
 ``setup()`` — тело reset (+ пре-цикловая часть main), ``loop()`` — тело
@@ -661,7 +661,7 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
             x for x in (prologue_text, macro_block.strip("\n"), globals_block.strip("\n"),
                         "\n\n".join(parts), "\n\n".join(isr_blocks)) if x.strip())
         code = (
-            "// Скетч собран из тел merged-трека (план v2 §5); метка готовности — ниже.\n"
+            "// Скетч собран из тел merged-трека; метка готовности — ниже.\n"
             + body_text
             + f"\n\n/* setup(): {setup_label} */\nvoid setup(void)\n{{\n{setup_text}\n}}\n"
             + f"\n/* loop(): {loop_label} */\nvoid loop(void)\n{{\n{loop_body}\n}}\n"
@@ -740,7 +740,7 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         else:
             second = "// setup()=reset, loop()=main-тело, ISR(...)=тела merged-трека."
         header = [
-            f"// {label}: готовый скетч из тел merged-трека (план v2 §5).",
+            f"// {label}: готовый скетч из тел merged-трека.",
             second,
         ]
         def _one_line(s: str) -> str:

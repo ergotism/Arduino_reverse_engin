@@ -600,8 +600,8 @@ class PipelineWorker(QThread):
             ino_code = sketch.ino_code or ""
             status = sketch.status
             problems = list(sketch.problems)
-            # Главный .ino — готовый скетч из тел треков (setup/loop/ISR,
-            # план v2 §5), а не evidence-заглушка с TODO: заглушка остаётся
+            # Главный .ino — готовый скетч из тел треков (setup/loop/ISR),
+            # а не evidence-заглушка с TODO: заглушка остаётся
             # только если собрать готовый не из чего. Источник тел — merged
             # после DREAD (как в конвейере); без DREAD в среде — эвристика.
             # native.cpp по-прежнему из emit_sketch (вкладка native.cpp).

@@ -1,5 +1,5 @@
 # core/pipeline.py
-"""Последовательный конвейер реконструкции (реформа R4).
+"""Последовательный конвейер реконструкции.
 
 Один вызов проходит этапы в фиксированном порядке и пишет отчёт, где у
 каждого этапа свой вердикт, а не один общий «успех»:
@@ -37,9 +37,10 @@ from core.analysis.pin_usage import PinReport, analyze_pins
 from core.analysis.pseudo_c import build_pseudo_c
 from core.analysis.readable_cpp import readable_cpp_code
 from core.analysis.user_code import classify_program, filter_lifted_code
+from core.address_map import build_address_map
 from core.artifacts import (
-    ArtifactRegistry, KIND_ASM, KIND_C_SKELETON, KIND_CODE_MAP, KIND_CPP_HEURISTIC,
-    KIND_CPP_STRICT,
+    ArtifactRegistry, KIND_ADDRESS_MAP, KIND_C_SKELETON, KIND_CODE_MAP,
+    KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
     KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR, KIND_MERGED_CPP,
     KIND_PSEUDO_C, KIND_SKETCH, KIND_SKETCH_READY, KIND_SMT_REPORT,
     KIND_SKETCH_NATIVE, KIND_REPORT, KIND_ARDUINO_HEX,
@@ -97,20 +98,22 @@ class PipelineOptions:
     # единственный C++ — native.cpp рядом со скетчем (arduino_emitter +
     # ir_native_cpp) плюс двухтрековый parallel-вывод плана v2.
     generate_sketch: bool = True
-    # План v2 (S1-rev): режимы двух треков — strict | heuristic | parallel
-    # (предлагаемый умолчанием parallel; владелец решает после пилота S2).
+    # Режимы двух треков — strict | heuristic | parallel
+    # (по умолчанию parallel).
     # strict — только доказанный лифтинг; heuristic — только полная
     # эвристическая программа; parallel — оба артефакта рядом.
     mode: str = "parallel"
     generate_pseudo_c: bool = True
     run_smt_blocks: bool = True
     smt_timeout_ms: int = 5000
-    # S4: DREAD (лестница замен + хост-дифференциал + мутации SMT).
+    # DREAD (лестница замен + хост-дифференциал + мутации SMT).
     run_dread: bool = True
     dread_coverage_threshold: float = 0.8
     dread_max_mutants: int = 200
-    # S5: готовый скетч из merged-тел с меткой SKETCH_READY/VERIFIED.
+    # Готовый скетч из merged-тел с меткой SKETCH_READY/VERIFIED.
     make_ready_sketch: bool = True
+    # Карта адресов: функция оригинала -> треки/вердикты слоёв (address_map.json).
+    run_address_map: bool = True
     # Только пользовательский скетч: тела ядра Arduino/библиотек/загрузчика
     # исключаются из C++-треков и скетча (остаются в ASM/IR и в code_map).
     user_only: bool = True
@@ -135,6 +138,7 @@ class PipelineReport:
     smt: dict[str, Any] = field(default_factory=dict)
     dread: dict[str, Any] = field(default_factory=dict)
     sketch: dict[str, Any] = field(default_factory=dict)
+    address_map: dict[str, Any] = field(default_factory=dict)
     sketch_dir: str = ""
     hex_path: str = ""
     summary: str = ""
@@ -152,6 +156,7 @@ class PipelineReport:
             "smt": self.smt,
             "dread": self.dread,
             "sketch": self.sketch,
+            "address_map": self.address_map,
             "sketch_dir": self.sketch_dir,
             "hex_path": self.hex_path,
         }
@@ -547,7 +552,7 @@ class ReconstructionPipeline:
                     VERDICT_BUILD_OK if dual_ok else VERDICT_NOT_VERIFIED,
                     "; ".join(dual_detail), started=started)
 
-        # 4d) S3: SMT-эквивалентность блоков строгого трека --------------------------
+        # 4d) SMT-эквивалентность блоков строгого трека --------------------------
         started = time.monotonic()
         if strict_lift is None or not opts.run_smt_blocks:
             self._stage("smt_blocks", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
@@ -587,7 +592,7 @@ class ReconstructionPipeline:
                 self._stage("smt_blocks", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
                             f"SMT не выполнился: {exc}", started=started)
 
-        # 4e) S4: DREAD — лестница замен, эмуляция+сравнение, мутации ----------------
+        # 4e) DREAD — лестница замен, эмуляция+сравнение, мутации ----------------
         _merged_code: str | None = None
         _merged_prov: dict = {}
         started = time.monotonic()
@@ -659,7 +664,7 @@ class ReconstructionPipeline:
                 self._stage("dread", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
                             f"DREAD не выполнился: {exc}", started=started)
 
-        # 4f) S5: готовый скетч из merged-тел с меткой готовности -------------------
+        # 4f) Готовый скетч из merged-тел с меткой готовности -------------------
         started = time.monotonic()
         if not opts.make_ready_sketch:
             self._stage("sketch_ready", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
@@ -727,6 +732,48 @@ class ReconstructionPipeline:
             except Exception as exc:
                 self._stage("sketch_ready", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
                             f"готовый скетч не собрался: {exc}", started=started)
+
+        # 4g) Карта адресов: адреса оригинала -> треки и вердикты слоёв --------------
+        started = time.monotonic()
+        if not opts.run_address_map:
+            self._stage("address_map", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
+                        "карта адресов отключена опцией", started=started)
+        else:
+            try:
+                _amap = build_address_map(
+                    self.program,
+                    strict_statuses=(getattr(strict_lift, "statuses", None)
+                                     if strict_lift is not None else None),
+                    smt_blocks=_filtered_smt((self.report.smt or {}).get("blocks")),
+                    dread=(self.report.dread or None),
+                    sketch=(self.report.sketch or None))
+                self.report.address_map = dict(_amap.get("summary") or {})
+                amap_id = ""
+                if self.report.sketch_dir:
+                    amap_path = Path(self.report.sketch_dir) / "address_map.json"
+                    amap_path.write_text(
+                        json.dumps(_amap, ensure_ascii=False, indent=2) + "\n",
+                        encoding="utf-8")
+                    amap_id = self.registry.register_file(
+                        KIND_ADDRESS_MAP, amap_path, inputs=dual_inputs,
+                        generator="address_map", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified").id
+                else:
+                    amap_id = self.registry.register_text(
+                        KIND_ADDRESS_MAP,
+                        json.dumps(_amap, ensure_ascii=False, indent=2) + "\n",
+                        inputs=dual_inputs, generator="address_map",
+                        mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified").id
+                _sum = _amap.get("summary") or {}
+                _adetail = (f"функций {_sum.get('functions', 0)}: "
+                            f"PASS {_sum.get('PASS', 0)}, FAIL {_sum.get('FAIL', 0)}, "
+                            f"NOT_VERIFIED {_sum.get('NOT_VERIFIED', 0)}")
+                self._stage("address_map", STAGE_OK, VERDICT_BUILD_OK,
+                            _adetail, amap_id, started)
+            except Exception as exc:
+                self._stage("address_map", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
+                            f"карта адресов не собралась: {exc}", started=started)
 
         # 5) Сборка скетча ------------------------------------------------------------
         started = time.monotonic()

@@ -1,5 +1,5 @@
 # core/analysis/arduino_evidence.py
-"""EvidenceBundle: доказательства до кода (реформа R2, PR-2 плана).
+"""EvidenceBundle: доказательства до кода.
 
 Единый сериализуемый вход генераторов. Собирает уже существующие результаты
 (IR-программа, pin-анализ, сигнатуры, строки, доверенные имена функций)
@@ -151,7 +151,7 @@ def scan_ubrr_baud(program: IRProgram) -> list[dict[str, Any]]:
     return candidates
 
 
-# --- Волны 2–3 каталога API: детекторы по регистрам (PR-6, docs/new_api_waves_2_3.md) ---
+# --- Детекторы каталога API по регистрам (docs/arduino_api_detectors.md) ---
 #
 # Доказуемо по SFR: инициализация SPI (SPCR SPE|MSTR), Wire/TWI (TWCR TWEN +
 # TWBR/TWSR → SCL), доступы EEPROM (EEAR/EEDR + EEMPE→EEPE / EERE), отпечаток
@@ -189,7 +189,7 @@ _EXTINT_MODES = {0: "LOW", 1: "CHANGE", 2: "FALLING", 3: "RISING"}
 
 
 def _wave_register_maps(mcu_type: str) -> tuple[dict[int, str], dict[int, str]]:
-    """(data_addr -> имя, io_addr -> имя) только для целевых регистров волн 2–3."""
+    """(data_addr -> имя, io_addr -> имя) только для целевых регистров детекторов."""
     try:
         defs = get_hardware_defs(mcu_type)
     except Exception:
@@ -553,7 +553,7 @@ def _detect_attach_wave(events: list[dict[str, Any]], program: IRProgram) -> lis
     return result
 
 
-# --- Компиляторный каталог отпечатков (план §7.1/§7.2) -----------------------
+# --- Компиляторный каталог отпечатков API -----------------------
 # Каталог собирают пробы tools/build_arduino_api_catalog.py на закреплённом
 # тулчейне (core/analysis/arduino_catalog.json; в репозиторий попадает
 # осознанным PR после проверки). Здесь — только рантайм-матчинг: точный
@@ -884,7 +884,7 @@ class EvidenceBundle:
     unresolved_pins: list[str] = field(default_factory=list)
     conflicts: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
-    native_status: list[dict[str, Any]] = field(default_factory=list)  # §8 lifter
+    native_status: list[dict[str, Any]] = field(default_factory=list)  # статусы лифтера native C++
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1303,7 +1303,7 @@ def build_evidence(
                 "sites": servo["sites"],
             })
 
-        # --- Компиляторный каталог (§7.1/§7.2): точный дайджест пробы ->
+        # --- Компиляторный каталог API: точный дайджест пробы ->
         # fingerprint (+ вызов при доказанных аргументах), близость -> hint.
         # Без каталога (probe_catalog=False или нет файла на диске) — тишина:
         # эвристических детекторов pulseIn/shiftOut/shiftIn/SoftwareSerial нет.
@@ -1325,12 +1325,12 @@ def build_evidence(
         bundle.notes.append(
             f"Строк прошивки найдено: {len(string_hints)} (используются только как подсказки, не как API).")
 
-    # --- библиотека: каталог волн 2–3 покрыт частично, остальное честно перечислено -----
+    # --- библиотека: каталог API покрыт регистровыми детекторами частично, остальное честно перечислено -----
     bundle.unsupported.append({
         "what": "прочие внешние библиотеки",
-        "why": "Wire/SPI/EEPROM/Servo/tone/attachInterrupt — волны 2–3 по регистрам; "
+        "why": "Wire/SPI/EEPROM/Servo/tone/attachInterrupt — регистровые детекторы; "
               "pulseIn/shiftOut/shiftIn/SoftwareSerial — только по компиляторному каталогу "
-              "отпечатков (core/analysis/arduino_catalog.json, docs/new_arduino_api_probes.md): "
+              "отпечатков (core/analysis/arduino_catalog.json, docs/arduino_api_catalog.md): "
               "без каталога или без точного совпадения вызовы не генерируются",
         "sites": [],
     })
