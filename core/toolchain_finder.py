@@ -204,6 +204,31 @@ def _find_bundled_arduino_cli(
     return None
 
 
+def _ide_root_from_bundled_cli(
+    cli_path: Union[str, Path], platform: Optional[str] = None
+) -> Optional[Path]:
+    """Корень установки Arduino IDE 2.x по пути встроенного arduino-cli.
+
+    Только структурированные раскладки (`resources/app/lib/backend/resources/…`
+    или macOS `Contents/Resources/…` внутри `.app`): голый arduino-cli в
+    случайном каталоге корнем IDE не считается. Нужно, когда корень не попал
+    в автопоиск (портативная/нестандартная установка), а путь к CLI указан
+    пользователем вручную в настройках.
+    """
+    try:
+        resolved = Path(cli_path).resolve()
+    except OSError:
+        return None
+    for rel in _bundled_cli_relpaths(platform):
+        rel_parts = rel.parts
+        if len(rel_parts) < 2 or rel_parts[0] not in ("resources", "Contents"):
+            continue
+        if len(resolved.parts) > len(rel_parts) \
+                and resolved.parts[-len(rel_parts):] == rel_parts:
+            return Path(*resolved.parts[:-len(rel_parts)])
+    return None
+
+
 def _windows_registry_ide_roots() -> List[Path]:
     """InstallLocation/DisplayIcon установки «Arduino IDE» из реестра Windows."""
     if os.name != "nt":
@@ -487,6 +512,15 @@ class ToolchainFinder:
                     continue
                 paths.arduino_ide_dir = ide_root
                 break
+            if paths.arduino_ide_dir is None:
+                # CLI задан вручную из bundled-раскладки, но корень IDE
+                # автопоиском не найден (портативная установка) — выводим
+                # корень из пути и подмешиваем его к кандидатам Arduino15.
+                derived = _ide_root_from_bundled_cli(paths.arduino_cli)
+                if derived is not None:
+                    paths.arduino_ide_dir = derived
+                    if derived not in ide_roots:
+                        ide_roots = [derived, *ide_roots]
         if paths.arduino_ide_dir is None and ide_roots:
             paths.arduino_ide_dir = ide_roots[0]
         arduino15_roots = _discover_arduino15_roots(ide_roots)

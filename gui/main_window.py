@@ -142,6 +142,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             custom_bin_dir=config.get("custom_toolchain_dir") or None,
             custom_avrdude_path=config.get("custom_avrdude_path") or None,
             custom_simavr_path=config.get("custom_simavr_path") or None,
+            custom_arduino_cli_path=config.get("custom_arduino_cli_path") or None,
             force_refresh=force_refresh,
         )
 
@@ -1060,6 +1061,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             config.get("custom_toolchain_dir"),
             config.get("custom_avrdude_path"),
             config.get("custom_simavr_path"),
+            config.get("custom_arduino_cli_path"),
             config.get("custom_arm_toolchain_dir"),
             config.get("custom_rizin_path"),
             config.get("custom_ghidra_dir"),
@@ -1072,6 +1074,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                 config.get("custom_toolchain_dir"),
                 config.get("custom_avrdude_path"),
                 config.get("custom_simavr_path"),
+                config.get("custom_arduino_cli_path"),
                 config.get("custom_arm_toolchain_dir"),
                 config.get("custom_rizin_path"),
                 config.get("custom_ghidra_dir"),

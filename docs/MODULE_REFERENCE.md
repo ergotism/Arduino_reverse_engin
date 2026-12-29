@@ -4828,6 +4828,10 @@ FQBN пресета для arduino-cli; None — ядро/плата не пок
 
 arduino-cli из ресурсов установки Arduino IDE (если IDE установлена).
 
+### Функция `_ide_root_from_bundled_cli(cli_path: Union[str, Path], platform: Optional[str]=None) -> Optional[Path]`
+
+Корень установки Arduino IDE 2.x по пути встроенного arduino-cli.
+
 ### Функция `_windows_registry_ide_roots() -> List[Path]`
 
 InstallLocation/DisplayIcon установки «Arduino IDE» из реестра Windows.
