@@ -152,6 +152,35 @@ def _rewind_target(program: Any, entry: int) -> Optional[int]:
     return None
 
 
+def _api_entries_split(program: Any, functions: dict) -> tuple[set[int], set[int]]:
+    """(сильные, слабые) точки входа Arduino API/проводки ядра.
+
+    Сильные: таблица портов или уверенное имя (_api_name) — pinMode,
+    digitalWrite, Serial.begin… Слабые: только wiring_atomic (cli+lpm в
+    теле). Слабая сигнатура не должна ветировать настоящие setup()/loop():
+    тело склеенной setup() на Mega содержит lpm (float-константы
+    setMaxSpeed(500.0) в PROGMEM) и вызовы ядра, но это пользовательский
+    код, а не wiring («222»: setup/loop исключались как wiring_digital,
+    а корнями назначались фрагменты у общего хвоста).
+    """
+    try:
+        defs = _defs_for(program)
+        reg_sets = _port_register_sets(defs)
+        sigs = _signals(program, defs, reg_sets)
+    except Exception:
+        return set(), set()
+    strong: set[int] = set()
+    weak: set[int] = set()
+    for entry, sig in sigs.items():
+        if entry not in functions:
+            continue
+        if sig.port_table or _api_name(entry, sig, bool(getattr(functions[entry], "is_isr", False)), ""):
+            strong.add(entry)
+        elif sig.wiring_atomic:
+            weak.add(entry)
+    return strong, weak
+
+
 def _api_entries(program: Any, functions: dict) -> set[int]:
     """Точки входа, уверенно распознанные как Arduino API/проводка ядра.
 
@@ -160,42 +189,80 @@ def _api_entries(program: Any, functions: dict) -> set[int]:
     регистрам () и не должны назначаться setup/loop даже если их вызов
     стоит в голове какого-нибудь цикла.
     """
-    try:
-        defs = _defs_for(program)
-        reg_sets = _port_register_sets(defs)
-        sigs = _signals(program, defs, reg_sets)
-    except Exception:
-        return set()
-    out: set[int] = set()
-    for entry, sig in sigs.items():
-        if entry not in functions:
+    strong, weak = _api_entries_split(program, functions)
+    return strong | weak
+
+
+_CALL_MNEMS = {"call", "rcall", "icall", "eicall"}
+
+
+def _fallthrough_predecessor(program: Any, entry: int) -> bool:
+    """Точка входа — фрагмент внутри чужой функции?
+
+    Предыдущий по адресу рекорд имеет successor kind=fallthrough ровно в
+    entry: поток проваливается в entry из тела предыдущей функции, значит
+    entry — не граница функции, а блок внутри неё (разбиение по jump-
+    target). Настоящая граница функции после ret/jmp fallthrough не даёт.
+    """
+    records = getattr(program, "records", None) or {}
+    prev: Optional[int] = None
+    for addr in records:
+        try:
+            a = int(addr)
+        except (TypeError, ValueError):
             continue
-        if sig.port_table or sig.wiring_atomic:
-            out.add(entry)
-        elif _api_name(entry, sig, bool(getattr(functions[entry], "is_isr", False)), ""):
-            out.add(entry)
-    return out
+        if a < entry and (prev is None or a > prev):
+            prev = a
+    if prev is None:
+        return False
+    rec = records.get(prev)
+    if rec is None:
+        rec = records.get(str(prev)) or records.get(f"0x{prev:04X}")
+    if not isinstance(rec, dict):
+        return False
+    for succ in (rec.get("successors") or []):
+        if not isinstance(succ, dict) or succ.get("kind") != "fallthrough":
+            continue
+        try:
+            if int(str(succ.get("to")), 0) == entry:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
 
 
 def _plausible_setup_loop(program: Any, functions: dict, entry: int,
                           api_entries: set[int], *,
-                          allow_no_ret: bool = False) -> bool:
+                          allow_no_ret: bool = False,
+                          weak_entries: Optional[set[int]] = None) -> bool:
     """setup()/loop() — обычные вызываемые функции: не ядро/ISR и не хвост.
 
     Общий хвост (shared tail) вида «Z*=2; RAMPZ; elpm; eijmp» не имеет ret
     и заканчивается косвенным переходом — это не точка входа, хотя на него
     ведут jmp из многих функций и его легко принять за setup. pinMode /
     digitalWrite (таблицы портов) — ядро, не loop().
+
+    api_entries — СИЛЬНЫЕ API-сигнатуры; weak_entries (только wiring_atomic)
+    ветируют лишь при отсутствии вызовов в теле: настоящая setup() с
+    float-константами (lpm) и вызовами pinMode/Serial — не wiring.
+    Тело setup()/loop() практически всегда содержит вызовы (pinMode,
+    Serial.begin, delay…): бесколловая средняя/крупная точка — фрагмент
+    разбитой функции («222»: setup/loop назначались в 8-инструкционные
+    осколки у общего хвоста с адресами 0x234C/0x235C).
     """
     fn = functions.get(entry)
     if fn is None or entry in api_entries:
         return False
     if getattr(fn, "is_isr", False):
         return False
+    addresses = getattr(fn, "addresses", ()) or ()
     mnems = {
         str(_record(program, int(a)).get("mnemonic", "")).lower()
-        for a in (getattr(fn, "addresses", ()) or ())
+        for a in addresses
     }
+    has_call = bool(mnems & _CALL_MNEMS)
+    if weak_entries and entry in weak_entries and not has_call:
+        return False
     # Настоящие setup()/loop() вызываются из main() и обязаны возвращаться:
     # ret в (разбитом по границам) теле есть всегда — общий эпилог после
     # разбиения остаётся внутри тела. Фрагменты pinMode/digitalWrite после
@@ -203,9 +270,16 @@ def _plausible_setup_loop(program: Any, functions: dict, entry: int,
     # вместе с проверкой api_entries (lpm+cli на Mega).
     # Исключение — монолитный main (allow_no_ret): bare-metal main крутит
     # бесконечный цикл и не возвращается никогда.
-    if mnems & {"ret", "reti"}:
-        return True
-    return allow_no_ret and not (mnems & {"ijmp", "eijmp", "icall", "eicall"})
+    if not (mnems & {"ret", "reti"}):
+        if not (allow_no_ret and not (mnems & {"ijmp", "eijmp", "icall", "eicall"})):
+            return False
+    if not allow_no_ret and not has_call:
+        # Пустой setup()/loop() (ret-тел ≤3 инструкций без fallthrough-
+        # предшественника) допустим; всё остальное без единого вызова —
+        # осколок чужого тела, а не корень скетча.
+        if len(addresses) > 3 or _fallthrough_predecessor(program, entry):
+            return False
+    return True
 
 
 def _only_called_by(functions: dict, entry: int, cand: int) -> bool:
@@ -229,9 +303,9 @@ def _detect_entries(program: Any, cls: CodeClassification) -> None:
         reset = _try_int(getattr(program, "reset_address", None))
     cls.reset_addr = reset
     try:
-        api_entries = _api_entries(program, functions)
+        api_entries, weak_entries = _api_entries_split(program, functions)
     except Exception:
-        api_entries = set()
+        api_entries, weak_entries = set(), set()
     candidates: list[int] = []
     if reset is not None and reset in functions:
         for _site, tgt in _call_sites(program, reset):
@@ -243,23 +317,39 @@ def _detect_entries(program: Any, cls: CodeClassification) -> None:
         tgt = _target_of(rec)
         if tgt in functions:
             candidates.append(tgt)
-    # Arduino-паттерн: голова бесконечного цикла main — инструкция call loop().
+
+    def _size(e: int) -> int:
+        return len(getattr(functions.get(e), "addresses", ()) or ())
+
+    # Arduino-паттерн собираем по ВСЕМ кандидатам (reset-цели + фолбэк-скан)
+    # и выбираем лучший по размеру тел setup+loop, а не первый совпавший:
+    # осколки разбитых функций у общего хвоста тоже проходят паттерн
+    # («222»: main @0x232E с setup/loop-фрагментами 0x234C/0x235C выигрывал
+    # у настоящего main только порядком обхода). Ничья — раньше по порядку:
+    # reset-кандидаты приоритетнее фолбэк-скана.
+    matches: list[tuple[int, int, int, int, int]] = []  # (score, order, cand, setup, loop)
+    order = 0
+    seen_cands: set[int] = set()
     for cand in candidates:
-        found = _arduino_main_pattern(program, cand, functions, api_entries)
+        seen_cands.add(cand)
+        found = _arduino_main_pattern(program, cand, functions, api_entries, weak_entries)
         if found is not None:
-            cls.main_addr = cand
-            cls.setup_addr, cls.loop_addr = found
-            return
+            matches.append((_size(found[0]) + _size(found[1]), order, cand, found[0], found[1]))
+        order += 1
     # Фолбэк: паттерн main ищем по всем функциям (reset мог вызывать
     # сначала CRT-хелперы, и кандидат промахнулся).
     for cand in sorted(functions):
-        if cand == reset:
+        if cand == reset or cand in seen_cands:
             continue
-        found = _arduino_main_pattern(program, cand, functions, api_entries)
+        found = _arduino_main_pattern(program, cand, functions, api_entries, weak_entries)
         if found is not None:
-            cls.main_addr = cand
-            cls.setup_addr, cls.loop_addr = found
-            return
+            matches.append((_size(found[0]) + _size(found[1]), order, cand, found[0], found[1]))
+        order += 1
+    if matches:
+        _score, _ord, cand, setup_addr, loop_addr = min(matches, key=lambda m: (-m[0], m[1]))
+        cls.main_addr = cand
+        cls.setup_addr, cls.loop_addr = setup_addr, loop_addr
+        return
     # Монолитный main (bare-metal / фикстуры): лучшая из целей reset —
     # первая цель часто CRT-хелпер (clear bss), а не main: предпочитаем
     # функцию с бесконечным циклом и несколькими вызовами внутри.
@@ -299,7 +389,8 @@ def _return_site(program: Any, site: int) -> Optional[int]:
 
 def _arduino_main_pattern(program: Any, cand: int,
                           functions: dict,
-                          api_entries: Optional[set[int]] = None) -> Optional[tuple[int, int]]:
+                          api_entries: Optional[set[int]] = None,
+                          weak_entries: Optional[set[int]] = None) -> Optional[tuple[int, int]]:
     """(setup, loop), если cand — main() ядра Arduino, иначе None.
 
     Кандидаты setup/loop дополнительно проходят проверку правдоподобия
@@ -308,9 +399,9 @@ def _arduino_main_pattern(program: Any, cand: int,
     """
     if api_entries is None:
         try:
-            api_entries = _api_entries(program, functions)
+            api_entries, weak_entries = _api_entries_split(program, functions)
         except Exception:
-            api_entries = set()
+            api_entries, weak_entries = set(), set()
     sites = [(s, t) for (s, t) in _call_sites(program, cand) if t in functions]
     if len(sites) < 2:
         return None
@@ -337,8 +428,8 @@ def _arduino_main_pattern(program: Any, cand: int,
             if _return_site(program, s0) is None:
                 pre = [t for (s, t) in sites[:-1]
                        if t != t0 or s < s0]
-                if pre and _plausible_setup_loop(program, functions, pre[-1], api_entries) \
-                        and _plausible_setup_loop(program, functions, t0, api_entries) \
+                if pre and _plausible_setup_loop(program, functions, pre[-1], api_entries, weak_entries=weak_entries) \
+                        and _plausible_setup_loop(program, functions, t0, api_entries, weak_entries=weak_entries) \
                         and _only_called_by(functions, pre[-1], cand) \
                         and _only_called_by(functions, t0, cand):
                     return (pre[-1], t0)
@@ -350,8 +441,8 @@ def _arduino_main_pattern(program: Any, cand: int,
            if s < head and t != loop_at_head[0]]
     if not pre:
         return None  # монолитный main: вызовов до цикла нет
-    if not _plausible_setup_loop(program, functions, pre[-1], api_entries) \
-            or not _plausible_setup_loop(program, functions, loop_at_head[0], api_entries) \
+    if not _plausible_setup_loop(program, functions, pre[-1], api_entries, weak_entries=weak_entries) \
+            or not _plausible_setup_loop(program, functions, loop_at_head[0], api_entries, weak_entries=weak_entries) \
             or not _only_called_by(functions, pre[-1], cand) \
             or not _only_called_by(functions, loop_at_head[0], cand):
         return None
@@ -756,9 +847,9 @@ def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
 
     ordered = sorted(bodies)
     try:
-        api_entries = _api_entries(program, functions)
+        api_entries, weak_entries = _api_entries_split(program, functions)
     except Exception:
-        api_entries = set()
+        api_entries, weak_entries = set(), set()
     # Сначала кандидаты из тела reset (как _find_main_addr в sketch_ready).
     if cls.reset_addr is not None and cls.reset_addr in bodies:
         reset_calls = calls_in(bodies[cls.reset_addr], cls.reset_addr)
@@ -766,7 +857,17 @@ def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
                      if a in bodies and _body_inf_loop_index(
                          bodies[a].splitlines()) is not None]
         ordered = with_loop + [a for a in ordered if a not in with_loop]
-    for addr in ordered:
+
+    def _body_lines(e: int) -> int:
+        if e in bodies:
+            return len(bodies[e].splitlines())
+        return len(getattr(functions.get(e), "addresses", ()) or ())
+
+    # Собираем ВСЕ матчи и выбираем по размеру тел setup+loop, а не первый:
+    # осколки у общего хвоста матчились раньше настоящего main («222»).
+    found_matches: list[tuple[int, int, int, int, int]] = []
+    mono_candidate: Optional[int] = None
+    for order_idx, addr in enumerate(ordered):
         if addr == cls.reset_addr:
             continue
         if addr in api_entries:
@@ -781,26 +882,34 @@ def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
             if pre_calls[-1] in api_entries or head_calls[0] in api_entries:
                 continue
             if program is not None and not (
-                    _plausible_setup_loop(program, functions, pre_calls[-1], api_entries)
-                    and _plausible_setup_loop(program, functions, head_calls[0], api_entries)
+                    _plausible_setup_loop(program, functions, pre_calls[-1], api_entries, weak_entries=weak_entries)
+                    and _plausible_setup_loop(program, functions, head_calls[0], api_entries, weak_entries=weak_entries)
                     and _only_called_by(functions, pre_calls[-1], addr)
                     and _only_called_by(functions, head_calls[0], addr)):
                 continue
-            cls.main_addr = addr
-            cls.setup_addr = pre_calls[-1]
-            cls.loop_addr = head_calls[0]
-            cls.monolithic_main = False
-            cls.diagnostics.append(
-                f"main/setup/loop по текстам тел: main @0x{addr:04X}")
-            return
-        if not pre_calls and not head_calls and cls.main_addr is None:
-            cls.main_addr = addr
-            cls.setup_addr = addr
-            cls.loop_addr = addr
-            cls.monolithic_main = True
-            cls.diagnostics.append(
-                f"монолитный main по текстам тел: @0x{addr:04X}")
-            return
+            found_matches.append((_body_lines(pre_calls[-1]) + _body_lines(head_calls[0]),
+                                  order_idx, addr, pre_calls[-1], head_calls[0]))
+            continue
+        if not pre_calls and not head_calls and mono_candidate is None \
+                and cls.main_addr is None:
+            mono_candidate = addr
+    if found_matches:
+        _score, _ord, addr, setup_addr, loop_addr = min(
+            found_matches, key=lambda m: (-m[0], m[1]))
+        cls.main_addr = addr
+        cls.setup_addr = setup_addr
+        cls.loop_addr = loop_addr
+        cls.monolithic_main = False
+        cls.diagnostics.append(
+            f"main/setup/loop по текстам тел: main @0x{addr:04X}")
+        return
+    if mono_candidate is not None:
+        cls.main_addr = mono_candidate
+        cls.setup_addr = mono_candidate
+        cls.loop_addr = mono_candidate
+        cls.monolithic_main = True
+        cls.diagnostics.append(
+            f"монолитный main по текстам тел: @0x{mono_candidate:04X}")
 
 
 def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> CodeClassification:
@@ -817,13 +926,42 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
         _detect_entries(program, cls)
     except Exception as exc:
         cls.diagnostics.append(f"детект входа по IR упал: {exc!r}")
-    if bodies and (cls.setup_addr is None or cls.monolithic_main):
-        # Текстовый детект может перебить монолитное предположение IR
-        # (например, монолит «назначили» на CRT-хелпер из reset).
+    if bodies:
+        # Текстовый детект по телам запускаем всегда, когда тела есть, но
+        # принимаем его корни лишь если их суммарный размер больше IR-корней:
+        # IR-детект мог выбрать осколки у общего хвоста (setup/loop по 8
+        # инструкций), а тела настоящего main крупны. Равенство/меньше —
+        # оставляем IR-результат (он структурнее). Монолит по телам IR-
+        # паттерн не перебивает.
+        def _roots_score(setup_e: Optional[int], loop_e: Optional[int]) -> int:
+            total = 0
+            for e in (setup_e, loop_e):
+                if e is None:
+                    continue
+                if e in bodies:
+                    total += len(bodies[e].splitlines())
+                else:
+                    total += len(getattr(functions.get(e), "addresses", ()) or ())
+            return total
+
+        _snap = (cls.main_addr, cls.setup_addr, cls.loop_addr,
+                 cls.monolithic_main, list(cls.diagnostics))
+        _ir_score = _roots_score(cls.setup_addr, cls.loop_addr)
         try:
             _detect_from_bodies(cls, bodies, functions, program)
         except Exception as exc:
+            (cls.main_addr, cls.setup_addr, cls.loop_addr,
+             cls.monolithic_main, cls.diagnostics) = _snap
             cls.diagnostics.append(f"детект входа по телам упал: {exc!r}")
+        else:
+            _adopt = (
+                cls.setup_addr is not None
+                and not cls.monolithic_main
+                and _roots_score(cls.setup_addr, cls.loop_addr) > _ir_score
+            )
+            if not _adopt and _snap[1] is not None:
+                (cls.main_addr, cls.setup_addr, cls.loop_addr,
+                 cls.monolithic_main, cls.diagnostics) = _snap
 
     # Графы: прямые вызовы (для user-достижимости) и полное замыкание
     # (callees_of с косвенными целями — для «достижимо вообще»).
@@ -1013,16 +1151,17 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
     # с eijmp) или узнанное Arduino API в корнях = неверный детект, и тогда
     # интервал между корнями отравлен (84 «пользовательские» функции).
     try:
-        roots_api = _api_entries(program, functions)
+        roots_api, roots_weak = _api_entries_split(program, functions)
     except Exception:
-        roots_api = set()
+        roots_api, roots_weak = set(), set()
     # Правдоподобие корней — только _plausible (ret + не-API + не-ISR):
     # ложные strong-метки (напр. ctor по случайным ldi-константам) не должны
     # ветировать уже проверенные детектом корни. Члены span по strong
     # по-прежнему отсекаются в финальном проходе.
     roots_ok = bool(user_roots) and all(
         _plausible_setup_loop(program, functions, r, roots_api,
-                              allow_no_ret=cls.monolithic_main)
+                              allow_no_ret=cls.monolithic_main,
+                              weak_entries=roots_weak)
         for r in user_roots
     )
     if not roots_ok and user_roots:

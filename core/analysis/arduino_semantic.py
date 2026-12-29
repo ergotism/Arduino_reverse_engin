@@ -439,17 +439,28 @@ def _translit_stmts(ctx: dict, index: int, addr: int, mnemonic: str,
         if a is None or s is None:
             return [";"]
         return [f"(*((volatile uint8_t *)0x{a:04X})) = {rn(s)};"]
-    if mn == "lpm":
+    if mn in ("lpm", "elpm"):
+        # Чтение flash по Z (r31:r30) — настоящий pgm_read_byte, а не
+        # фейковый ноль: иначе тела с таблицами читались как ассемблер.
         d = reg(0)
         target = rn(d) if d is not None else "r0"
-        return [f"{target} = 0; /* UNVERIFIED sem_transliteration: lpm — чтение flash не перенесено */"]
+        post_inc = len(ops) > 1 and "+" in ops[1]
+        if mn == "elpm":
+            addr_expr = "(((uint32_t)RAMPZ << 16) | ((uint16_t)r31 << 8) | r30)"
+        else:
+            addr_expr = "(((uint16_t)r31 << 8) | r30)"
+        out = [f"{target} = pgm_read_byte((const void *)(uintptr_t){addr_expr});"]
+        if post_inc:
+            out += ["_t = (uint8_t)(r30 + 1);",
+                    "_C = ((unsigned)r30 + 1 > 0xFF);",
+                    "r31 = (uint8_t)(r31 + _C);",
+                    "r30 = _t;"]
+        return out
     if mn in _POINTER_OPS:
         d = reg(0)
-        ops_text = " ".join(ops)
-        note = f"; /* UNVERIFIED sem_transliteration: {mn} {ops_text} — доступ по указателю не перенесён */"
         if mn in ("ld", "ldd", "xch") and d is not None:
-            return [f"{rn(d)} = 0; /* UNVERIFIED sem_transliteration: {mn} {ops_text} — доступ по указателю не перенесён */"]
-        return [note]
+            return [f"{rn(d)} = 0; /* UNVERIFIED sem_transliteration: доступ по указателю не перенесён */"]
+        return ["; /* UNVERIFIED sem_transliteration: доступ по указателю не перенесён */"]
     if mn in _INDIRECT_OPS:
         return [f"; /* UNVERIFIED sem_transliteration: {mn} — косвенный переход по Z не перенесён (fallthrough) */"]
     if mn in ("sei", "cli"):
@@ -509,8 +520,7 @@ def _translit_stmts(ctx: dict, index: int, addr: int, mnemonic: str,
         return [";"]
     if mn in ("sleep", "wdr", "spm", "des"):
         return [f"; /* UNVERIFIED sem_transliteration: {mn} пропущена */"]
-    ops_text = " ".join(ops)
-    return [f"; /* UNVERIFIED sem_transliteration: инструкция {mn} {ops_text} не перенесена */"]
+    return [f"; /* UNVERIFIED sem_transliteration: инструкция {mn} не перенесена */"]
 
 
 def _transliterate_function(

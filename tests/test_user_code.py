@@ -548,3 +548,101 @@ def test_body_inf_loop_call_then_goto():
     lines = ["  (void)fn_0x0200();", "L_0x010A:", "  (void)fn_0x0340();",
              "  goto L_0x010A;"]
     assert _body_inf_loop_index(lines) == 1
+
+
+def _add_fragment_main(prog):
+    """Фрагмент-main у «общего хвоста»: паттерну main соответствует, но
+    setup/loop — крошечные осколки с одним вызовом («222», 4-е изд.:
+    setup @0x234C, loop @0x235C при настоящем main по соседству)."""
+    prog.records[0x0008] = _rec("call", ["sub_0900"], target="0x0900")
+    prog.functions[0x0000].addresses.append(0x0008)
+    prog.records[0x0900] = _rec("call", ["sub_0940"], target="0x0940")
+    prog.records[0x0904] = _rec("call", ["sub_0960"], target="0x0960")
+    prog.records[0x0908] = _rec("rjmp", ["0x0904"], target="0x0904")
+    prog.functions[0x0900] = _fn(0x0900, [0x0900, 0x0904, 0x0908],
+                                 callees={0x0940, 0x0960})
+    prog.records[0x0940] = _rec("call", ["pinMode"], target="0x0400")
+    prog.records[0x0944] = _rec("nop")
+    prog.records[0x0946] = _rec("nop")
+    prog.records[0x0948] = _rec("ret")
+    prog.functions[0x0940] = _fn(0x0940, [0x0940, 0x0944, 0x0946, 0x0948],
+                                 callees={0x0400})
+    prog.records[0x0960] = _rec("call", ["digitalWrite"], target="0x0420")
+    prog.records[0x0964] = _rec("nop")
+    prog.records[0x0966] = _rec("ret")
+    prog.functions[0x0960] = _fn(0x0960, [0x0960, 0x0964, 0x0966],
+                                 callees={0x0420})
+    # Настоящие setup/loop крупнее осколков (как в реальной прошивке).
+    for addr in (0x0306, 0x0308):
+        prog.records[addr] = _rec("nop")
+    prog.functions[0x0300].addresses += [0x0306, 0x0308]
+    for addr in (0x0348, 0x034A):
+        prog.records[addr] = _rec("nop")
+    prog.functions[0x0340].addresses += [0x0348, 0x034A]
+    return prog
+
+
+def test_fragment_main_loses_to_real_main_by_body_size():
+    cls = classify_program(_add_fragment_main(_synthetic_program()))
+    assert cls.main_addr == 0x0100
+    assert cls.setup_addr == 0x0300
+    assert cls.loop_addr == 0x0340
+    assert not cls.monolithic_main
+
+
+def test_glued_setup_with_wiring_atomic_and_calls_is_root():
+    # Склеенное тело setup() содержит cli+lpm (float-константы в PROGMEM)
+    # и вызовы ядра: слабый wiring_atomic не должен делать его «wiring».
+    prog = _synthetic_program()
+    prog.records[0x0306] = _rec("cli")
+    prog.records[0x0308] = _rec("lpm", ["r24", "Z"])
+    prog.functions[0x0300].addresses += [0x0306, 0x0308]
+    cls = classify_program(prog)
+    assert cls.setup_addr == 0x0300
+    assert cls.loop_addr == 0x0340
+    assert 0x0300 in cls.user
+    assert 0x0300 not in cls.core
+
+
+def test_bodies_detect_prefers_larger_roots():
+    prog = _add_fragment_main(_synthetic_program())
+    for rec in prog.records.values():
+        rec["target"] = None
+        rec.pop("successors", None)
+        rec["operands"] = [op if not op.startswith("0x") else "0x0000"
+                           for op in rec["operands"]]
+    filler = "\n".join("    // шаг логики" for _ in range(6))
+    bodies = {
+        0x0000: "static void fn_0x0000(void)\n{\n  fn_0x0900();\n  fn_0x0100();\n}\n",
+        0x0900: ("static void fn_0x0900(void)\n{\n  fn_0x0940();\n"
+                 "  for (;;) {\n    fn_0x0960();\n  }\n}\n"),
+        0x0940: "static void fn_0x0940(void)\n{\n  fn_0x0400(13, 1);\n}\n",
+        0x0960: "static void fn_0x0960(void)\n{\n  fn_0x0420(13, 1);\n}\n",
+        0x0100: ("static void fn_0x0100(void)\n{\n  fn_0x0200();\n  fn_0x0300();\n"
+                 "  for (;;) {\n    fn_0x0340();\n  }\n}\n"),
+        0x0300: "static void fn_0x0300(void)\n{\n" + filler + "\n  fn_0x0400(13, 1);\n}\n",
+        0x0340: "static void fn_0x0340(void)\n{\n" + filler + "\n  fn_0x0420(13, 1);\n}\n",
+    }
+    cls = classify_program(prog, bodies=bodies)
+    assert cls.main_addr == 0x0100
+    assert cls.setup_addr == 0x0300
+    assert cls.loop_addr == 0x0340
+
+
+def test_translit_elpm_becomes_pgm_read_byte():
+    # elpm в транслитерации — настоящий pgm_read_byte по Z (RAMPZ:r31:r30),
+    # а не комментарий с ассемблерной записью инструкции.
+    from core.analysis.arduino_semantic import _transliterate_function
+
+    prog = _synthetic_program()
+    prog.records[0x0320] = _rec("elpm", ["r0", "Z+"])
+    prog.records[0x0322] = _rec("ret")
+    prog.functions[0x0320].callees = set()
+    ctx = {"fn_names": {e: f"fn_0x{e:04X}" for e in prog.functions},
+           "param_regs": {}, "widths": {}, "defines": set(),
+           "uses_stack": False, "idioms": [], "f_cpu": 16_000_000}
+    block = _transliterate_function(prog, 0x0320, "fn_0x0320", ctx)
+    text = "\n".join(block)
+    assert "pgm_read_byte" in text
+    assert "RAMPZ << 16" in text
+    assert "elpm r0" not in text
