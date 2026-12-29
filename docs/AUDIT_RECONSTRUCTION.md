@@ -55,7 +55,7 @@
    что честно, но означает: **штатный сценарий пользователя никогда не
    получает доказанного PASS**.
 6. **Мусор количественно:** 361 .py / ~80,5 тыс. строк; `tools/` — 71 из 80
-   файлов разовые диагностики одной экспериментальной прошивки (convey15)
+   файлов разовые диагностики одной экспериментальной прошивки
    и её прогонов; 68 тестов из 156 обслуживают эти диагностики, а не
    продуктовые контракты; workflow `simulide-pair-diagnostic.yml` —
    **5457 строк YAML** с привязкой к давно мёртвой ветке
@@ -223,8 +223,8 @@ Arduino Core + его CRT дают свою карту `.data/.bss`/стека �
 | Sketch verify wizard | `simulide_sketch_verify.py` (417) | Сценарий из evidence+схемы, отчёт в реестр | Хорошая дисциплина (SHA пары HEX в реестре → STALE), но работает только для `arduino_emitter`-скетча |
 | Firmware diff | `firmware_diff.py` (522) | Дифф двух бинарей/анализов | Диагностика, не гейт |
 | Pipeline verify | `core/pipeline.py` | Стадия `verify_simulide` | По умолчанию верификатор не передан → `NOT_VERIFIED`; PASS неделим: `build_sketch=False` по умолчанию в CLI без флага, т.е. HEX кандидата может вообще не собраться |
-| Tools verify/compare | `tools/verify_*.py` (4), `compare_simulide_pair.py`, `profile_avr_reconstruction.py`, `build_ir_io_candidate.py` | Разовые проверки convey15/VM | Каждая со своим форматом отчёта и допусками («Инвентарь генераторов: 8 вариантов одного и того же», «План работ») |
-| Проба «PC latency windows» и пр. | `tools/profile_*pc*`, `audit_*window*`, `segment_*`, `measure_uart_*` (~20 файлов) | Микротайминги VM-C++ на convey15 | Оптимизация снята с производства вместе с VM; для native/exact не нужна в таком виде |
+| Tools verify/compare | `tools/verify_*.py` (4), `compare_simulide_pair.py`, `profile_avr_reconstruction.py`, `build_ir_io_candidate.py` | Разовые проверки VM/диагностики | Каждая со своим форматом отчёта и допусками («Инвентарь генераторов: 8 вариантов одного и того же», «План работ») |
+| Проба «PC latency windows» и пр. | `tools/profile_*pc*`, `audit_*window*`, `segment_*`, `measure_uart_*` (~20 файлов) | Микротайминги VM-C++ | Оптимизация снята с производства вместе с VM; для native/exact не нужна в таком виде |
 
 **Чего нет ни в одном механизме как единого контракта:**
 
@@ -392,9 +392,8 @@ Exact-C++ не продукт, а оракул: его HEX — эталон flas
   одной ревизией на стадию (список в «Инвентарь мусора»), а не «архивировать на всякий».
 - Workflows: один host-контракт + один SimulIDE-gated; `simulide-pair-
   diagnostic.yml` (5457 строк, ветка-мертвец в paths) удалить.
-- Доки: README + этот аудит + один план (этапы ниже); `CONVEY15_VALIDATION.md`
-  (1363 строки про одну плату) и промежуточные планы — в архив репозитория
-  истории, не в `docs/` продукта. `REFORM_PLAN` противоречит README
+- Доки: README + этот аудит + один план (этапы ниже); промежуточные планы —
+  в архив репозитория истории, не в `docs/` продукта. `REFORM_PLAN` противоречит README
   (статус «готово» при пустом loop()) — переписать по факту.
 - `verify_real_boards.py` (2525 строк, корень): перенести в `tools/lab/`
   или удалить вместе с c_skeleton-зависимостью, если лабораторный контур
@@ -415,7 +414,7 @@ Exact-C++ не продукт, а оракул: его HEX — эталон flas
 `measure_*` (3), `attribute_*`, `segment_*`, `select_*`, `relate_*`,
 `diagnose_*`, `watch_*`, `subdivide_*`, `collect_*`, `compare_*`
 (частично), `analyze_flash_copy_scale`, `build_ir_io_candidate`.
-Их общая тема: отладка VM-C++ и convey15 на отдельных окнах PC/таймингов.
+Их общая тема: отладка VM-C++ на отдельных окнах PC/таймингов.
 После этого они диагностируют то, что снято с продукта.
 
 Продуктовые: `reconstruct.py`, `install_rizin.py`,
@@ -428,7 +427,7 @@ Exact-C++ не продукт, а оракул: его HEX — эталон flas
 `test_probe_*` / `test_audit_*` / `test_measure_*` / `test_assess_*` /
 `test_profile_*` / `test_attribute_*` / `test_segment_*` / `test_select_*`
 / `test_summarize_*` / `test_compare_*` импортируют `tools/*` как модули и
-фиксируют строки VM-рантайма (`g_data[`, `push24(`, окна задержек convey15).
+фиксируют строки VM-рантайма (`g_data[`, `push24(`, окна задержек).
 Пока VM-строки живут в тестах, VM нельзя ни упростить, ни удалить — тесты
 охраняют диагностику, а не продукт. Удалять парами tool+test.
 Отдельно: 14 файлов `test_stage*_full` / `test_reform_*` — исторические
@@ -438,7 +437,7 @@ Exact-C++ не продукт, а оракул: его HEX — эталон flas
 
 - `avr-host-contracts.yml` — оставить (host-регрессии).
 - `arduino-api-catalog.yml` — оставить (каталог отпечатков, офлайн-артефакт).
-- `convey15-build.yml`, `terminal-draft.yml` — лабораторные, свернуть.
+- `terminal-draft.yml` — лабораторный, свернуть.
 - `simulide-line-gpio-diagnostic.yml` (301), `simulide-saved-evidence-review.yml`
   (372), `simulide-sr2-managed.yml` (465) — диагностики, в один gated job.
 - `simulide-pair-diagnostic.yml` — **5457 строк**, paths зашиты на ветку
@@ -451,8 +450,6 @@ Exact-C++ не продукт, а оракул: его HEX — эталон flas
   противоречит README по статусам) vs промежуточные документы по API и
   SimulIDE — трижды
   описанные одни и те же этапы. Один план = «План работ» этого аудита.
-- `docs/CONVEY15_VALIDATION.md` (1363) — валидация одной экспериментальной
-  прошивки, не продукта; в архив.
 - `verify_real_boards.py` (2525) в корне репозитория + тянет `c_skeleton`.
 - Бэкенды: `avr_backend` (главный) + `rizin` — продукт; `capstone`,
   `objdump` generic, `ghidra` (257) — read-only для не-AVR, при цели

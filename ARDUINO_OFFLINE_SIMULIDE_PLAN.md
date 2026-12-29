@@ -17,7 +17,7 @@
 `.ino` для произвольного HEX. Вместо этого — детерминированный конвейер:
 
 1. **Компилятор Arduino-скетчей в продукт** (arduino-cli, закреплённые версии).
-   Это уже умеет CI (`convey15-build.yml`), но продуктом не является.
+   Лабораторный CI-рецепт это уже умел, но продуктом не является.
 2. **Офлайн-детектор доказательств** из уже имеющихся проходов: IR, сигнатуры,
    pin-анализ, dataflow, строки, вычитание пустого скетча.
 3. **Native C++ lifter для подмножества** — читаемая версия без виртуальной AVR,
@@ -59,8 +59,8 @@ LLM остаётся необязательным помощником для и
 | SimulIDE: инвентаризация | `core/emulator/simulide_inspector.py` (`inspect_circuit`) | Работает офлайн | Компоненты/MCU/сети по endpoint-id; рантайм не опрашивает |
 | SimulIDE: auto-верификация | `core/emulator/simulide_automation.py` (протокол `mcu-ide-simulide-runner-v1`), `integrations/simulide_sr2/` | Работает только с отдельно собранной managed SR2 | Штатная SimulIDE 1.1.0-SR2 протокола не имеет. Поддержаны напрямую адресуемые `mega328`/`mega2560`, цифровые входы только через подключённый `Voltage Source` (`pinid`), VCD-каналы явные, опционально `SerialTerm` UART0 с совпадающим baudrate. Вложенные MCU и не-`mega328/2560` не подтверждены |
 | SimulIDE: terminal-очередь | `tools/verify_terminal_draft.py`, `tools/compare_simulide_pair.py`, GUI SerialDock «В I/O-тест» | Работает | Startup-маркер + RXEN0 гейты, fail-closed; требует явный маркер пользователя |
-| Arduino-сборка в CI | `.github/workflows/convey15-build.yml`, `simulide-line-gpio-diagnostic.yml`, `simulide-pair-diagnostic.yml` | Работает в CI | Закреплено: arduino-cli 1.6.1 (SHA256 `dfc19ec8...`), `arduino:avr@1.8.8`, GyverStepper commit `e9d0a688...`, Servo `2862ad98...`, FQBN `arduino:avr:mega:cpu=atmega2560`. Рецепт надо превратить в продукт |
-| Эталонные .ino-фикстуры | `integrations/simulide_sr2/arduino_*_smoke/*.ino`, `convey15.ino` | Есть | Poll/banner/UART/String/static-линия/GPIO + сигнатурные контроли (empty/begin/read/print). Это готовый обучающий набор для каталога паттернов |
+| Arduino-сборка в CI | лабораторный CI-рецепт на arduino-cli | Исторически в CI | Закреплено: arduino-cli 1.6.1 (SHA256 `dfc19ec8...`), `arduino:avr@1.8.8`, GyverStepper commit `e9d0a688...`, Servo `2862ad98...`, FQBN `arduino:avr:mega:cpu=atmega2560`. Рецепт надо превратить в продукт |
+| Эталонные .ino-фикстуры | smoke-фикстуры SimulIDE | Исторически были | Poll/banner/UART/String/static-линия/GPIO + сигнатурные контроли (empty/begin/read/print). Это готовый обучающий набор для каталога паттернов |
 
 Вывод аудита: **не хватает четырёх звеньев** — (1) backend сборки .ino,
 (2) детектор Arduino API/библиотек с каталогом доказанных паттернов,
@@ -519,7 +519,7 @@ arduino-cli compile \
 - Тесты: юнит на fake-исполняемый файл (точный argv, отсутствие сетевых команд),
   маппинг FQBN, отказ при отсутствующем ядре с подсказкой. CI-интеграция:
   компиляция всех `arduino_*_smoke` фикстур для `uno` и `mega` (online-этап
-  установки — только в CI-настройке, как сейчас в `convey15-build.yml`).
+  установки — только в CI-настройке).
 - Готово, когда: пользователь может собрать любой `.ino` кнопкой, офлайн.
 
 ### EvidenceBundle и детектор (только отчёт, без генерации кода)
@@ -532,7 +532,7 @@ arduino-cli compile \
 - GUI: действие «Arduino: офлайн-анализ», отчёт текстом + сохранение JSON.
 - Тесты: на CI-HEXах фикстур — poll→`Serial.begin/read/write`,
   begin-only→нет `read`, empty→только core; конфликт board-кандидатов → unknown.
-- Готово, когда: отчёт по `convey15`-HEX показывает плату/baud/API-гипотезы
+- Готово, когда: отчёт по экспериментальному HEX показывает плату/baud/API-гипотезы
   и честный список unresolved.
 
 ### Native C++ lifter (подмножество)
@@ -553,8 +553,8 @@ arduino-cli compile \
 - Тесты: golden-сниппеты по фикстурам (poll/banner/static-line) — наличие
   `Serial.begin`, пинов из PinReport; негативные: конфликт доказательств ⇒
   в .ino native-кусок + TODO, а не вызов API.
-- Готово, когда: poll/banner-фикстуры дают собираемый `.ino`, а `convey15` —
-  `PARTIAL`-скетч с unresolved-библиотеками (не ложный «полный» скетч).
+- Готово, когда: poll/banner-фикстуры дают собираемый `.ino`, а более сложная
+  прошивка — `PARTIAL`-скетч с unresolved-библиотеками (не ложный «полный» скетч).
 
 ### SimulIDE-мастер для скетча
 
@@ -587,7 +587,7 @@ arduino-cli compile \
 |---|---|
 | Юнит | FQBN-список; argv arduino-cli без сети; `stale_sketch_reason`; safety-отказ на абсолютных include; evidence-слияние с конфликтом |
 | Детектор | HEXи фикстур empty/begin/read/print/poll/banner/static-line/String-line (Uno+Mega): ожидаемые API на месте, отсутствующие API не появляются |
-| Генератор | .ino собирается arduino-cli для сгенерированных poll/banner/static; `convey15` — PARTIAL; выдуманных вызовов API нет (проверка по списку unsupported) |
+| Генератор | .ino собирается arduino-cli для сгенерированных poll/banner/static; сложный HEX — PARTIAL; выдуманных вызовов API нет (проверка по списку unsupported) |
 | Native | синтетические кейсы структурирования + отказы по причинам; компиляция при `native_ok` |
 | SimulIDE | same-HEX PASS; изменённый HEX FAIL; тихий канал → NOT_VERIFIED; сценарий с чужим pinid/baud → отказ до запуска |
 | Регрессия | существующие IR/I/O/exact тесты и host-контракты CI — без изменений поведения |
@@ -673,6 +673,6 @@ IDs — только из конкретной схемы пользовател
 
 - [ ] этапы влиты, существующие тесты зелёны.
 - [ ] Офлайн-прогон без сети: анализ → скетч → сборка → SimulIDE-отчёт на poll-фикстуре.
-- [ ] `convey15.ino` собирается из UI; его HEX даёт `PARTIAL`-скетч без ложных API.
+- [ ] сложный пользовательский `.ino` собирается из UI; его HEX даёт `PARTIAL`-скетч без ложных API.
 - [ ] Ни один путь не вызывает сетевой CLI в рантайме (тест состава команды).
 - [ ] Документация: раздел в README/help про установку зависимостей и границы проверки.
