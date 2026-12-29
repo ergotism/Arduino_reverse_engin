@@ -487,3 +487,64 @@ def test_micros_named_without_lsl_shift():
     cls = classify_program(prog)
     assert cls.names.get(0x0A00) == "micros"
     assert cls.names.get(0x0600) == "millis"
+
+
+def test_loop_called_from_elsewhere_not_root():
+    # «222» 3-е изд.: loop() назначался в AccelStepper::run (вызывается из
+    # пользовательского loop'а и внутри библиотеки), setup() — во
+    # float-хелпер либgcc. setup()/loop() вызывает только main() ядра.
+    prog = _synthetic_program()
+    prog.functions[0x0340].callers = {0x0100, 0x0320}
+    cls = classify_program(prog)
+    assert cls.loop_addr != 0x0340
+    assert cls.main_addr == 0x0100
+
+
+def test_setup_called_from_elsewhere_not_root():
+    prog = _synthetic_program()
+    prog.functions[0x0300].callers = {0x0100, 0x0320}
+    cls = classify_program(prog)
+    assert cls.setup_addr != 0x0300
+
+
+def test_wiring_atomic_not_named_millis():
+    # digitalWrite на Mega (lpm+cli) с ≥2 lds назывался «millis» по
+    # lds-счётчику — в телах пользователей появлялись вызовы millis(…).
+    from core.analysis.user_code import _FnSignals, _api_name
+    sig = _FnSignals(wiring_atomic=True, lds_count=3,
+                     mnemonics={"cli", "lds", "sei", "lpm"})
+    assert _api_name(0x1000, sig, False, "") is None
+
+
+def test_pulsein_requires_only_micros_callees():
+    # «222» 3-е изд.: pulseIn навесили на setup/loop-фрагменты (wiring_atomic
+    # + вызов millis среди прочих callees). Настоящий pulseIn зовёт только
+    # micros() — лишняя неименованная крупная callees должна ветировать.
+    prog = _synthetic_program()
+    _add_micros_fn(prog)
+    _flash_table(prog.flash, 0x1200, [0] + _port_data_addrs("PIN")[:7])
+    prog.functions[0x0B40] = _fn(
+        0x0B40, [0x0B40 + 2 * i for i in range(6)])
+    for i in range(6):
+        prog.records[0x0B40 + 2 * i] = _rec("nop")
+    prog.functions[0x0B00] = _fn(
+        0x0B00, [0x0B00, 0x0B02, 0x0B04, 0x0B06, 0x0B08, 0x0B0A],
+        callees={0x0A00, 0x0B40})
+    prog.records[0x0B00] = _rec("cli")
+    prog.records[0x0B02] = _rec("ldi", ["r30", "0x00"])
+    prog.records[0x0B04] = _rec("ldi", ["r31", "0x12"])
+    prog.records[0x0B06] = _rec("lpm", ["r24", "Z"])
+    prog.records[0x0B08] = _rec("call", ["micros"], target="0x0A00")
+    prog.records[0x0B0A] = _rec("ret")
+    cls = classify_program(prog)
+    assert cls.names.get(0x0B00) != "pulseIn"
+
+
+def test_body_inf_loop_call_then_goto():
+    # Тело Arduino-main в транслитерации: L: вызов loop(); goto L;
+    # мгновенный `L: goto L` такую форму не ловил — текстовый фолбэк
+    # уходил искать «main» в чужие тела («222» 3-е изд.).
+    from core.analysis.user_code import _body_inf_loop_index
+    lines = ["  (void)fn_0x0200();", "L_0x010A:", "  (void)fn_0x0340();",
+             "  goto L_0x010A;"]
+    assert _body_inf_loop_index(lines) == 1
