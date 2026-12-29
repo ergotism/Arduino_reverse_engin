@@ -1,5 +1,6 @@
 """Fake-runner regression: equal UART bytes and VCD cannot hide late TX."""
 import sys
+from pathlib import Path
 
 import pytest
 

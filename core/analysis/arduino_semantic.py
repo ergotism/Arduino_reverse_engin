@@ -835,6 +835,7 @@ def _fold_byte_idioms_dc(lines: list[str]) -> list[str]:
         ln = re.sub(r"!\(\(([A-Za-z_]\w*)\) == 0\)", r"(\1 != 0)", ln)
         ln = re.sub(r"!\(\s*([A-Za-z_]\w*) == 0\s*\)", r"(\1 != 0)", ln)
         ln = re.sub(r"!\(\(([A-Za-z_]\w*) == 0\)\)", r"(\1 != 0)", ln)
+        done = False
         for rx in self_op_res:
             m = rx.match(ln)
             if m:
@@ -852,6 +853,7 @@ def _fold_byte_idioms_dc(lines: list[str]) -> list[str]:
                     ln = f"{indent}{var} += {imm};"
                 else:
                     ln = f"{indent}{var} -= {imm};"
+                done = True
                 break
         out.append(ln)
     return out

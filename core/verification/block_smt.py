@@ -628,6 +628,7 @@ def _check_block(entry: int, records: list[dict[str, Any]], timeout_ms: int) -> 
 
     # --- кандидатный прогон по строкам сайдкара
     env: dict[str, Any] = {}
+    created_inputs: dict[str, Any] = {}
 
     def make_input(var_name: str) -> Any:
         mapped = _var_to_asm_input(var_name)
@@ -761,7 +762,7 @@ def _c_asm_statements(records: list[dict[str, Any]]) -> list[str]:
             out.append(f"{reg_name(0, ops)} = (uint8_t)({reg_name(0, ops)} {sign} 1u);")
         elif mn == "neg":
             d = reg_name(0, ops)
-            out += [f"_w = {d};", f"{d} = (uint8_t)(0u - _w);", "a_C = (_w != 0u);"]
+            out += [f"_w = {d};", f"{d} = (uint8_t)(0u - _w);", f"a_C = (_w != 0u);"]
         elif mn == "com":
             d = reg_name(0, ops)
             out += [f"{d} = (uint8_t)~{d};", "a_C = 1u;"]

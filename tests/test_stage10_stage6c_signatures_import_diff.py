@@ -30,6 +30,7 @@ from core.analysis import (
     parse_elf_symbols,
     parse_map_symbols,
     parse_svd,
+    parse_sym_symbols,
 )
 from core.analysis.avr_hardware_defs import COMMON_BIT_NAMES, get_hardware_defs
 

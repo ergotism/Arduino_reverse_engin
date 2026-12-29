@@ -2,6 +2,7 @@
 отладчик/монитор, IR-графы. GUI-часть пропускается без QtWidgets (libGL)."""
 import os
 import stat
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ import pytest
 
 from core.analysis.arduino_emitter import emit_sketch
 from core.analysis.arduino_evidence import (
-    CERT_HINT, CERT_PIN_EXPLORER, build_evidence, scan_ubrr_baud,
+    CERT_HINT, CERT_PIN_EXPLORER, EvidenceBundle, build_evidence, scan_ubrr_baud,
 )
 from core.analysis.flow_graphs import (
     build_cfg_blocks, build_interrupt_graph, build_ir_call_graph,
@@ -27,6 +28,7 @@ from core.debugger import STOP_BREAKPOINT, STOP_STEP_OVER, STOP_UNSUPPORTED, Avr
 from core.mcu_profiles import board_fqbn
 from core.pipeline import PipelineOptions, ReconstructionPipeline
 from core.system_monitor import SystemMonitor
+from core.toolchain_finder import ToolchainPaths
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ir_timer_table.asm"
 RESET, ISR, PICK, MAIN = 0x006C, 0x0094, 0x00B6, 0x00C4
@@ -550,6 +552,7 @@ def test_gui_main_tabs_native_toggle_simavr_and_files(tmp_path):
         from PySide6.QtWidgets import QApplication
     except ImportError as exc:
         pytest.skip(f"QtWidgets недоступен в этой среде: {exc}")
+    from gui.ir_tabs_mixin import MAIN_TAB_ARDUINO
     from gui.main_window import MainWindow
 
     app = QApplication.instance() or QApplication([])

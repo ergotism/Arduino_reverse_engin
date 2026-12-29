@@ -3,6 +3,7 @@ import sys
 import unittest
 import tempfile
 import shutil
+import re
 from pathlib import Path
 from unittest.mock import patch, MagicMock
 
