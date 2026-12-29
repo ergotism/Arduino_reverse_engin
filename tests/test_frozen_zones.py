@@ -86,6 +86,22 @@ def test_dead_setting_removed_and_new_i18n_keys_parity() -> None:
             assert ru[key], f"пустой RU для {key}"
 
 
+def test_init_ui_is_decomposed_into_builders() -> None:
+    """Страж против возврата 434-строчного год-метода _init_ui."""
+    import ast
+
+    tree = ast.parse(Path("gui/main_window.py").read_text(encoding="utf-8"))
+    main_cls = next(n for n in ast.walk(tree)
+                    if isinstance(n, ast.ClassDef) and n.name == "MainWindow")
+    methods = {n.name: n for n in main_cls.body if isinstance(n, ast.FunctionDef)}
+    for helper in ("_build_asm_page", "_build_cpp_page",
+                   "_build_docks", "_build_toolbars"):
+        assert helper in methods, f"нет помощника {helper}"
+    ui = methods["_init_ui"]
+    span = ui.end_lineno - ui.lineno + 1
+    assert span <= 40, f"_init_ui снова разросся: {span} строк"
+
+
 def test_agent_and_debug_widgets_render_english(tmp_path: Path, monkeypatch) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
