@@ -770,11 +770,15 @@ class IrTabsMixin:
         self._write_stage_file("cpp_heuristic", heur.code)
         _hcls = getattr(heur, "classification", None)
         _hnote = ""
-        if _hcls is not None:
+        if _hcls is not None and _hcls.user:
             _hnote = (f" · пользовательский код: {len(_hcls.user)} функций, "
                       f"исключено тел {len(_hcls.excluded_addrs)} "
                       f"(ядро {len(_hcls.core)}, библиотеки {len(_hcls.library)}, "
                       f"недостижимых {len(_hcls.unreachable)})")
+        elif _hcls is not None:
+            _diag = (_hcls.diagnostics[0][:170] if _hcls.diagnostics
+                     else "setup/loop не определены")
+            _hnote = f" · ⚠ фильтр кода не сработал: {_diag}"
         self.lbl_cpp_heuristic.setText(
             f"Эвристический трек (UNVERIFIED): догадок {len(heur.guesses)}, "
             f"TODO(native) {'есть' if heur.has_todo() else 'отсутствуют'}" + _hnote)

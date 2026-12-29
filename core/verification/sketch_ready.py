@@ -547,10 +547,13 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
 
     notes: list[str] = []
     if classification is not None:
-        notes.append(
-            f"пользовательский код: {len(cls_user or ())} функций; тел ядра/"
-            f"библиотек/загрузчика исключено {len(classification.excluded_addrs)} "
-            "(подробно — code_map; полный вывод — ASM и --full-code)")
+        if cls_user:
+            notes.append(
+                f"пользовательский код: {len(cls_user)} функций; тел ядра/"
+                f"библиотек/загрузчика исключено {len(classification.excluded_addrs)} "
+                "(подробно — code_map; полный вывод — ASM и --full-code)")
+        for _d in (getattr(classification, "diagnostics", None) or [])[:3]:
+            notes.append(f"классификация кода: {_d}")
     if host_ok is None:
         notes.append("хост-сборка не проверена (нет g++ в среде)")
     notes.append("бюджет flash/SRAM и сборка arduino-cli в этой среде не проверены (нет avr-тулкита)")

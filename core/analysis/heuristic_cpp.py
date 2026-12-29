@@ -222,14 +222,19 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
     _classification = classification
     excluded_addrs: set[int] = set()
     all_translit_protos: dict[int, str] = dict(translit_prototype_by_entry)
-    if _classification is None and user_only:
+    if user_only and (_classification is None or not _classification.user):
+        # Классификация без тел (конвейер) могла не определить setup/loop по
+        # IR — повторяем с телами: текстовый фолбэк надёжнее пустого фильтра.
         try:
             from core.analysis.user_code import classify_program
-            _classification = classify_program(program)
+            _with_bodies = classify_program(program, bodies=dict(section_by_entry))
         except Exception as exc:  # фильтр не должен ронять трек
             result.problems.append(
                 f"классификация пользовательского кода не удалась ({exc}) — вывод полный")
-            _classification = None
+            _with_bodies = None
+        if _with_bodies is not None and (_classification is None
+                                         or _with_bodies.user):
+            _classification = _with_bodies
     if user_only and _classification is not None and _classification.user:
         excluded_addrs = set(_classification.excluded_addrs)
         result.classification = _classification
@@ -247,8 +252,13 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
         extra_prototypes = [translit_prototype_by_entry[e]
                             for e in sorted(translit_prototype_by_entry)]
     elif user_only and _classification is not None:
+        _diag = "; ".join(_classification.diagnostics)
         result.problems.append(
-            "классификация не определила пользовательский код (setup/loop) — вывод полный")
+            "классификация не определила пользовательский код (setup/loop)"
+            + (f": {_diag}" if _diag else "") + " — вывод полный")
+        # Классификацию сохраняем: диагностика нужна вызывающим (GUI/конвейер)
+        # витриной — молчаливый откат на полный вывод недопустим.
+        result.classification = _classification
         _classification = None
 
     # --- S2 v2: ISR-кадр, PROGMEM-таблицы, SRAM-имена ---------------------------

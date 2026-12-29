@@ -424,6 +424,25 @@ class ReconstructionPipeline:
                     heuristic = build_heuristic_cpp(
                         self.program, f_cpu=self.f_cpu, user_only=opts.user_only,
                         classification=_classification)
+                    # Эвристика могла доопределить классификацию по телам —
+                    # принимаем её для strict/code_map/sketch стадий.
+                    if (_classification is None or not _classification.user) \
+                            and getattr(heuristic, "classification", None) is not None \
+                            and heuristic.classification.user:
+                        _classification = heuristic.classification
+                        self.report.dual_track["user_code"] = _classification.to_dict()
+                        if self.report.sketch_dir:
+                            _cm_path = Path(self.report.sketch_dir) / "code_map.json"
+                            _cm_path.write_text(
+                                json.dumps(_classification.to_dict(),
+                                           ensure_ascii=False, indent=2) + "\n",
+                                encoding="utf-8")
+                        dual_detail.append(
+                            "классификация уточнена эвристикой по телам: "
+                            f"{len(_classification.user)} функций")
+                    for _p in heuristic.problems:
+                        if "классифик" in _p:
+                            dual_detail.append(_p[:300])
                     self.report.dual_track["heuristic"] = heuristic.as_dict()
                     if self.report.sketch_dir:
                         heur_path = Path(self.report.sketch_dir) / "heuristic.cpp"
