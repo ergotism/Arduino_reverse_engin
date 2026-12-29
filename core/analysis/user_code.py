@@ -820,7 +820,10 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
         lo_i, hi_i = min(root_idx), max(root_idx)
         span.update(entries[lo_i:hi_i + 1])
         expanded.update(span)
-        cap = max(32, 2 * (hi_i - lo_i + 1) + 8)
+        # Кап расширения жёсткий: объект скетча крошечный относительно окна
+        # в 32 функции — без якоря расширение утаскивало первые ~32 функции
+        # соседнего библиотечного .o в скетч (тысячи строк тел библиотек).
+        cap = max(12, (hi_i - lo_i + 1) + 4)
         taken = 0
         i = lo_i
         while i - 1 >= 0 and taken < cap \
@@ -880,16 +883,18 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
         if entry in cluster_core:
             cls.core[entry] = "кластер ядра Arduino (соседство с сигнатурными функциями)"
             continue
+        # C++-методы (vtable/icall) не становятся user-ом по соседству:
+        # это тела классов библиотек/ядра, объект скетча ими не является.
+        if entry in vtable or entry in icall_set:
+            cls.library[entry] = ("C++-метод класса (vtable/icall) вне объекта "
+                                  "скетча — библиотека/ядро")
+            continue
         if entry in expanded:
             cls.user.add(entry)
             continue
         if signals[entry].port_table or cls.names.get(entry) in (
                 "pinMode", "digitalWrite", "digitalRead", "millis", "micros"):
             cls.core[entry] = "Arduino API ядра"
-            continue
-        if entry in vtable or entry in icall_set:
-            cls.library[entry] = ("C++-метод класса (vtable/icall) вне объекта "
-                                  "скетча — библиотека/ядро")
             continue
         # Достижимо из приложения, но вне объекта скетча: библиотеки,
         # C++-классы ядра (Print/Stream/WString), avr-libc и служебные хелперы.
