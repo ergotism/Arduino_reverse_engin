@@ -15,7 +15,8 @@ sys.path.append(str(Path(__file__).parent.parent))
 
 from core.behavioral_verifier import BehavioralVerifier
 from core.emulator.emulator_engine import EmulatorEngine
-from core.terminal.serial_client import SerialClient, SerialConfig
+from core.terminal.serial_transport import SerialConfig
+from gui.widgets.serial_client import SerialClient
 from core.toolchain_finder import ToolchainPaths
 
 DUMMY_ORIGINAL_BYTES = bytes([0x0C, 0x94, 0x04, 0x00, 0x11, 0x24, 0x08, 0x95])
@@ -49,7 +50,7 @@ class TestStage4BehavioralAndSerial(unittest.TestCase):
         shutil.rmtree(self.test_dir, ignore_errors=True)
 
     # 1. ТЕСТ: Serial Client (open_port / close_port, отправка ASCII и HEX строк)
-    @patch("core.terminal.serial_client.serial.Serial")
+    @patch("core.terminal.serial_transport.serial.Serial")
     def test_serial_client_text_and_hex(self, mock_serial_cls):
         mock_port = MagicMock()
         mock_port.is_open = True

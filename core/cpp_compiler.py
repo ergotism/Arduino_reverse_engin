@@ -224,6 +224,33 @@ def find_forbidden_asm_directive(asm_text: str) -> str | None:
     return None
 
 
+_GCC_DIAG_RE = re.compile(
+    r"^(?P<file>.+?):(?P<line>\d+):(?:(?P<col>\d+):)?\s*"
+    r"(?P<severity>fatal error|error|warning|note):\s*(?P<message>.*)$")
+
+
+def parse_gcc_diagnostics(text: str) -> list[dict]:
+    """Разобрать вывод GCC/AVR-G++ в структурированные диагностики.
+
+    Каждая запись: ``{file, line, column, severity, message}``; severity —
+    как у компилятора (`error`/`fatal error`/`warning`/`note`). Строки,
+    не похожие на диагностику (линкер, служебный вывод), пропускаются.
+    """
+    out: list[dict] = []
+    for ln in str(text or "").splitlines():
+        m = _GCC_DIAG_RE.match(ln.strip())
+        if not m:
+            continue
+        out.append({
+            "file": m.group("file").strip(),
+            "line": int(m.group("line")),
+            "column": int(m.group("col") or 0),
+            "severity": m.group("severity"),
+            "message": m.group("message").strip(),
+        })
+    return out
+
+
 def _strip_include_trace(stderr: str) -> str:
     """Убирает из stderr служебный вывод `-H`, оставляя диагностику."""
     lines = []
@@ -357,7 +384,8 @@ class CppCompiler:
         cpp_code, normalization_notes = normalize_cpp_identifiers(cpp_code)
 
         if not self.check_tools():
-            return {"success": False, "error": "avr-gcc / avr-g++ не найден в системе."}
+            return {"success": False, "stage": "tools", "diagnostics": [],
+                    "error": "avr-gcc / avr-g++ не найден в системе."}
 
         compiler = self.gpp_path or self.gcc_path
         profile = MCU_PROFILES.get(mcu_type, {})
@@ -373,6 +401,7 @@ class CppCompiler:
         def failure(stage: str, error: str, **extra) -> dict:
             return {
                 "success": False, "stage": stage, "error": error,
+                "diagnostics": parse_gcc_diagnostics(error),
                 "normalized_source": cpp_code, "normalization_notes": normalization_notes, **extra,
             }
 
@@ -439,7 +468,8 @@ class CppCompiler:
                 stage = "objcopy"
                 objcopy = self.objcopy_path or find_tool("avr-objcopy", self.custom_bin_dir)
                 if not objcopy:
-                    return {"success": False, "error": "avr-objcopy не найден."}
+                    return {"success": False, "stage": "tools", "diagnostics": [],
+                            "error": "avr-objcopy не найден."}
                 res_copy = self._run(
                     [str(objcopy), "-O", "ihex", "-R", ".eeprom", str(elf_file), str(output_hex)],
                     work_dir,
@@ -550,17 +580,8 @@ class CppCompiler:
             except OSError as exc:
                 return {"success": False, "stage": "syntax", "error": str(exc), "diagnostics": []}
 
-        diag_lines: list[dict] = []
-        pat = re.compile(r"reconstructed\.cpp:(\d+):(\d+):\s*(warning|error|fatal error|note):\s*(.*)")
-        for ln in raw_err.splitlines():
-            m = pat.search(ln)
-            if m:
-                diag_lines.append({
-                    "line": int(m.group(1)),
-                    "column": int(m.group(2)),
-                    "severity": m.group(3),
-                    "message": m.group(4).strip(),
-                })
+        diag_lines = [d for d in parse_gcc_diagnostics(raw_err)
+                      if Path(d["file"]).name == "reconstructed.cpp"]
         return {
             "success": res.returncode == 0,
             "stage": "syntax",

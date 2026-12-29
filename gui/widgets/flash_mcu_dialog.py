@@ -338,28 +338,28 @@ class FlashMcuDialog(QDialog):
     def _on_accept(self) -> None:
         params = self.get_params()
         if not params["firmware_path"] or not Path(params["firmware_path"]).is_file():
-            QMessageBox.warning(self, "Внимание", "Укажите существующий .hex или .bin файл прошивки.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_specify_existing_firmware"))
             return
         self._refresh_safety()
         if not self._last_safety.get("ok"):
-            QMessageBox.critical(self, "Ошибка проверки", str(self._last_safety.get("error", "Файл не подходит.")))
+            QMessageBox.critical(self, tr("title_verification_error"), str(self._last_safety.get("error", "Файл не подходит.")))
             return
         if self._last_safety.get("overlaps_bootloader") and not params["allow_bootloader_overwrite"]:
             QMessageBox.warning(
                 self,
-                "Защита бутлоадера",
+                tr("title_bootloader_protection"),
                 str(self._last_safety["warning"]) + "\n\nЧтобы продолжить, отметьте «Разрешить перезапись области бутлоадера».",
             )
             return
         prog = params["programmer"]
         if not params["port"] and not is_usb_programmer(prog):
-            QMessageBox.warning(self, "Внимание", "Выберите или введите COM/USB-порт.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_choose_port"))
             return
         if not is_usb_programmer(prog):
             raw_b = self.baud_combo.currentText().strip()
             if not raw_b.isdigit() or not (MIN_BAUDRATE <= int(raw_b) <= MAX_BAUDRATE):
                 QMessageBox.warning(
-                    self, "Внимание", f"Скорость должна быть в диапазоне {MIN_BAUDRATE}..{MAX_BAUDRATE} бод."
+                    self, tr("title_attention"), tr("msg_baud_range").format(MIN_BAUDRATE, MAX_BAUDRATE)
                 )
                 return
 
@@ -368,12 +368,8 @@ class FlashMcuDialog(QDialog):
             baud_note = "" if is_usb_programmer(prog) else f" ({params['baudrate']} бод)"
             reply = QMessageBox.warning(
                 self,
-                "Подтверждение прошивки",
-                f"Записать прошивку во Flash микроконтроллера?\n\n"
-                f"Файл: {Path(params['firmware_path']).name}\n"
-                f"Плата: {self.board_combo.currentText()}\n"
-                f"MCU: {params['mcu_type']}\n"
-                f"Программатор: {params['programmer']} @ {params['port']}{baud_note}{bl_warn}",
+                tr("title_flash_confirmation"),
+                tr("msg_flash_confirm").format(Path(params['firmware_path']).name, self.board_combo.currentText(), params['mcu_type'], params['programmer'], params['port'], baud_note, bl_warn),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )

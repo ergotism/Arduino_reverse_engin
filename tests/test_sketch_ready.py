@@ -1,4 +1,4 @@
-"""S5: готовый скетч из merged-тел + метки SKETCH_READY/VERIFIED/NOT_READY (план §5)."""
+"""Готовый скетч из merged-тел + метки SKETCH_READY/VERIFIED/NOT_READY."""
 import shutil
 from pathlib import Path
 

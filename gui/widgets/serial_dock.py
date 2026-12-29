@@ -28,7 +28,8 @@ from core.mcu_profiles import (
     MIN_BAUDRATE,
     STANDARD_BAUDRATES as _CORE_BAUDRATES,
 )
-from core.terminal.serial_client import SerialClient, SerialConfig
+from core.terminal.serial_transport import SerialConfig
+from gui.widgets.serial_client import SerialClient
 from gui.theme_manager import get_editor_palette
 
 

@@ -1,6 +1,7 @@
 """Фоновый поток MainWindow для долгих операций."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import threading
 
@@ -120,11 +121,12 @@ class PipelineWorker(QThread):
 
             elif self.action_name == "check_syntax":
                 compiler = self.kwargs["compiler"]
-                res = compiler.check_syntax(
+                res = dict(compiler.check_syntax(
                     self.kwargs["cpp_code"],
                     mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
                     f_cpu=self.kwargs.get("f_cpu"),
-                )
+                ))
+                res["variant"] = self.kwargs.get("variant", "cpp")
                 self.result_ready.emit({"type": "check_syntax", "result": res})
 
             elif self.action_name == "rizin_decompile":
@@ -153,13 +155,66 @@ class PipelineWorker(QThread):
 
             elif self.action_name == "compile_cpp":
                 compiler = self.kwargs["compiler"]
-                res = compiler.compile_cpp(
+                res = dict(compiler.compile_cpp(
                     self.kwargs["cpp_code"],
                     self.kwargs["output_hex"],
                     mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
                     f_cpu=self.kwargs.get("f_cpu"),
-                )
+                ))
+                res["variant"] = self.kwargs.get("variant", "cpp")
                 self.result_ready.emit({"type": "compile_cpp", "result": res})
+
+            elif self.action_name == "build_all_variants":
+                from core.variant_build import build_all_variants
+
+                report = build_all_variants(
+                    self.kwargs["sketch_dir"], self.kwargs["build_dir"],
+                    cpp_compiler=self.kwargs.get("cpp_compiler"),
+                    arduino_compiler=self.kwargs.get("arduino_compiler"),
+                    mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
+                    f_cpu=self.kwargs.get("f_cpu"),
+                    board_id=self.kwargs.get("board_id", ""),
+                    fqbn=self.kwargs.get("fqbn", ""),
+                    original_sha256=self.kwargs.get("original_sha256"))
+                project_dir = self.kwargs.get("project_dir")
+                if project_dir:
+                    try:
+                        from core.artifacts import KIND_HEX_BUILD, ArtifactRegistry
+
+                        registry = ArtifactRegistry.load(Path(project_dir))
+                        for _v in report.get("variants", []):
+                            if _v.get("success") and _v.get("hex_path"):
+                                registry.register_file(
+                                    KIND_HEX_BUILD, _v["hex_path"],
+                                    generator="variant_build",
+                                    mcu=str(_v.get("mcu_type") or ""),
+                                    meta={"variant": _v.get("name", "")})
+                        registry.save()
+                    except Exception:
+                        pass  # реестр — дополнение; файлы и манифесты уже на диске
+                self.result_ready.emit({"type": "build_all_variants", "result": report})
+
+            elif self.action_name == "run_variant":
+                from core.host_runner import run_variant_host
+
+                res = run_variant_host(
+                    self.kwargs.get("source_text", ""),
+                    timeout_s=float(self.kwargs.get("timeout_s", 5.0)),
+                    loop_calls=int(self.kwargs.get("loop_calls", 1)))
+                res["variant"] = self.kwargs.get("variant", "")
+                self.result_ready.emit({"type": "run_variant", "result": res})
+
+            elif self.action_name == "profile_execution":
+                from core.analysis.ir_program import build_ir_program
+                from core.profiler import profile_execution
+
+                _prog = build_ir_program(
+                    self.kwargs.get("raw_asm", ""),
+                    mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
+                    f_cpu=int(self.kwargs.get("f_cpu", 16_000_000)))
+                _prof = profile_execution(
+                    _prog, max_steps=int(self.kwargs.get("max_steps", 20000)))
+                self.result_ready.emit({"type": "profile_execution", "result": _prof})
 
             elif self.action_name == "simulide_inventory":
                 import json
@@ -463,6 +518,8 @@ class PipelineWorker(QThread):
                 self.result_ready.emit({"type": "arduino_compile", "result": res})
 
         except Exception as e:
+            logging.getLogger(__name__).exception(
+                "PipelineWorker action=%s failed", self.action_name)
             self.error.emit(str(e))
 
     def _run_arduino_pipeline(self) -> None:
@@ -543,8 +600,8 @@ class PipelineWorker(QThread):
             ino_code = sketch.ino_code or ""
             status = sketch.status
             problems = list(sketch.problems)
-            # Главный .ino — готовый скетч из тел треков (setup/loop/ISR,
-            # план v2 §5), а не evidence-заглушка с TODO: заглушка остаётся
+            # Главный .ino — готовый скетч из тел треков (setup/loop/ISR),
+            # а не evidence-заглушка с TODO: заглушка остаётся
             # только если собрать готовый не из чего. Источник тел — merged
             # после DREAD (как в конвейере); без DREAD в среде — эвристика.
             # native.cpp по-прежнему из emit_sketch (вкладка native.cpp).

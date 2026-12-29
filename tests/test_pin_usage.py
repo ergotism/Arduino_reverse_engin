@@ -159,7 +159,9 @@ def test_cpp_from_ir_gets_the_pin_list_without_asking_twice(window):
     _wait(window)
     text = window.cpp_editor.toPlainText()
     assert text.startswith(PIN_BLOCK_BEGIN) and "D13 / LED_BUILTIN (PB5)" in text
-    assert "ISR(__vector_7)" in _code_after_block(text)
+    # ISR-тело вектора 7 на месте; трековые эмиттеры именуют его
+    # ISR_TIMER2_COMPA (старый генератор писал ISR(__vector_7)).
+    assert "ISR_TIMER2_COMPA" in _code_after_block(text)
 
     # Тот же код со списком пинов — не «чужие правки»: ни вопроса, ни копии.
     with patch.object(QMessageBox, "question") as ask:

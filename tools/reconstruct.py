@@ -45,15 +45,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--build-sketch", action="store_true",
                         help="собрать скетч локальным arduino-cli после генерации")
     parser.add_argument("--mode", choices=["strict", "heuristic", "parallel"], default="parallel",
-                        help="треки плана v2: strict / heuristic / parallel (по умолчанию)")
+                        help="треки C++: strict / heuristic / parallel (по умолчанию)")
     parser.add_argument("--no-pseudo-c", action="store_true", help="не генерировать pseudo.c")
-    parser.add_argument("--no-smt", action="store_true", help="не запускать SMT-проверку блоков (S3)")
+    parser.add_argument("--no-smt", action="store_true", help="не запускать SMT-проверку блоков")
     parser.add_argument("--smt-timeout-ms", type=int, default=5000,
                         help="таймаут SMT на блок, мс")
     parser.add_argument("--no-dread", action="store_true",
                         help="не запускать DREAD (лестница замен + хост-дифференциал + мутации)")
     parser.add_argument("--no-ready-sketch", action="store_true",
-                        help="не собирать готовый скетч (S5) из merged-тел")
+                        help="не собирать готовый скетч из merged-тел")
+    parser.add_argument("--no-address-map", action="store_true",
+                        help="не собирать карту адресов (адреса оригинала -> треки и вердикты)")
     parser.add_argument("--full-code", action="store_true",
                         help="не отфильтровывать код: тела ядра Arduino, библиотек "
                              "и загрузчика остаются в C++-треках и скетче")
@@ -95,6 +97,7 @@ def main(argv: list[str] | None = None) -> int:
         smt_timeout_ms=args.smt_timeout_ms,
         run_dread=not args.no_dread,
         make_ready_sketch=not args.no_ready_sketch,
+        run_address_map=not args.no_address_map,
         user_only=not args.full_code,
         original_hex=original_hex,
     )

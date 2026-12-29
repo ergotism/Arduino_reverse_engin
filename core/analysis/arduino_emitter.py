@@ -1,7 +1,7 @@
 # core/analysis/arduino_emitter.py
-"""Arduino-emitter: EvidenceBundle -> `.ino` (+ native `.cpp` рядом), реформа R3.
+"""Arduino-emitter: EvidenceBundle -> `.ino` (+ native `.cpp` рядом).
 
-Жёсткие правила (план §9, fail-closed):
+Жёсткие правила (fail-closed):
 - API-вызовы генерируются **только** по доказанным записям evidence
   (`user/imported/fingerprint/pattern/pin_explorer`). `hint`/`conflict` —
   никогда: вместо вызова в коде остаётся `TODO` с адресом и причиной.
@@ -9,7 +9,7 @@
   `wrap_without_core=True` (действие пользователя в GUI), и тогда шапка
   честно предупреждает, что поведение чужого `main` не перенесено.
 - Тело `loop()` генератор за пользователя не придумывает: в v1 там `TODO`
-  со списком адресов функций (с native-статусами из §8-лифтера, где доступны)
+  со списком адресов функций (с native-статусами лифтера, где доступны)
   и указанием IR/native-артефактов. Поэтому статус почти всегда `PARTIAL` —
   это кандидат для доработки и проверки в SimulIDE, а не «готовый скетч».
 - Детерминированность: в теле кода нет временных меток; метки — только
@@ -176,7 +176,7 @@ def emit_sketch(
                             "why": f"обработчик {vector.get('handler')} не перенесён генератором",
                             "sites": [vector.get("handler")]})
 
-    # --- Доказанные вызовы волн 2–3 в loop(): только с доказанными аргументами -------
+    # --- Доказанные вызовы регистровых детекторов в loop(): только с доказанными аргументами -------
     proven_loop_lines: list[str] = []
     for call in generating:
         api = call.get("api")
@@ -273,7 +273,7 @@ def emit_sketch(
         "// TODO: тело loop() не восстановлено генератором автоматически.",
         "// Логика прошивки — в IR-скелете и native.cpp по адресам функций:",
     ]
-    # Недоказанное волн 2–3 называем явно, но вызовы из него не генерируем.
+    # Недоказанное регистровыми детекторами называем явно, но вызовы из него не генерируем.
     wave_todo = [
         f"// TODO ({item.get('wave')}): {item.get('what')} — {str(item.get('why') or '')[:150]}"
         for item in unsupported if item.get("wave")
@@ -433,7 +433,7 @@ def emit_sketch(
     if isr_lines:
         native_lines += isr_lines + [""]
 
-    # --- Native C++ lifter (§8): доказуемые функции — телами, остальные —
+    # --- Native C++ lifter: доказуемые функции — телами, остальные —
     # комментариями fallback с причиной; статусы пишем в evidence.
     # (lifted уже посчитан выше для аннотации loop().)
     if lifted is not None:

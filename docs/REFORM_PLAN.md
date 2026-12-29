@@ -53,28 +53,27 @@ original.hex ─► firmware.asm ─► IR ─► evidence.json ─┬─► ske
 
 | Шаг | Содержание | Статус |
 |---|---|---|
-| R0 | Этот план; аудит; дисциплина статусов | ✅ документ |
-| R1 | Фундамент: реестр артефактов + происхождение + `STALE`; `ArduinoCliCompiler` (офлайн, без сетевых команд), FQBN в пресетах, ключи конфига, «доктор» тулчейна | ✅ код+тесты |
-| R2 | EvidenceBundle (доказательства до кода): плата, Arduino Core, API по паттернам/pin-анализу/сигнатурам, baud из UBRR, конфликты → `unknown`; GUI «Arduino: офлайн-анализ» | ✅ код+тесты (волна 1) |
-| R3 | Arduino-emitter: отдельный артефакт `.ino` + `native.cpp` рядом; только доказанные вызовы, остальное — `TODO` с адресами и статус `PARTIAL`; отдельная вкладка «Arduino», сборка скетча кнопкой | ✅ код+тесты (волна 1) |
-| R4 | Последовательный конвейер реконструкции: ASM round-trip → статика → пины → evidence → генерация → сборка → отчёт; headless CLI `tools/reconstruct.py` и кнопка в GUI; реестр артефактов проекта | ✅ код+тесты |
-| R5 | Отладчик и системный монитор: ядро `core/debugger.py` (breakpoints, step/step-over/step-out, call stack, watch, coverage ветвей) поверх `avr_executor`; `core/system_monitor.py` (снапшоты регистров/флагов/SP/PC/памяти, история, diff); док «Отладка и монитор» в GUI | ✅ ядро+GUI-оболочка |
-| R6 | Графы как виды одного графа: `core/analysis/flow_graphs.py` — граф вызовов с корнями прерываний, граф прерываний (вектор→обработчик→вызовы), блок-схема функции (базовые блоки CFG); переключение режимов в существующем `GraphWidget` | ✅ код+тесты |
-| R7 | SimulIDE-мастер для скетча: сценарий из evidence (каналы/входы/UART только из конкретной схемы пользователя), same-HEX контроль, отчёт в реестр артефактов. Расширение каталога API (волна 2–3: `pulseIn/shiftOut/tone`, `Wire/SPI/EEPROM/Servo`) пробами | ✅ код+тесты; живой прогон на managed-SimulIDE — env-gated `tests/test_simulide_e2e.py` у пользователя (`docs/simulide_e2e_test.md`), в CI честный skip/`NOT_VERIFIED` |
-| R8 | Волны API 2–3 по регистрам (PR-6): `SPI.begin/transfer`, `Wire.begin/setClock`, `EEPROM.read/write` — pattern-детекторы с генерацией при доказанных аргументах; `tone` (hint), `Servo`/`attachInterrupt` (fingerprint) — без генерации вызовов. `pulseIn/shiftOut/shiftIn/SoftwareSerial` — компиляторные пробы по §7.1: инструмент `tools/build_arduino_api_catalog.py` + CI; каталог собран настоящим тулчейном в CI (run 52325773243, артефакт), рантайм-детектор каталога с генерацией доказанных вызовов реализован (`tests/test_api_catalog_detector.py`), каталог в репозитории (`core/analysis/arduino_catalog.json`; см. docs/new_api_waves_2_3.md, docs/new_arduino_api_probes.md) | ✅ код+тесты; каталог в репозитории |
+| Этот план; аудит; дисциплина статусов | ✅ документ |
+| Фундамент: реестр артефактов + происхождение + `STALE`; `ArduinoCliCompiler` (офлайн, без сетевых команд), FQBN в пресетах, ключи конфига, «доктор» тулчейна | ✅ код+тесты |
+| EvidenceBundle (доказательства до кода): плата, Arduino Core, API по паттернам/pin-анализу/сигнатурам, baud из UBRR, конфликты → `unknown`; GUI «Arduino: офлайн-анализ» | ✅ код+тесты |
+| Arduino-emitter: отдельный артефакт `.ino` + `native.cpp` рядом; только доказанные вызовы, остальное — `TODO` с адресами и статус `PARTIAL`; отдельная вкладка «Arduino», сборка скетча кнопкой | ✅ код+тесты |
+| Последовательный конвейер реконструкции: ASM round-trip → статика → пины → evidence → генерация → сборка → отчёт; headless CLI `tools/reconstruct.py` и кнопка в GUI; реестр артефактов проекта | ✅ код+тесты |
+| Отладчик и системный монитор: ядро `core/debugger.py` (breakpoints, step/step-over/step-out, call stack, watch, coverage ветвей) поверх `avr_executor`; `core/system_monitor.py` (снапшоты регистров/флагов/SP/PC/памяти, история, diff); док «Отладка и монитор» в GUI | ✅ ядро+GUI-оболочка |
+| Графы как виды одного графа: `core/analysis/flow_graphs.py` — граф вызовов с корнями прерываний, граф прерываний (вектор→обработчик→вызовы), блок-схема функции (базовые блоки CFG); переключение режимов в существующем `GraphWidget` | ✅ код+тесты |
+| SimulIDE-мастер для скетча: сценарий из evidence (каналы/входы/UART только из конкретной схемы пользователя), same-HEX контроль, отчёт в реестр артефактов. Расширение каталога API (`pulseIn/shiftOut/tone`, `Wire/SPI/EEPROM/Servo`) пробами | ✅ код+тесты; живой прогон на managed-SimulIDE — env-gated `tests/test_simulide_e2e.py` у пользователя (`docs/simulide_e2e_test.md`), в CI честный skip/`NOT_VERIFIED` |
+| Детекторы API по регистрам: `SPI.begin/transfer`, `Wire.begin/setClock`, `EEPROM.read/write` — pattern-детекторы с генерацией при доказанных аргументах; `tone` (hint), `Servo`/`attachInterrupt` (fingerprint) — без генерации вызовов. `pulseIn/shiftOut/shiftIn/SoftwareSerial` — компиляторные пробы по «Метод probe-скетч → отпечаток»: инструмент `tools/build_arduino_api_catalog.py` + CI; каталог собран настоящим тулчейном в CI (run 52325773243, артефакт), рантайм-детектор каталога с генерацией доказанных вызовов реализован (`tests/test_api_catalog_detector.py`), каталог в репозитории (`core/analysis/arduino_catalog.json`; см. docs/arduino_api_detectors.md, docs/arduino_api_catalog.md) | ✅ код+тесты; каталог в репозитории |
 
-Native C++ lifter (`ir_native_cpp.py` по плану §8) — готов по фикстурам
-§8.1–8.4: классификация `native_ok | native_partial | fallback_ir` с гейтами
-§8.3 (ISR/reset/рекурсия/косвенные вызовы/указатели/timed-регистры),
+Native C++ lifter (`ir_native_cpp.py` по плану «Native C++ lifter») — готов по фикстурам раздела «Native C++ lifter»: классификация `native_ok | native_partial | fallback_ir` с гейтами
+полноты (ISR/reset/рекурсия/косвенные вызовы/указатели/timed-регистры),
 именованные живые интервалы (SSA-подобное версионирование, join-переменные,
 флаг переноса `_C`), структурирование CFG (do-while/while/if-else/if-skip/for),
 goto-блокы с доказуемыми условиями по образцу cp/cpi/tst, push/pop-стек,
 SRAM-глобалы, именованные SFR, switch по таблице переходов с доказанной
 диспетчеризацией (inline и `__tablejump2__`); статусы — в evidence и в
 native.cpp, лифт компилируется (host g++, тест). Осталось точечно: `fmul*`/`des`
-и прочие флаг-операции — TODO. Компиляторные пробы §7.1 для
+и прочие флаг-операции — TODO. Компиляторные пробы «Метод probe-скетч → отпечаток» для
 pulseIn/shiftOut/shiftIn/SoftwareSerial — собраны CI, каталог в репозитории,
-детектор активен (R8-строка выше). Никакого «универсального декомпилятора»
+детектор активен (строка выше). Никакого «универсального декомпилятора»
 не обещается.
 
 ## 4. Маршрут пользователя (целевая простота)

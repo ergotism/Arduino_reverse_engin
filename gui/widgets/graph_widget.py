@@ -38,6 +38,7 @@ from core.analysis.call_graph import (
     filter_call_graph_neighborhood,
 )
 from gui.theme_manager import get_editor_palette
+from core.i18n import tr
 
 
 class _GraphView(QGraphicsView):
@@ -290,7 +291,7 @@ class GraphWidget(QWidget):
         self._on_controls_changed()
 
     def _ir_program(self):
-        """IR-программа для режимов реформы R6 (кэш по ASM+MCU)."""
+        """IR-программа для IR-режимов графа (кэш по ASM+MCU)."""
         cache_key = (hash(self._raw_asm or ""), str(getattr(self._db, "mcu_type", "") or ""))
         if getattr(self, "_ir_cache_key", None) == cache_key:
             return getattr(self, "_ir_cache_program", None)
@@ -347,7 +348,7 @@ class GraphWidget(QWidget):
         self.fit_graph()
 
     def _ir_graph(self, mode: str, target: str) -> GraphData:
-        """Режимы R6 из IR-программы; пустой граф с честным статусом при недоступности."""
+        """IR-режимы из IR-программы; пустой граф с честным статусом при недоступности."""
         program = self._ir_program()
         if program is None:
             self.lbl_status.setText("IR недоступна: нужен ASM AVR и профиль из AnalysisDB.")
@@ -691,7 +692,7 @@ class GraphWidget(QWidget):
         try:
             Path(path).write_text(self._current_graph.to_dot(), encoding="utf-8")
         except OSError as exc:
-            QMessageBox.critical(self, "Ошибка сохранения DOT", str(exc))
+            QMessageBox.critical(self, tr("title_dot_save_error"), str(exc))
 
     def export_png(self) -> None:
         if not self._current_graph.nodes:
@@ -711,4 +712,4 @@ class GraphWidget(QWidget):
         finally:
             painter.end()
         if not img.save(path, "PNG"):
-            QMessageBox.critical(self, "Ошибка сохранения PNG", f"Не удалось сохранить {path}")
+            QMessageBox.critical(self, tr("title_png_save_error"), tr("msg_save_failed_named").format(path))

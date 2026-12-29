@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 
 from core.git_tracker import ProjectGitTracker
 from gui.widgets.git_widget import GitWidget
+from core.i18n import tr
 
 _GIT_CMD_TIMEOUT_SEC = 30
 _BLOCKED_BACKUP_SUBCMDS = frozenset({"add", "rm", "mv", "checkout", "restore", "reset", "clean"})
@@ -311,11 +312,11 @@ class GitTerminalDialog(QDialog):
 
     def _open_external(self) -> None:
         if not self._project_dir or not self._project_dir.is_dir():
-            QMessageBox.warning(self, "Терминал Git", "Сначала откройте проект.")
+            QMessageBox.warning(self, tr("btn_git_terminal"), tr("msg_open_project_first"))
             return
         ok, msg = launch_external_terminal(self._project_dir)
         if not ok:
-            QMessageBox.information(self, "Внешний терминал", msg)
+            QMessageBox.information(self, tr("title_external_terminal"), msg)
         else:
             self.output.appendPlainText(f"[info] Открыт внешний терминал ({msg}) в {self._project_dir}\n")
 
@@ -428,8 +429,8 @@ class GitWindow(QDialog):
 
     def open_external_terminal(self) -> None:
         if not self._project_dir or not self._project_dir.is_dir():
-            QMessageBox.warning(self, "Git", "Сначала откройте проект.")
+            QMessageBox.warning(self, "Git", tr("msg_open_project_first"))
             return
         ok, msg = launch_external_terminal(self._project_dir)
         if not ok:
-            QMessageBox.information(self, "Внешний терминал", msg)
+            QMessageBox.information(self, tr("title_external_terminal"), msg)

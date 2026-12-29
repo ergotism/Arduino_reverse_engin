@@ -1,5 +1,5 @@
 # core/analysis/heuristic_cpp.py
-"""S2 (план v2): эвристический трек — полная программа любой ценой, честно.
+"""Эвристический трек: полная программа любой ценой, честно.
 
 Строгий лифтер (`ir_native_cpp`) отказывается лифтить недоказуемое
 (fallback_ir / native_partial с TODO). Эвристический движок собирает из
@@ -338,7 +338,7 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
     result.translit_prototypes = dict(translit_prototype_by_entry)
 
     lines = [
-        "// Эвристический C++-трек (план v2 §S2): полная программа из того же IR.",
+        "// Эвристический C++-трек: полная программа из того же IR.",
         HEURISTIC_MARKER,
         "// UNVERIFIED: полнота не есть доказательство. Доказанные тела — strict_lift;",
         "// fallback/partial досочены транслитерацией (GUESS sem_transliteration).",

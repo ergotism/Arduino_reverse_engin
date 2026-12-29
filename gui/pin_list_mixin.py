@@ -1,6 +1,8 @@
 """Список пинов в начале C++: анализ идёт в фоне по текущему ASM."""
 from __future__ import annotations
 
+from datetime import datetime
+
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QMessageBox
 
@@ -35,6 +37,43 @@ class PinListMixin:
 
     def _pins_supported(self) -> bool:
         return (get_mcu_profile(self.current_mcu) or {}).get("architecture") == "avr"
+
+    def action_generate_cpp_from_ir(self) -> None:
+        """C++ из IR в основной (legacy) редактор + фоновый список пинов.
+
+        Совместимая точка входа прежнего потока «IR → cpp_editor»: треки
+        strict/heuristic пишут в свои редакторы, а этот метод сохраняет
+        семантику основного редактора — замена пользовательского кода
+        только с вопросом и бэкапом `reconstructed_before_ir_*.cpp`;
+        неудачная запись копии оставляет редактор как есть.
+        """
+        program = self._dual_track_program()
+        if program is None:
+            return
+        from core.analysis.heuristic_cpp import build_heuristic_cpp
+        from core.analysis.readable_cpp import readable_cpp_code
+
+        code = readable_cpp_code(
+            build_heuristic_cpp(program, f_cpu=self.current_f_cpu).code)
+        current = self.cpp_editor.toPlainText()
+        if current.strip() and self._without_inserted_pins(current).strip() != code.strip():
+            answer = QMessageBox.question(
+                self, tr("title_generate_cpp_ir"),
+                tr("msg_replace_cpp_ir").format(hint=self._cpp_backup_hint("ir")))
+            if answer != QMessageBox.StandardButton.Yes:
+                return
+            if self.current_project_dir:
+                stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+                try:
+                    self.pm.save_reconstructed_cpp(
+                        current, f"reconstructed_before_ir_{stamp}.cpp")
+                except (OSError, RuntimeError) as exc:
+                    QMessageBox.warning(
+                        self, tr("title_generate_cpp_ir"),
+                        tr("msg_backup_save_failed").format(exc))
+                    return
+        self.cpp_editor.setPlainText(code)
+        self._request_pin_list(save=True)
 
     def _request_pin_list(self, *, note: str = "", save: bool = False) -> None:
         """Вызывается после замены C++. Идущая фоновая задача сначала завершится.

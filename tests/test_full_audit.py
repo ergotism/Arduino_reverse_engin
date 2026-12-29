@@ -343,7 +343,8 @@ def audit_emulator_and_verifier(work_dir: Path) -> None:
 def audit_serial_client() -> None:
     section("7. Аудит SerialClient (UART / COM)")
     try:
-        from core.terminal.serial_client import SerialClient, SerialConfig
+        from core.terminal.serial_transport import SerialConfig  # noqa: F401
+        from gui.widgets.serial_client import SerialClient
         ports = SerialClient.list_available_ports()
         add("PASS", "serial", f"list_available_ports() работает (портов: {len(ports)})")
         c = SerialClient()

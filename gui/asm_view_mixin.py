@@ -15,6 +15,7 @@ from core.analysis.code_tools import (
 )
 from core.config_manager import config
 from gui.widgets.xrefs_dialog import XrefsDialog
+from core.i18n import tr
 
 
 class AsmViewMixin:
@@ -321,7 +322,7 @@ class AsmViewMixin:
                     layer="user",
                 )
         except Exception as exc:
-            QMessageBox.warning(self, "Ошибка переименования", str(exc))
+            QMessageBox.warning(self, tr("title_rename_error"), str(exc))
             return
         self._persist_analysis_db()
         self._refresh_analysis_views()
@@ -385,8 +386,7 @@ class AsmViewMixin:
             QMessageBox.information(
                 self,
                 "Xrefs",
-                f"Входящих ссылок на {disp or target_addr} ({target_addr}) не найдено.\n"
-                "(Если автоанализ ещё не запускался — нажмите «Автоанализ (без AI)».)",
+                tr("msg_xrefs_not_found").format(disp or target_addr, target_addr),
             )
             return
         dlg = XrefsDialog(disp or target_addr, target_addr, xrefs, parent=self)
@@ -418,7 +418,7 @@ class AsmViewMixin:
     def _asm_decompile_at_cursor(self) -> None:
         orig_fw = self.pm.get_original_firmware_path() if self.current_project_dir else None
         if orig_fw is None or not orig_fw.is_file():
-            QMessageBox.warning(self, "Внимание", "Сначала откройте проект с оригинальной прошивкой.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_open_project_with_firmware"))
             return
         kind, key, _ = self._resolve_symbol_at_asm_cursor()
         addr_hex = None
@@ -442,7 +442,7 @@ class AsmViewMixin:
     def action_export_renamed_asm(self) -> None:
         raw = self._get_raw_asm()
         if not raw.strip():
-            QMessageBox.warning(self, "Внимание", "Нет ASM для экспорта.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_no_asm_to_export"))
             return
         rendered = self._render_asm_overlay(raw) if self._overlay_enabled else self.analysis_db.export_renamed_asm(raw)[0]
         default_dir = str(self.current_project_dir) if self.current_project_dir else ""
@@ -458,4 +458,4 @@ class AsmViewMixin:
             Path(out_path).write_text(rendered, encoding="utf-8")
             self.statusBar().showMessage(f"ASM экспортирован: {out_path}")
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка экспорта", str(exc))
+            QMessageBox.critical(self, tr("title_export_error"), str(exc))

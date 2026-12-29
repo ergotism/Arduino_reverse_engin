@@ -49,6 +49,7 @@ from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.asm_view_mixin import AsmViewMixin
 from gui.icons import create_app_icon
 from gui.ir_tabs_mixin import ASM_SKELETON_TAB, IR_SKELETON_TAB, IrTabsMixin
+from gui.menu_builder import build_menus
 from gui.widgets.project_files import ProjectFilesDock
 from gui.pin_list_mixin import PinListMixin
 from gui.pipeline_worker import PipelineWorker
@@ -60,6 +61,8 @@ from gui.widgets.dump_mcu_dialog import DumpMcuDialog
 from gui.widgets.firmware_diff_dialog import FirmwareDiffDialog
 from gui.widgets.flash_mcu_dialog import FlashMcuDialog
 from gui.widgets.git_window import GitWindow
+from gui.widgets.problems_dock import ProblemsDockWidget
+from gui.widgets.terminal_dock import TerminalDockWidget
 from gui.widgets.debug_monitor_dock import DebugMonitorDockWidget
 from gui.widgets.graph_widget import GraphWidget
 from gui.widgets.help_dialog import HelpDialog
@@ -194,108 +197,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         )
 
     def _init_menu(self):
-        menu = self.menuBar()
-
-        self.file_menu = menu.addMenu(tr("menu_file"))
-        self.act_m_new = self.file_menu.addAction(tr("btn_new_project"), self.action_new_project)
-        self.act_m_open_proj = self.file_menu.addAction(tr("btn_open_project"), self.action_open_project)
-        self.act_m_open_hex = self.file_menu.addAction(tr("btn_open_hex"), self.action_open_hex)
-        self.act_m_dump = self.file_menu.addAction(tr("btn_dump_mcu"), self.action_dump_mcu)
-        self.act_m_flash = self.file_menu.addAction(tr("btn_flash_mcu"), self.action_flash_mcu)
-        self.file_menu.addSeparator()
-        self.act_m_exit = self.file_menu.addAction(tr("menu_exit"), self.close)
-
-        self.edit_menu = menu.addMenu(tr("menu_edit"))
-        self.act_m_undo = self.edit_menu.addAction(tr("btn_undo_analysis"), self.action_undo_analysis)
-        self.act_m_undo.setShortcut(QKeySequence("Ctrl+Alt+Z"))
-        self.act_m_undo.setEnabled(False)
-        self.act_m_redo = self.edit_menu.addAction(tr("btn_redo_analysis"), self.action_redo_analysis)
-        self.act_m_redo.setShortcut(QKeySequence("Ctrl+Alt+Y"))
-        self.act_m_redo.setEnabled(False)
-        self.edit_menu.addSeparator()
-        self.act_m_find = self.edit_menu.addAction("Найти в редакторе", lambda: self._open_active_find(False))
-        self.act_m_replace = self.edit_menu.addAction("Найти и заменить (C++)", lambda: self._open_active_find(True))
-        self.act_m_goto = self.edit_menu.addAction("Перейти к строке / адресу...", self._open_active_goto)
-        self.edit_menu.addSeparator()
-        self.act_m_clear_auto = self.edit_menu.addAction(tr("btn_clear_auto"), self.action_clear_auto_layer)
-
-        self.tools_menu = menu.addMenu(tr("menu_tools"))
-        self.act_m_disasm = self.tools_menu.addAction(tr("btn_disasm_verify"), self.action_disasm_verify)
-        self.act_m_static = self.tools_menu.addAction(tr("btn_static_analyze"), self.action_static_analyze)
-        self.act_m_reachability = self.tools_menu.addAction(
-            "Область достижимости ASM…", self.action_analyze_reachability
-        )
-        self.act_m_build_skeletons = self.tools_menu.addAction(
-            tr("menu_build_skeletons"), lambda: self.action_build_skeletons()
-        )
-        self.act_m_build_ir_skeleton = self.tools_menu.addAction(
-            tr("act_ir_skeleton"), lambda: self.action_build_skeletons(IR_SKELETON_TAB)
-        )
-        self.act_m_arduino_evidence = self.tools_menu.addAction(
-            tr("menu_arduino_evidence"), self.action_arduino_evidence)
-        self.act_m_arduino_generate = self.tools_menu.addAction(
-            tr("menu_arduino_generate"), self.action_arduino_generate)
-        self.act_m_arduino_compile = self.tools_menu.addAction(
-            tr("menu_arduino_compile"), self.action_arduino_compile)
-        self.act_m_auto_reconstruct = self.tools_menu.addAction(
-            tr("menu_auto_reconstruct"), self.action_auto_reconstruct)
-        self.tools_menu.addSeparator()
-        self.act_m_list_pins = self.tools_menu.addAction(tr("menu_list_pins"), self.action_list_pins)
-        self.act_m_reasm = self.tools_menu.addAction(tr("btn_reasm_verify"), self.action_reasm_verify)
-        self.act_m_ai = self.tools_menu.addAction(tr("btn_ai_reconstruct"), self.action_ai_reconstruct)
-        self.act_m_compile = self.tools_menu.addAction(tr("btn_compile_cpp"), self.action_compile_cpp)
-        self.act_m_syntax = self.tools_menu.addAction(tr("btn_check_syntax"), self.action_check_cpp_syntax)
-        self.act_m_verify_io = self.tools_menu.addAction(tr("btn_verify_io"), self.action_verify_io)
-        self.act_m_simulide = self.tools_menu.addAction("Открыть HEX в SimulIDE…", self.action_run_simulide)
-        self.act_m_simulide_inventory = self.tools_menu.addAction("Показать конфигурацию схемы SimulIDE…", self.action_show_simulide_mcus)
-        self.act_m_simulide_select = self.tools_menu.addAction("Выбрать другую схему SimulIDE…", self.action_select_simulide_circuit)
-        self.act_m_simulide_compare = self.tools_menu.addAction("Подготовить схемы для сравнения в SimulIDE…", self.action_compare_simulide)
-        self.act_m_simulide_traces = self.tools_menu.addAction("Сравнить цифровые трассы (CSV)…", self.action_compare_simulide_traces)
-        self.act_m_simulide_vcd = self.tools_menu.addAction("Сравнить каналы SimulIDE (VCD)…", self.action_compare_simulide_vcd)
-        self.act_m_simulide_auto = self.tools_menu.addAction("Автотест I/O (управляемая SimulIDE)…", self.action_auto_verify_simulide)
-        self.act_m_simulide_auto_edit = self.tools_menu.addAction(
-            "Изменить сценарий I/O и запустить…", lambda: self.action_auto_verify_simulide(edit=True))
-        self.act_m_simulide_sketch = self.tools_menu.addAction(
-            tr("menu_arduino_simulide_sketch"), self.action_verify_sketch_simulide)
-        self.tools_menu.addSeparator()
-        self.act_m_import_sym = self.tools_menu.addAction(tr("btn_import_symbols"), self.action_import_symbols)
-        self.act_m_load_desc = self.tools_menu.addAction(tr("btn_load_device_desc"), self.action_load_device_desc)
-        self.act_m_load_sigs = self.tools_menu.addAction(tr("btn_load_signatures"), self.action_load_signatures)
-        self.act_m_fw_diff = self.tools_menu.addAction(tr("btn_firmware_diff"), self.action_firmware_diff)
-        self.act_m_rizin_import = self.tools_menu.addAction(tr("btn_rizin_import"), self.action_rizin_import)
-        self.tools_menu.addSeparator()
-        self.act_m_git = self.tools_menu.addAction(tr("btn_open_git"), self.action_open_git_window)
-        self.act_m_git.setShortcut(QKeySequence("Ctrl+Shift+G"))
-        self.act_m_git_term = self.tools_menu.addAction(tr("btn_git_terminal"), self.action_open_git_terminal)
-
-        # Смена проекта во время фоновой задачи записала бы её результат не в тот проект.
-        self._pipeline_actions.extend([
-            self.act_m_new,
-            self.act_m_open_proj,
-            self.act_m_open_hex,
-            self.act_m_dump,
-            self.act_m_flash,
-            self.act_m_disasm,
-            self.act_m_static,
-            self.act_m_list_pins,
-            self.act_m_reasm,
-            self.act_m_ai,
-            self.act_m_compile,
-            self.act_m_syntax,
-            self.act_m_verify_io,
-            self.act_m_simulide,
-            self.act_m_simulide_inventory,
-            self.act_m_simulide_select,
-            self.act_m_simulide_compare,
-            self.act_m_simulide_traces,
-            self.act_m_simulide_vcd,
-            self.act_m_simulide_auto,
-            self.act_m_simulide_auto_edit,
-            self.act_m_simulide_sketch,
-        ])
-
-        self.act_m_settings = menu.addAction(tr("menu_settings"), self.open_settings)
-        self.act_m_help = menu.addAction(tr("menu_help"), self.open_help)
+        build_menus(self)
 
     def _init_ui(self):
         theme_name = normalize_theme_name(str(config.get("theme", "dark")))
@@ -505,6 +407,20 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.serial_dock = self.dock_terminal
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_terminal)
 
+        self.dock_cmd_terminal = TerminalDockWidget(self, theme_name=theme_name)
+        self.dock_cmd_terminal.setWindowTitle(tr("dock_cmd_terminal"))
+        self.dock_cmd_terminal.setObjectName("dock_cmd_terminal")
+        self.addDockWidget(
+            Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_cmd_terminal)
+        self.dock_cmd_terminal.hide()
+
+        self.problems_dock = ProblemsDockWidget(self)
+        self.addDockWidget(
+            Qt.DockWidgetArea.BottomDockWidgetArea, self.problems_dock)
+        self.problems_dock.hide()
+        self.problems_dock.goto_requested.connect(self._goto_problem)
+        self._connect_problems_editor_signals()
+
         self.ai_dock = AIDockWidget(self, theme_name=theme_name)
         self.ai_dock.run_agent_requested.connect(self._on_dock_run_agent)
         self.ai_dock.stop_agent_requested.connect(self.action_stop_agent)
@@ -575,6 +491,28 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.btn_toggle_terminal.clicked.connect(self._toggle_terminal_dock)
         toolbar.addWidget(self.btn_toggle_terminal)
 
+        self.btn_toggle_cmd_terminal = QPushButton(">_")
+        self.btn_toggle_cmd_terminal.setObjectName("dockToggleBtn")
+        self.btn_toggle_cmd_terminal.setToolTip(tr("dock_cmd_terminal"))
+        self.btn_toggle_cmd_terminal.setFixedSize(26, 26)
+        self.btn_toggle_cmd_terminal.setCheckable(True)
+        self.btn_toggle_cmd_terminal.setChecked(False)
+        self.btn_toggle_cmd_terminal.clicked.connect(self._toggle_cmd_terminal_dock)
+        toolbar.addWidget(self.btn_toggle_cmd_terminal)
+        self.dock_cmd_terminal.visibilityChanged.connect(
+            self.btn_toggle_cmd_terminal.setChecked)
+
+        self.btn_toggle_problems = QPushButton("⚠")
+        self.btn_toggle_problems.setObjectName("dockToggleBtn")
+        self.btn_toggle_problems.setToolTip(tr("dock_problems"))
+        self.btn_toggle_problems.setFixedSize(26, 26)
+        self.btn_toggle_problems.setCheckable(True)
+        self.btn_toggle_problems.setChecked(False)
+        self.btn_toggle_problems.clicked.connect(self._toggle_problems_dock)
+        toolbar.addWidget(self.btn_toggle_problems)
+        self.problems_dock.visibilityChanged.connect(
+            self.btn_toggle_problems.setChecked)
+
         self.btn_toggle_ai = QPushButton("🧠")
         self.btn_toggle_ai.setObjectName("dockToggleBtn")
         self.btn_toggle_ai.setToolTip(tr("dock_ai"))
@@ -606,6 +544,15 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_disasm.setToolTip(tr("btn_disasm_verify"))
         self.act_t_compile = toolbar_pipe.addAction(tr("tbtn_compile"), self.action_compile_cpp)
         self.act_t_compile.setToolTip(tr("btn_compile_cpp"))
+        self.act_t_compile_current = toolbar_pipe.addAction(
+            tr("tbtn_compile_current"), self.action_compile_current_variant)
+        self.act_t_compile_current.setToolTip(tr("tip_compile_current"))
+        self.act_t_build_all = toolbar_pipe.addAction(
+            tr("tbtn_compile_all"), self.action_build_all_variants)
+        self.act_t_build_all.setToolTip(tr("tip_compile_all_variants"))
+        self.act_t_run_variant = toolbar_pipe.addAction(
+            tr("tbtn_run"), self.action_run_current_variant)
+        self.act_t_run_variant.setToolTip(tr("tip_run_variant"))
         self.act_t_verify_io = toolbar_pipe.addAction(tr("tbtn_verify_io"), self.action_verify_io)
         self.act_t_verify_io.setToolTip(tr("btn_verify_io"))
         # Создание скелетов и C++ — отдельный ряд тулбара (страницы скелетов
@@ -625,7 +572,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_rizin_skeleton = self.toolbar_generate.addAction(
             tr("tbtn_rizin"), self.action_rizin_import)
         self.act_t_rizin_skeleton.setToolTip(tr("tip_rizin_skeleton"))
-        # Скетч и представления C++ всех трёх треков (план v2) — в нижнем ряду.
+        # Скетч и представления C++ всех трёх треков — в нижнем ряду.
         self.act_t_arduino_generate = self.toolbar_generate.addAction(
             tr("tbtn_arduino"), self.action_arduino_generate)
         self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
@@ -656,6 +603,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_reasm,
             self.act_t_ai,
             self.act_t_compile,
+            self.act_t_compile_current,
+            self.act_t_build_all,
+            self.act_t_run_variant,
             self.act_t_verify_io,
             self.act_t_build_asm_skeleton,
             self.act_t_build_ir_skeleton,
@@ -806,7 +756,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def _report_analysis_db_warning(self) -> None:
         if self.pm.analysis_db_warning:
-            QMessageBox.warning(self, "База анализа", self.pm.analysis_db_warning)
+            QMessageBox.warning(self, tr("title_analysis_db"), self.pm.analysis_db_warning)
 
     def _reset_agent_session(self) -> None:
         self.agent_history = []
@@ -865,24 +815,24 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def action_save_asm(self) -> None:
         if not self.current_project_dir:
-            QMessageBox.warning(self, "Внимание", "Сначала создайте или откройте проект.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_create_or_open_project"))
             return
         try:
             self.pm.save_disasm(self._get_raw_asm())
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка сохранения ASM", str(exc))
+            QMessageBox.critical(self, tr("title_asm_save_error"), str(exc))
             return
         self._auto_commit("Save ASM edits")
         self.statusBar().showMessage("ASM сохранён в проект.")
 
     def action_save_cpp(self) -> None:
         if not self.current_project_dir:
-            QMessageBox.warning(self, "Внимание", "Сначала создайте или откройте проект.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_create_or_open_project"))
             return
         try:
             self.pm.save_reconstructed_cpp(self.cpp_editor.toPlainText())
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка сохранения C++", str(exc))
+            QMessageBox.critical(self, tr("title_cpp_save_error"), str(exc))
             return
         self._auto_commit("Save C++ edits")
         self.statusBar().showMessage("C++ сохранён в проект.")
@@ -948,6 +898,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_ai.setText(tr("btn_ai_reconstruct"))
         self.act_m_compile.setText(tr("btn_compile_cpp"))
         self.act_m_syntax.setText(tr("btn_check_syntax"))
+        self.act_m_compile_current.setText(tr("btn_compile_current"))
+        self.act_m_compile_current.setToolTip(tr("tip_compile_current"))
+        self.act_m_build_all.setText(tr("btn_compile_all_variants"))
+        self.act_m_run_variant.setText(tr("btn_run_variant"))
+        self.act_m_dependencies.setText(tr("btn_dependencies"))
+        self.act_m_profiler.setText(tr("btn_profiler"))
         self.act_m_verify_io.setText(tr("btn_verify_io"))
         self.act_m_import_sym.setText(tr("btn_import_symbols"))
         self.act_m_load_desc.setText(tr("btn_load_device_desc"))
@@ -965,6 +921,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_reasm.setText(tr("tbtn_reasm"))
         self.act_t_ai.setText(tr("tbtn_ai"))
         self.act_t_compile.setText(tr("tbtn_compile"))
+        self.act_t_compile_current.setText(tr("tbtn_compile_current"))
+        self.act_t_compile_current.setToolTip(tr("tip_compile_current"))
+        self.act_t_build_all.setText(tr("tbtn_compile_all"))
+        self.act_t_build_all.setToolTip(tr("tip_compile_all_variants"))
+        self.act_t_run_variant.setText(tr("tbtn_run"))
+        self.act_t_run_variant.setToolTip(tr("tip_run_variant"))
         self.act_t_verify_io.setText(tr("tbtn_verify_io"))
         for _act, _tip_key in ((self.act_t_disasm, "btn_disasm_verify"),
                                (self.act_t_static, "btn_static_analyze"),
@@ -1017,6 +979,10 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_list_pins.setText(tr("menu_list_pins"))
         self.dock_ai.setWindowTitle(tr("dock_ai"))
         self.btn_toggle_terminal.setToolTip(tr("dock_terminal"))
+        self.dock_cmd_terminal.setWindowTitle(tr("dock_cmd_terminal"))
+        self.btn_toggle_cmd_terminal.setToolTip(tr("dock_cmd_terminal"))
+        self.btn_toggle_problems.setToolTip(tr("dock_problems"))
+        self.problems_dock.retranslate_ui()
         self.btn_toggle_ai.setToolTip(tr("dock_ai"))
 
         self.ai_dock.retranslate_ui()
@@ -1033,8 +999,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         if self.worker is not None and self.worker.isRunning():
             QMessageBox.warning(
                 self,
-                "Операция выполняется",
-                "Дождитесь завершения текущей фоновой задачи.",
+                tr("title_op_running"),
+                tr("msg_wait_background_task"),
             )
             return False
 
@@ -1128,7 +1094,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             if config.get("language") != prev_lang:
                 self.retranslate_ui()
 
-            QMessageBox.information(self, "OK", "Настройки применены!")
+            QMessageBox.information(self, "OK", tr("msg_settings_applied"))
 
     def open_help(self):
         dlg = HelpDialog(self)
@@ -1145,7 +1111,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             )
             self.current_mcu = mcu
         except (ValueError, FileExistsError, OSError) as exc:
-            QMessageBox.warning(self, "Не удалось создать проект", str(exc))
+            QMessageBox.warning(self, tr("title_project_create_failed"), str(exc))
             return
 
         prof = get_mcu_profile(self.current_mcu) or {}
@@ -1168,7 +1134,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._select_backend()
         self._update_backend_status_label()
         self.statusBar().showMessage(f"Проект '{name.strip()}' создан ({self.current_mcu}).")
-        QMessageBox.information(self, "Готово", f"{tr('msg_proj_created')}\n{self.current_project_dir}")
+        QMessageBox.information(self, tr("title_done"), f"{tr('msg_proj_created')}\n{self.current_project_dir}")
 
     def action_open_project(self):
         selected = QFileDialog.getExistingDirectory(
@@ -1179,7 +1145,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         try:
             meta = self.pm.open_project(selected)
         except (FileNotFoundError, ValueError, OSError) as exc:
-            QMessageBox.warning(self, "Не удалось открыть проект", str(exc))
+            QMessageBox.warning(self, tr("title_project_open_failed"), str(exc))
             return
 
         self.current_project_dir = self.pm.current_project_dir
@@ -1239,7 +1205,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         try:
             saved_path, sha256 = self.pm.save_original_firmware(Path(file_path))
         except (FileExistsError, FileNotFoundError, ValueError, RuntimeError, OSError) as exc:
-            QMessageBox.warning(self, "Ошибка импорта прошивки", str(exc))
+            QMessageBox.warning(self, tr("title_firmware_import_error"), str(exc))
             return
 
         self.analysis_db.firmware_sha256 = sha256
@@ -1259,26 +1225,24 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         if prof.get("architecture") != "avr":
             QMessageBox.information(
                 self,
-                "Только для AVR",
-                f"Чтение через avrdude поддерживается только для AVR (сейчас выбран {self.current_mcu}). "
-                "Для ARM / RISC-V / ЭБУ импортируйте .HEX или .BIN через «Открыть .HEX / .BIN».",
+                tr("title_avr_only"),
+                tr("msg_avrdude_read_avr_only").format(self.current_mcu),
             )
             return
 
         if self.pm.get_original_firmware_path() is not None:
             QMessageBox.warning(
                 self,
-                "Внимание",
-                "В этом проекте уже сохранён защищённый оригинал прошивки. "
-                "Создайте новый проект для чтения новой платы.",
+                tr("title_attention"),
+                tr("msg_original_already_saved"),
             )
             return
 
         if self.dock_terminal.serial_client.is_connected:
             QMessageBox.warning(
                 self,
-                "Порт занят",
-                "Отключите Serial-терминал перед запуском avrdude, чтобы освободить COM-порт.",
+                tr("title_port_busy"),
+                tr("msg_close_serial_before_avrdude"),
             )
             return
 
@@ -1316,16 +1280,16 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         if prof.get("architecture") != "avr":
             QMessageBox.information(
                 self,
-                "Только для AVR",
-                f"Прошивка через avrdude поддерживается только для AVR (сейчас выбран {self.current_mcu}).",
+                tr("title_avr_only"),
+                tr("msg_avrdude_flash_avr_only").format(self.current_mcu),
             )
             return
 
         if self.dock_terminal.serial_client.is_connected:
             QMessageBox.warning(
                 self,
-                "Порт занят",
-                "Отключите Serial-терминал перед прошивкой, чтобы освободить COM-порт.",
+                tr("title_port_busy"),
+                tr("msg_close_serial_before_flash"),
             )
             return
 
@@ -1366,12 +1330,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def action_disasm_verify(self):
         if not self.current_project_dir:
-            QMessageBox.warning(self, "Внимание", "Сначала создайте проект и откройте HEX/BIN файл.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_create_project_open_hex"))
             return
 
         orig_fw = self.pm.get_original_firmware_path()
         if orig_fw is None:
-            QMessageBox.warning(self, "Внимание", "В проекте не найден оригинал прошивки.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_original_not_found"))
             return
 
         self._select_backend()
@@ -1393,28 +1357,28 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def action_reasm_verify(self):
         if not self.current_project_dir:
-            QMessageBox.warning(self, "Внимание", "Сначала создайте или откройте проект.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_create_or_open_project"))
             return
         if not self.backend.supports_assembly:
             QMessageBox.information(
                 self,
-                "Только чтение",
-                f"Бэкенд '{self.backend.display_name}' не поддерживает обратную сборку.",
+                tr("title_readonly"),
+                tr("msg_backend_no_rebuild").format(self.backend.display_name),
             )
             return
         orig_fw = self.pm.get_original_firmware_path()
         if orig_fw is None:
-            QMessageBox.warning(self, "Внимание", "В проекте не найден оригинал прошивки.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_original_not_found"))
             return
         asm_text = self._get_raw_asm()
         if not asm_text.strip():
-            QMessageBox.warning(self, "Внимание", "Редактор ASM пуст.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_asm_editor_empty"))
             return
 
         try:
             asm_file = self.pm.save_disasm(asm_text)
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка сохранения", str(exc))
+            QMessageBox.critical(self, tr("title_save_error"), str(exc))
             return
 
         reasm_ext = orig_fw.suffix.lower() if orig_fw.suffix.lower() in (".hex", ".ihex", ".ihx", ".bin") else ".bin"
@@ -1436,16 +1400,14 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         if str(config.get("ai_provider", "offline")).strip().lower() == "offline":
             QMessageBox.information(
                 self,
-                "Режим OFFLINE",
-                "Сейчас включён режим без AI (offline).\n\n"
-                "Для работы без сети используйте «Автоанализ (без AI)» и реконструкцию C++ из IR.\n"
-                "Чтобы включить AI-реконструкцию, выберите Ollama или API-провайдера в Настройках → Анализ и AI.",
+                tr("title_offline_mode"),
+                tr("msg_offline_ai_hint"),
             )
             return
         if not self.disasm_meta:
             raw = self._get_raw_asm()
             if not raw.strip():
-                QMessageBox.warning(self, "Внимание", "Сначала выполните дизассемблирование.")
+                QMessageBox.warning(self, tr("title_attention"), tr("msg_disassemble_run_first"))
                 return
             self.disasm_meta = {
                 "asm_text": raw,
@@ -1469,8 +1431,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         if self.cpp_editor.toPlainText().strip():
             answer = QMessageBox.question(
                 self,
-                "Заменить код в редакторе C++?",
-                f"AI-реконструкция заменит код в редакторе C++. {self._cpp_backup_hint('ai')} Продолжить?",
+                tr("title_replace_cpp_code"),
+                tr("msg_ai_replace_continue").format(self._cpp_backup_hint('ai')),
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
@@ -1493,7 +1455,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             return
         raw_asm = self._get_raw_asm()
         if not raw_asm.strip() and not self.analysis_db.functions and self.binary_inspector is None:
-            QMessageBox.warning(self, "Внимание", "Сначала дизассемблируйте прошивку или откройте проект с ASM.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_disassemble_first"))
             return
 
         # Передаём в фоновый поток изолированную копию AnalysisDB (исключаем гонки данных)
@@ -1547,7 +1509,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         try:
             self.analysis_db.promote_symbol(symbol_key, from_layer=None, to_layer="user")
         except KeyError as exc:
-            QMessageBox.information(self, "Подтверждение", str(exc))
+            QMessageBox.information(self, tr("title_confirmation"), str(exc))
             return
         self._persist_analysis_db()
         self._refresh_analysis_views()
@@ -1559,14 +1521,14 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         """Show conservative reachable ASM regions from reset and named ISR roots."""
         raw_asm = self._get_raw_asm()
         if not raw_asm.strip():
-            QMessageBox.information(self, "Область достижимости", "Сначала загрузите или дизассемблируйте прошивку.")
+            QMessageBox.information(self, tr("title_reachability_area"), tr("msg_load_or_disasm_first"))
             return
         profile = get_mcu_profile(self.current_mcu) or {}
         if str(profile.get("architecture", "")).lower() != "avr":
             QMessageBox.information(
                 self,
-                "Область достижимости",
-                "Этот проход пока поддерживает только AVR ASM.",
+                tr("title_reachability_area"),
+                tr("msg_pass_avr_asm_only"),
             )
             return
 
@@ -1592,9 +1554,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         if not reset_candidates:
             QMessageBox.warning(
                 self,
-                "Область достижимости",
-                "В базе анализа не найден корень reset_handler, __init, main или setup. "
-                "Сначала запустите автоанализ либо задайте точку входа в символах.",
+                tr("title_reachability_area"),
+                tr("msg_no_entry_point"),
             )
             return
 
@@ -1711,13 +1672,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                 lines.append(f"  Неразрешённые переходы: {unresolved}")
             lines.append("")
 
-        QMessageBox.information(self, "Область достижимости ASM", "\n".join(lines))
+        QMessageBox.information(self, tr("title_asm_reachability"), "\n".join(lines))
         self.statusBar().showMessage("Область достижимости ASM рассчитана; переходы по векторам анализируются отдельно.")
 
     def action_static_analyze(self) -> None:
         raw_asm = self._get_raw_asm()
         if not raw_asm.strip():
-            QMessageBox.warning(self, "Внимание", "Сначала дизассемблируйте прошивку или откройте проект с ASM.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_disassemble_first"))
             return
         working_db = AnalysisDB.from_dict(self.analysis_db.to_dict())
         tc_bin = self.toolchain.avr_gcc.parent if self.toolchain and self.toolchain.avr_gcc else None
@@ -1761,7 +1722,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             fmt, syms = import_symbols_file(path, mcu_type=self.current_mcu)
             rep = apply_imported_symbols(self.analysis_db, syms, source_name=Path(path).name, fmt=fmt)
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка импорта символов", str(exc))
+            QMessageBox.critical(self, tr("title_symbol_import_error"), str(exc))
             return
         self._persist_analysis_db()
         self._refresh_analysis_views()
@@ -1770,7 +1731,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             f"Импортировано ({fmt.upper()}): ф-ций={rep.functions_applied}, "
             f"переменных={rep.variables_applied}, меток={rep.labels_applied}."
         )
-        QMessageBox.information(self, "Импорт символов", rep.format_summary())
+        QMessageBox.information(self, tr("title_import_symbols"), rep.format_summary())
 
     def action_load_device_desc(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -1784,15 +1745,15 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         try:
             desc = load_device_description(path)
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка загрузки ATDF/SVD", str(exc))
+            QMessageBox.critical(self, tr("title_atdf_load_error"), str(exc))
             return
         self._device_desc = desc
         summary = desc.format_summary()
         self.statusBar().showMessage(f"{summary} (будет использовано при Автоанализе)")
         QMessageBox.information(
             self,
-            "Описание МК загружено",
-            f"{summary}\n\nЗапустите «Автоанализ (без AI)», чтобы применить регистры к листингу.",
+            tr("msg_device_desc_loaded"),
+            tr("msg_run_autoanalysis_registers").format(summary),
         )
 
     def action_load_signatures(self) -> None:
@@ -1807,12 +1768,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         try:
             sdb = SignatureDatabase.from_json_file(path, include_builtin=True)
         except Exception as exc:
-            QMessageBox.critical(self, "Ошибка загрузки сигнатур", str(exc))
+            QMessageBox.critical(self, tr("title_signature_load_error"), str(exc))
             return
         self._signature_db = sdb
         msg = f"Загружено сигнатур (включая встроенные): {len(sdb.rules)} ({Path(path).name})."
         self.statusBar().showMessage(msg)
-        QMessageBox.information(self, "Сигнатуры загружены", msg)
+        QMessageBox.information(self, tr("msg_signatures_loaded"), msg)
 
     def action_firmware_diff(self) -> None:
         if self._analysis_db_busy():
@@ -1838,11 +1799,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self._auto_commit(f"Firmware diff subtraction ({fn_report.base_label}) [auto]")
             QMessageBox.information(
                 dlg,
-                "Теги применены [auto]",
-                f"Совпало с базой: {counts['base_exact']} (переименовано: {counts['renamed']})\n"
-                f"Изменено: {counts['modified']}\n"
-                f"Уникальный пользовательский код: {counts['user_code']}\n\n"
-                "Изменения записаны в слой [auto] и отменяются через Undo.",
+                tr("msg_tags_applied"),
+                tr("msg_symbol_import_summary").format(counts['base_exact'], counts['renamed'], counts['modified'], counts['user_code']),
             )
 
         dlg.apply_requested.connect(_on_apply)
@@ -1897,13 +1855,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def action_rizin_import(self) -> None:
         orig_fw = self.pm.get_original_firmware_path() if self.current_project_dir else None
         if orig_fw is None or not orig_fw.is_file():
-            QMessageBox.warning(self, "Внимание", "Сначала откройте проект с оригинальной прошивкой.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_open_project_with_firmware"))
             return
         ans = QMessageBox.question(
             self,
-            "Импорт анализа Rizin",
-            "Запустить Rizin (aflj / afvj / axj) и загрузить результаты в слой 'imported'?\n\n"
-            "Также выполнить пакетную декомпиляцию через rz-ghidra (pdg, до 25 функций)?",
+            tr("title_rizin_import"),
+            tr("msg_rizin_import_question"),
             QMessageBox.StandardButton.Yes
             | QMessageBox.StandardButton.No
             | QMessageBox.StandardButton.Cancel,
@@ -1947,7 +1904,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def action_check_cpp_syntax(self) -> None:
         code = self.cpp_editor.toPlainText()
         if not code.strip():
-            QMessageBox.warning(self, "Внимание", "Редактор C++ пуст.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_cpp_editor_empty"))
             return
         self._start_worker(
             "check_syntax",
@@ -1966,26 +1923,23 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         if "// RECONSTRUCTION_STATUS: ANALYSIS_SKELETON_NONFUNCTIONAL" in code:
             answer = QMessageBox.warning(
                 self,
-                "Компиляция каркаса анализа",
-                "Этот файл — автоматически созданный каркас: тела функций содержат TODO, "
-                "а точка входа может быть технической заглушкой. Успешная компиляция даст HEX, "
-                "но не восстановленную прошивку и не подтверждение её поведения.\n\n"
-                "Продолжить только для проверки компилятора/каркаса?",
+                tr("title_analysis_skeleton_compile"),
+                tr("msg_skeleton_compile_warning"),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No,
             )
             if answer != QMessageBox.StandardButton.Yes:
                 return
         if not self.current_project_dir:
-            QMessageBox.warning(self, "Внимание", "Сначала создайте или откройте проект.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_create_or_open_project"))
             return
 
         prof = get_mcu_profile(self.current_mcu) or {}
         if prof.get("architecture") != "avr":
             QMessageBox.information(
                 self,
-                "Компиляция C++",
-                f"Встроенная компиляция C++ пока поддерживает только AVR (выбран {self.current_mcu}).",
+                tr("title_compile_cpp"),
+                tr("msg_cpp_compile_avr_only").format(self.current_mcu),
             )
             return
 
@@ -2067,7 +2021,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             return None
         ids = [item["CircId"] for item in mcus if item["CircId"]]
         if not ids:
-            QMessageBox.warning(self, "SimulIDE", "В схеме нет MCU с CircId. Добавьте MCU и сохраните схему.")
+            QMessageBox.warning(self, "SimulIDE", tr("msg_no_mcu_in_circuit"))
             return None
         selected = str(saved.get("mcu", "") or "") if saved.get("circuit") == circuit else ""
         if selected not in ids:
@@ -2084,7 +2038,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                                                  "mcu": selected}, ensure_ascii=False, indent=2) + "\n",
                                      encoding="utf-8")
             except OSError as exc:
-                QMessageBox.warning(self, "SimulIDE", f"Не удалось сохранить выбор схемы: {exc}")
+                QMessageBox.warning(self, "SimulIDE", tr("msg_circuit_choice_save_failed").format(exc))
         return circuit, selected
 
     def _simulide_executable(self):
@@ -2110,7 +2064,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def action_compare_simulide(self):
         """Prepare two identical circuit copies; manual observation is required."""
         if not self.current_project_dir:
-            QMessageBox.warning(self, "SimulIDE", "Сначала откройте проект.")
+            QMessageBox.warning(self, "SimulIDE", tr("msg_open_project_first"))
             return
         original = self.pm.get_original_firmware_path()
         reconstructed, stale_reason = self._reconstructed_build_state()
@@ -2132,7 +2086,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def action_auto_verify_simulide(self, *, edit: bool = False):
         """Execute an explicit repeatable scenario with a capable external runner."""
         if not self.current_project_dir:
-            QMessageBox.warning(self, "SimulIDE I/O", "Сначала откройте проект.")
+            QMessageBox.warning(self, "SimulIDE I/O", tr("msg_open_project_first"))
             return
         original = self.pm.get_original_firmware_path()
         reconstructed, stale_reason = self._reconstructed_build_state()
@@ -2144,10 +2098,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             return
         runner = str(config.get("simulide_automation_runner", "") or "")
         if not Path(runner).is_file():
-            QMessageBox.warning(self, "Управляемая SimulIDE не настроена",
-                "Обычная SimulIDE 1.1.0-SR2 не реализует протокол автоматизации IDE. "
-                "Укажите путь к отдельной управляемой сборке в Настройках; "
-                "штатный simulide.exe не является таким runner.")
+            QMessageBox.warning(self, tr("title_simulide_managed_not_configured"),
+                tr("msg_simulide_stock_not_runner"))
             return
         scenario_path = self.current_project_dir / "verification" / "simulide" / "auto_scenario.json"
         example = {"duration_s": 2.0, "tolerance_s": 0.01, "inputs": [], "channels": {}}
@@ -2155,7 +2107,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             try:
                 example = json.loads(scenario_path.read_text(encoding="utf-8"))
             except (ValueError, OSError) as exc:
-                QMessageBox.warning(self, "SimulIDE I/O", f"Ошибка сценария: {exc}")
+                QMessageBox.warning(self, "SimulIDE I/O", tr("msg_scenario_error").format(exc))
                 return
         if edit or not scenario_path.is_file():
             text, ok = QInputDialog.getMultiLineText(
@@ -2172,7 +2124,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             try:
                 example = json.loads(text)
             except ValueError as exc:
-                QMessageBox.warning(self, "SimulIDE I/O", f"Некорректный JSON: {exc}")
+                QMessageBox.warning(self, "SimulIDE I/O", tr("msg_invalid_json").format(exc))
                 return
         try:
             from core.emulator.simulide_inspector import inspect_circuit
@@ -2182,7 +2134,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                 scenario_path.parent.mkdir(parents=True, exist_ok=True)
                 scenario_path.write_text(json.dumps(scenario, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, "SimulIDE I/O", f"Некорректный сценарий: {exc}")
+            QMessageBox.warning(self, "SimulIDE I/O", tr("msg_invalid_scenario").format(exc))
             return
         draft = self.dock_terminal.io_test_lines
         if draft:
@@ -2213,11 +2165,11 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         рядом со сценариями, если пользователь их положил.
         """
         if not self.current_project_dir:
-            QMessageBox.warning(self, "SimulIDE: проверка скетча", "Сначала откройте проект.")
+            QMessageBox.warning(self, tr("title_simulide_sketch_verify"), tr("msg_open_project_first"))
             return
         original = self.pm.get_original_firmware_path()
         if original is None:
-            QMessageBox.warning(self, "SimulIDE: проверка скетча", "В проекте не найден оригинал прошивки.")
+            QMessageBox.warning(self, tr("title_simulide_sketch_verify"), tr("msg_original_not_found"))
             return
         from core.arduino_compiler import stale_sketch_reason
         from core.mcu_profiles import board_fqbn
@@ -2239,39 +2191,34 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             newest_reason = reason
         if candidate is None:
             QMessageBox.warning(
-                self, "SimulIDE: проверка скетча",
-                f"Нет свежего HEX сгенерированного скетча: {newest_reason}\n"
-                "Сначала выполните «Arduino: собрать скетч» во вкладке Arduino.")
+                self, tr("title_simulide_sketch_verify"),
+                tr("msg_no_fresh_sketch_hex").format(newest_reason))
             return
         evidence_path = (sketch_dir / "evidence.json") if sketch_dir else None
         if evidence_path is None or not evidence_path.is_file():
             QMessageBox.warning(
-                self, "SimulIDE: проверка скетча",
-                "Нет evidence.json сгенерированного скетча. Сначала выполните "
-                "«Arduino: офлайн-анализ доказательств» или «Сгенерировать скетч».")
+                self, tr("title_simulide_sketch_verify"),
+                tr("msg_no_evidence_json"))
             return
         try:
             from core.analysis.arduino_evidence import EvidenceBundle
             evidence = EvidenceBundle.from_dict(
                 json.loads(evidence_path.read_text(encoding="utf-8")))
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, "SimulIDE: проверка скетча", f"Не читается evidence.json: {exc}")
+            QMessageBox.warning(self, tr("title_simulide_sketch_verify"), tr("msg_evidence_unreadable").format(exc))
             return
         if evidence.firmware_sha256 and original_sha and evidence.firmware_sha256 != original_sha:
             QMessageBox.warning(
-                self, "SimulIDE: проверка скетча",
-                "evidence.json относится к другой прошивке (SHA не совпадает с оригиналом проекта). "
-                "Пересоберите доказательства и скетч.")
+                self, tr("title_simulide_sketch_verify"),
+                tr("msg_evidence_sha_mismatch"))
             return
         setup = self._simulide_setup()
         if not setup:
             return
         runner = str(config.get("simulide_automation_runner", "") or "")
         if not Path(runner).is_file():
-            QMessageBox.warning(self, "Управляемая SimulIDE не настроена",
-                "Обычная SimulIDE 1.1.0-SR2 не реализует протокол автоматизации IDE. "
-                "Укажите путь к отдельной управляемой сборке в Настройках; "
-                "штатный simulide.exe не является таким runner.")
+            QMessageBox.warning(self, tr("title_simulide_managed_not_configured"),
+                tr("msg_simulide_stock_not_runner"))
             return
         sim_dir = self.current_project_dir / "verification" / "simulide"
         input_events: list = []
@@ -2291,7 +2238,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                 elif isinstance(loaded, list):
                     serial_inputs = loaded or None
         except (ValueError, OSError) as exc:
-            QMessageBox.warning(self, "SimulIDE: проверка скетча", f"Не читается JSON входов: {exc}")
+            QMessageBox.warning(self, tr("title_simulide_sketch_verify"), tr("msg_inputs_json_unreadable").format(exc))
             return
         try:
             from core.emulator.simulide_inspector import inspect_circuit
@@ -2303,8 +2250,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                 input_events=input_events, serial_inputs=serial_inputs,
                 required_outputs=required_outputs)
         except (SketchVerifyError, ValueError, OSError) as exc:
-            QMessageBox.warning(self, "SimulIDE: проверка скетча",
-                                f"Сценарий не собран (NOT_VERIFIED): {exc}")
+            QMessageBox.warning(self, tr("title_simulide_sketch_verify"),
+                                tr("msg_scenario_not_built").format(exc))
             return
         lines = [
             f"Оригинал: {original.name}",
@@ -2320,7 +2267,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                      "цифровые входы — только из sketch_inputs.json (Voltage Source), "
                      "UART-строки — только из sketch_serial_inputs.json, если они заданы.")
         answer = QMessageBox.question(
-            self, "SimulIDE: проверка скетча", "\n".join(lines),
+            self, tr("title_simulide_sketch_verify"), "\n".join(lines),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if answer != QMessageBox.StandardButton.Yes:
@@ -2336,7 +2283,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def action_compare_simulide_vcd(self):
         """Compare recorded channels without assuming pin names or board type."""
         if not self.current_project_dir:
-            QMessageBox.warning(self, "SimulIDE", "Сначала откройте проект.")
+            QMessageBox.warning(self, "SimulIDE", tr("msg_open_project_first"))
             return
         original, _ = QFileDialog.getOpenFileName(self, "VCD исходной прошивки", "", "VCD (*.vcd)")
         if not original:
@@ -2358,7 +2305,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def action_compare_simulide_traces(self):
         """Compare user-supplied pin captures; never claim to control SR2."""
         if not self.current_project_dir:
-            QMessageBox.warning(self, "SimulIDE", "Сначала откройте проект.")
+            QMessageBox.warning(self, "SimulIDE", tr("msg_open_project_first"))
             return
         original, _ = QFileDialog.getOpenFileName(
             self, "Трасса исходного HEX (time_s,level)", "", "CSV (*.csv)")
@@ -2398,7 +2345,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             return
         if stale_reason is not None and rec_hex and Path(firmware_path).resolve() == rec_hex.resolve():
             answer = QMessageBox.question(
-                self, "SimulIDE", f"{stale_reason}\n\nВсё равно открыть этот HEX?",
+                self, "SimulIDE", tr("msg_open_stale_hex_anyway").format(stale_reason),
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.No)
             if answer != QMessageBox.StandardButton.Yes:
@@ -2428,17 +2375,17 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def action_verify_io(self):
         if not self.current_project_dir:
-            QMessageBox.warning(self, "Внимание", "Сначала создайте или откройте проект.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_create_or_open_project"))
             return
 
         orig_fw = self.pm.get_original_firmware_path()
         if orig_fw is None:
-            QMessageBox.warning(self, "Внимание", "В проекте не найден оригинал прошивки.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_original_not_found"))
             return
 
         rec_hex, stale_reason = self._reconstructed_build_state()
         if stale_reason is not None:
-            QMessageBox.warning(self, "Внимание", stale_reason)
+            QMessageBox.warning(self, tr("title_attention"), stale_reason)
             return
 
         self._start_worker(
@@ -2458,6 +2405,22 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.dock_terminal.show()
             self.dock_terminal.raise_()
 
+    def _toggle_cmd_terminal_dock(self):
+        if self.dock_cmd_terminal.isVisible():
+            self.dock_cmd_terminal.hide()
+        else:
+            self.dock_cmd_terminal.show()
+            self.dock_cmd_terminal.raise_()
+            if not self.dock_cmd_terminal.is_running():
+                self.dock_cmd_terminal.start_shell()
+
+    def _toggle_problems_dock(self):
+        if self.problems_dock.isVisible():
+            self.problems_dock.hide()
+        else:
+            self.problems_dock.show()
+            self.problems_dock.raise_()
+
     def _toggle_debugger_dock(self):
         if self.dock_debugger.isVisible():
             self.dock_debugger.hide()
@@ -2476,6 +2439,11 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         """Останавливает фоновые потоки и закрывает COM-порт до уничтожения окна."""
         try:
             self.dock_terminal.shutdown()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "dock_cmd_terminal", None) is not None:
+                self.dock_cmd_terminal.stop_shell()
         except Exception:
             pass
         try:

@@ -34,6 +34,7 @@ from core.analysis.firmware_diff import (
     diff_disasm_functions,
     diff_firmware_files,
 )
+from core.i18n import tr
 
 _MAX_ASM_FILE_BYTES = 32 * 1024 * 1024
 _STATUS_LABELS = {
@@ -175,7 +176,7 @@ class FirmwareDiffDialog(QDialog):
         targ_bin = self.ed_target_bin.text().strip()
         base_asm_path = self.ed_base_asm.text().strip()
         if not base_bin and not base_asm_path:
-            QMessageBox.information(self, "Сравнение", "Укажите хотя бы один базовый файл (.hex/.bin или .asm).")
+            QMessageBox.information(self, tr("title_comparison"), tr("msg_specify_base_file"))
             return
 
         notes: list[str] = []

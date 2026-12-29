@@ -1,10 +1,10 @@
-"""Реформа, волны API 2–3 (PR-6): Wire/SPI/EEPROM/Servo/tone/attachInterrupt.
+"""Регистровые детекторы API: Wire/SPI/EEPROM/Servo/tone/attachInterrupt.
 
-Детекторы работают по регистрам SFR (как UBRR-скан волны 1): доказанное
+Детекторы работают по регистрам SFR (как UBRR-скан evidence): доказанное
 инициализируется/генерируется, недоказанное — unsupported с причиной.
 pulseIn/shiftOut/shiftIn намеренно НЕ детектируются: план требует
 компиляторных проб на двух платах, эвристики без проб нечестны
-(см. docs/new_api_waves_2_3.md). Негативный контроль — существующая
+(см. docs/arduino_api_detectors.md). Негативный контроль — существующая
 фикстура ir_timer_table.asm (Timer2-демо НЕ должно давать tone/SPI/Wire).
 """
 from pathlib import Path
@@ -314,7 +314,7 @@ def test_attach_interrupt_detected_with_mode():
 
 def test_timer_fixture_has_no_wave_generated_entries():
     """Существующая Timer2-фикстура (не tone/SPI/Wire/EEPROM) не должна
-    порождать ни одного генерирующего вызова волн 2–3 и ни одной библиотеки."""
+    порождать ни одного генерирующего вызова детекторов и ни одной библиотеки."""
     prog = build_ir_program(FIXTURE.read_text(encoding="utf-8"),
                             mcu_type="atmega328p", f_cpu=16_000_000)
     evidence = _evidence(prog, board_id="uno_r3")

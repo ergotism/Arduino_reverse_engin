@@ -3,10 +3,14 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QInputDialog, QMessageBox
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QInputDialog, QLabel, QMessageBox,
+    QPlainTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout,
+)
 
 from core.ai.firmware_agent import apply_proposed_changes
 from core.analysis.analysis_db import AnalysisDB
@@ -19,11 +23,226 @@ from gui.widgets.agent_review_dialog import AgentReviewDialog
 class WorkerResultsMixin:
     """Обработка результатов фоновых задач PipelineWorker в MainWindow."""
 
+    _VARIANT_EDITORS = {
+        "cpp": "cpp_editor",
+        "strict": "cpp_strict_editor",
+        "heuristic": "cpp_heuristic_editor",
+        "merged": "merged_cpp_editor",
+        "c_skeleton": "c_skeleton_editor",
+        "pseudo": "pseudo_c_editor",
+        "sketch": "arduino_editor",
+        "sketch_ready": "arduino_editor",
+    }
+    _VARIANT_TABS = {
+        "cpp": "cpp",
+        "strict": "cpp_strict",
+        "heuristic": "cpp_heuristic",
+        "merged": "merged_cpp",
+        "c_skeleton": "c_skeleton",
+        "pseudo": "pseudo_c",
+        "sketch": "arduino",
+        "sketch_ready": "arduino",
+    }
+
+    def _variant_editor(self, variant: str):
+        attr = self._VARIANT_EDITORS.get(str(variant or ""))
+        return getattr(self, attr, None) if attr else None
+
+    def _apply_variant_diagnostics(self, variant: str, diagnostics) -> None:
+        """Подсветка проблем компилятора в редакторе соответствующего варианта
+        + те же диагностики в док «Проблемы»."""
+        diags = list(diagnostics or [])
+        editor = self._variant_editor(variant)
+        if editor is not None and hasattr(editor, "set_diagnostics"):
+            editor.set_diagnostics(diags)
+        dock = getattr(self, "problems_dock", None)
+        if dock is not None and hasattr(dock, "set_variant_diagnostics"):
+            dock.set_variant_diagnostics(str(variant or ""), diags)
+            if dock.diagnostics_count() > 0 and not dock.isVisible():
+                dock.show()
+                if dock.has_errors():
+                    dock.raise_()
+
+    def _goto_problem(self, variant: str, line: int) -> None:
+        """Переход из дока «Проблемы» к строке варианта."""
+        tab = self._VARIANT_TABS.get(str(variant or ""))
+        if tab:
+            self.ensure_main_page(tab)
+        editor = self._variant_editor(str(variant or ""))
+        if editor is not None:
+            editor.goto_line(int(line))
+            editor.setFocus()
+
+    def _register_built_hex(self, hex_path, *, generator: str, variant: str = "") -> None:
+        """Регистрация собранного GUI-действием HEX в реестре проекта.
+
+        Реестр — дополнение (свежесть/STALE для SimulIDE опирается на
+        манифесты сборщиков): ошибка записи не должна ломать результат
+        сборки, который уже показан пользователю.
+        """
+        project_dir = getattr(self, "current_project_dir", None)
+        if not project_dir or not hex_path:
+            return
+        try:
+            from core.artifacts import KIND_HEX_BUILD, ArtifactRegistry
+
+            registry = ArtifactRegistry.load(Path(project_dir))
+            registry.register_file(
+                KIND_HEX_BUILD, hex_path, generator=generator,
+                mcu=str(getattr(self, "current_mcu", "") or ""),
+                meta={"variant": variant} if variant else {})
+            registry.save()
+        except Exception:
+            pass
+
+    _PROBLEM_EDITOR_VARIANTS = {
+        "cpp_editor": ("cpp",),
+        "cpp_strict_editor": ("strict",),
+        "cpp_heuristic_editor": ("heuristic",),
+        "merged_cpp_editor": ("merged",),
+        "c_skeleton_editor": ("c_skeleton",),
+        "pseudo_c_editor": ("pseudo",),
+        "arduino_editor": ("sketch",),
+    }
+
+    def _connect_problems_editor_signals(self) -> None:
+        """Правка текста редактора чистит его диагностики в доке «Проблемы»."""
+        dock = getattr(self, "problems_dock", None)
+        if dock is None:
+            return
+        for attr, variants in self._PROBLEM_EDITOR_VARIANTS.items():
+            editor = getattr(self, attr, None)
+            sig = getattr(editor, "diagnostics_cleared", None) if editor is not None else None
+            if sig is None:
+                continue
+            for variant in variants:
+                sig.connect(lambda _v=variant: dock.clear_variant(_v))
+
+    def _show_build_all_dialog(self, report: dict) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("btn_compile_all_variants"))
+        layout = QVBoxLayout(dlg)
+        variants = report.get("variants", []) or []
+        table = QTableWidget(len(variants), 7)
+        table.setHorizontalHeaderLabels(
+            [tr("problems_col_variant"), tr("build_col_status"), "Flash",
+             tr("build_col_ram"), tr("build_col_time"),
+             tr("build_col_errors"), "HEX"])
+        for row, v in enumerate(variants):
+            diags = v.get("diagnostics") or []
+            errs = sum(1 for d in diags if "error" in str(d.get("severity", "")))
+            warns = sum(1 for d in diags if d.get("severity") == "warning")
+            flash = ""
+            if v.get("flash_used") is not None:
+                flash = str(v["flash_used"]) + (f"/{v['flash_size']}" if v.get("flash_size") else "")
+            ram = ""
+            if v.get("ram_static_used") is not None:
+                ram = str(v["ram_static_used"]) + (f"/{v['ram_size']}" if v.get("ram_size") else "")
+            cells = [
+                str(v.get("name", "")),
+                "OK" if v.get("success") else f"✗ {v.get('stage', '')}",
+                flash, ram,
+                str(v.get("elapsed_s", "")),
+                f"{errs}/{warns}",
+                str(v.get("hex_path") or (v.get("error", "")[:60])),
+            ]
+            for col, text in enumerate(cells):
+                table.setItem(row, col, QTableWidgetItem(text))
+        table.resizeColumnsToContents()
+        layout.addWidget(table)
+        for note in report.get("notes", []) or []:
+            layout.addWidget(QLabel(str(note)))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        dlg.exec()
+
+    def _show_run_dialog(self, res: dict) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("btn_run_variant"))
+        layout = QVBoxLayout(dlg)
+        status = []
+        if res.get("timed_out"):
+            status.append(tr("run_status_timeout"))
+        elif res.get("ran"):
+            status.append(tr("run_status_exit").format(code=res.get("exit_code")))
+        elif res.get("compiled"):
+            status.append(tr("run_status_compiled"))
+        else:
+            status.append(tr("run_status_not_built"))
+        summary = tr("run_summary").format(
+            variant=res.get("variant") or "—", mode=res.get("mode"),
+            status="; ".join(status), wall=res.get("wall_s"),
+            rss=res.get("peak_rss_kb"))
+        layout.addWidget(QLabel(summary))
+        if res.get("note"):
+            layout.addWidget(QLabel(str(res["note"])))
+        if res.get("error"):
+            layout.addWidget(QLabel(str(res["error"])))
+        out = QPlainTextEdit()
+        out.setReadOnly(True)
+        text = str(res.get("stdout") or "")
+        if res.get("stderr"):
+            text += ("\n--- stderr ---\n" if text else "") + str(res["stderr"])
+        out.setPlainText(text or tr("run_no_output"))
+        layout.addWidget(out)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        dlg.exec()
+
+    def _show_profiler_dialog(self, execution: dict) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("btn_profiler"))
+        layout = QVBoxLayout(dlg)
+        static = getattr(self, "_pending_static_profile", None) or {}
+        lines: list[str] = []
+        if static:
+            lines.append(tr("prof_program").format(
+                mcu=static.get("mcu_type"), functions=static.get("functions"),
+                instructions=static.get("instructions"),
+                flash=static.get("flash_bytes_estimate"),
+                vectors=static.get("vectors"), isr=static.get("isr_functions"),
+                indirect=static.get("functions_with_indirect")))
+        lines.append(tr("prof_execution").format(
+            status=execution.get("status"),
+            steps=execution.get("executed_steps"),
+            pcs=execution.get("unique_pcs")))
+        if execution.get("error"):
+            lines.append(tr("prof_stopped").format(error=execution["error"]))
+        hot_fns = execution.get("hot_functions") or []
+        if hot_fns:
+            lines.append(tr("prof_hot_functions").format(items=", ".join(
+                f"{h.get('address')}({h.get('name')})×{h.get('executed')}" for h in hot_fns[:5])))
+        hot_ins = execution.get("hot_instructions") or []
+        if hot_ins:
+            lines.append(tr("prof_hot_instructions").format(items=", ".join(
+                f"{h.get('address')} {h.get('mnemonic')}×{h.get('executed')}" for h in hot_ins[:5])))
+        builds = getattr(self, "_last_build_report", None) or {}
+        for v in builds.get("variants", []) or []:
+            lines.append(tr("prof_variant").format(
+                name=v.get("name"), mark="OK" if v.get("success") else "✗",
+                flash=v.get("flash_used"), ram=v.get("ram_static_used"),
+                time=v.get("elapsed_s")))
+        run_res = getattr(self, "_last_run_result", None) or {}
+        if run_res:
+            lines.append(tr("prof_host_run").format(
+                mode=run_res.get("mode"), wall=run_res.get("wall_s"),
+                rss=run_res.get("peak_rss_kb"), timeout=run_res.get("timed_out")))
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText("\n".join(lines))
+        layout.addWidget(text)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        dlg.exec()
+
     def _cpp_backup_hint(self, tag: str) -> str:
         """Что случится с текущим C++ при замене (для диалога подтверждения)."""
         if not self.current_project_dir:
-            return "Проект не открыт: прежний код нигде не сохранится."
-        return f"Прежний код будет сохранён в reconstructed_src/reconstructed_before_{tag}_*.cpp."
+            return tr("msg_backup_hint_no_project")
+        return tr("msg_backup_hint_saved").format(tag=tag)
 
     def _backup_cpp_before_replace(self, new_code: str, tag: str = "ai") -> str | None:
         """Сохраняет текущий C++ перед заменой.
@@ -88,7 +307,7 @@ class WorkerResultsMixin:
                     )
             else:
                 self.statusBar().showMessage("Ошибка дизассемблирования / сборки.")
-                QMessageBox.critical(self, "Ошибка", str(res.get("error", "Неизвестная ошибка.")))
+                QMessageBox.critical(self, tr("title_error"), str(res.get("error", "Неизвестная ошибка.")))
 
         elif w_type == "agent_run":
             run_res = res.get("run")
@@ -141,10 +360,15 @@ class WorkerResultsMixin:
                 self.statusBar().showMessage("Запуск агента отменён; изменения откачены.")
             else:
                 self.statusBar().showMessage(f"Ошибка агента: {run_res.error}")
-                QMessageBox.warning(self, "Ошибка AI-агента", run_res.error)
+                QMessageBox.warning(self, tr("title_ai_agent_error"), run_res.error)
 
         elif w_type == "compile_cpp":
+            self._apply_variant_diagnostics(
+                str(res.get("variant") or "cpp"), res.get("diagnostics") or [])
             if res.get("success"):
+                self._register_built_hex(
+                    res.get("hex_path"), generator="compile_cpp",
+                    variant=str(res.get("variant") or "cpp"))
                 self._auto_commit("Compile C++ to HEX")
                 self.statusBar().showMessage("C++ скомпилирован в HEX.")
                 message = (
@@ -165,14 +389,13 @@ class WorkerResultsMixin:
                     message += (f"\nСтатическая SRAM: {static_ram} из {res['ram_size']} байт. "
                                 "Стек и динамический heap не измерены; успешная сборка не "
                                 "подтверждает безопасность SRAM при выполнении.")
-                QMessageBox.information(self, "Компиляция успешна", message)
+                QMessageBox.information(self, tr("title_compile_ok"), message)
             else:
                 self.statusBar().showMessage("Ошибка компиляции C++.")
                 QMessageBox.critical(
                     self,
                     "Build Error",
-                    f"Ошибка компиляции:\n{res.get('error')}\n\n"
-                    "HEX, не соответствующий текущему коду, не будет использован в проверке I/O.",
+                    tr("msg_compile_error_hex_unused").format(res.get('error')),
                 )
 
         elif w_type == "dump_mcu":
@@ -237,7 +460,7 @@ class WorkerResultsMixin:
                     QMessageBox.information(self, "Dump OK", "\n\n".join(lines))
                     answer = QMessageBox.question(
                         self,
-                        "Следующий шаг",
+                        tr("title_next_step"),
                         tr("dump_disasm_prompt"),
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                         QMessageBox.StandardButton.Yes,
@@ -259,9 +482,9 @@ class WorkerResultsMixin:
                     for w in touch_warnings:
                         err += f"\n⚠ {w}"
                     self.statusBar().showMessage("Ошибка чтения прошивки с платы.")
-                    QMessageBox.critical(self, "Ошибка чтения МК", err)
+                    QMessageBox.critical(self, tr("title_mcu_read_error"), err)
             except Exception as exc:
-                QMessageBox.critical(self, "Ошибка сохранения дампа", str(exc))
+                QMessageBox.critical(self, tr("title_dump_save_error"), str(exc))
             finally:
                 for tp in (tmp_path, tmp_eeprom):
                     if tp is not None:
@@ -286,7 +509,7 @@ class WorkerResultsMixin:
                 QMessageBox.information(self, "Flash OK", "\n\n".join(lines))
             else:
                 self.statusBar().showMessage("Ошибка записи прошивки во Flash.")
-                QMessageBox.critical(self, "Ошибка прошивки МК", str(f_res.get("error", "Неизвестная ошибка.")))
+                QMessageBox.critical(self, tr("title_mcu_flash_error"), str(f_res.get("error", "Неизвестная ошибка.")))
 
         elif w_type == "ai_reconstruct":
             annotated = res.get("annotated_functions") or []
@@ -345,7 +568,7 @@ class WorkerResultsMixin:
             else:
                 err = str(res.get("error", "Ошибка AI-реконструкции."))
                 self.statusBar().showMessage(f"Ошибка AI: {err}")
-                QMessageBox.warning(self, "Ошибка AI-реконструкции", err)
+                QMessageBox.warning(self, tr("title_ai_reconstruct_error"), err)
 
         elif w_type == "static_analyze":
             report = res.get("report")
@@ -390,22 +613,53 @@ class WorkerResultsMixin:
                     self._auto_commit("Static auto-analysis [auto]")
 
         elif w_type == "check_syntax":
+            _variant = str(res.get("variant") or "cpp")
+            self._apply_variant_diagnostics(_variant, res.get("diagnostics") or [])
             if res.get("success"):
                 warns = [d for d in (res.get("diagnostics") or []) if d.get("severity") == "warning"]
                 extra = f" (предупреждений: {len(warns)})" if warns else ""
                 self.statusBar().showMessage(f"✓ Синтаксис C++ корректен{extra}.")
                 if warns:
                     msg = "\n".join(f"Строка {d['line']}: {d['message']}" for d in warns[:20])
-                    QMessageBox.information(self, "Проверка синтаксиса OK", f"Ошибок нет.{extra}\n\n{msg}")
+                    QMessageBox.information(self, tr("title_syntax_check_ok"), tr("msg_syntax_ok_details").format(extra, msg))
             else:
                 diags = res.get("diagnostics") or []
                 first_err = next((d for d in diags if d.get("severity") == "error" and d.get("line", 0) > 0), None)
-                if first_err:
-                    self._show_cpp_tab()
-                    self.cpp_editor.goto_line(int(first_err["line"]))
+                _editor = self._variant_editor(_variant)
+                if first_err and _editor is not None:
+                    _tab = self._VARIANT_TABS.get(_variant)
+                    if _tab:
+                        self.ensure_main_page(_tab)
+                    _editor.goto_line(int(first_err["line"]))
                 err_txt = str(res.get("error") or "Ошибки синтаксиса")
                 self.statusBar().showMessage("✗ Найдены ошибки синтаксиса C++.")
-                QMessageBox.warning(self, "Ошибки синтаксиса C++", err_txt[:3000])
+                QMessageBox.warning(self, tr("title_cpp_syntax_errors"), err_txt[:3000])
+
+        elif w_type == "build_all_variants":
+            self._last_build_report = res
+            for _v in res.get("variants", []) or []:
+                self._apply_variant_diagnostics(
+                    str(_v.get("name") or ""), _v.get("diagnostics") or [])
+            _summary = res.get("summary") or {}
+            self.statusBar().showMessage(
+                f"Сборка вариантов: OK {_summary.get('ok', 0)}/{_summary.get('total', 0)}")
+            self._show_build_all_dialog(res)
+
+        elif w_type == "run_variant":
+            self._last_run_result = res
+            from core.cpp_compiler import parse_gcc_diagnostics
+
+            self._apply_variant_diagnostics(
+                str(res.get("variant") or ""),
+                parse_gcc_diagnostics(str(res.get("stderr") or "")))
+            self.statusBar().showMessage(
+                f"Хост-запуск: {'таймаут' if res.get('timed_out') else res.get('exit_code')} "
+                f"({res.get('wall_s')} с)")
+            self._show_run_dialog(res)
+
+        elif w_type == "profile_execution":
+            self._last_execution_profile = res
+            self._show_profiler_dialog(res)
 
         elif w_type == "pin_usage":
             self._apply_pin_list(res, note=str(data.get("note") or ""), save=bool(data.get("save")))
@@ -429,7 +683,7 @@ class WorkerResultsMixin:
                     f"Rizin импортирован: ф-ций {rep.functions_registered}, имён {rep.functions_renamed}, "
                     f"переменных {rep.vars_added}, xrefs {rep.xrefs_added}."
                 )
-                QMessageBox.information(self, "Импорт анализа Rizin", rep.format_summary())
+                QMessageBox.information(self, tr("title_rizin_import"), rep.format_summary())
             else:
                 QMessageBox.warning(self, "Rizin", str(res.get("error") or "Ошибка анализа Rizin."))
 
@@ -444,7 +698,7 @@ class WorkerResultsMixin:
                     self._show_cpp_tab()
                     self.statusBar().showMessage(f"Декомпиляция {res.get('address_hex')} добавлена в редактор C++.")
                 else:
-                    QMessageBox.information(self, "Декомпиляция", "rz-ghidra вернул пустой результат.")
+                    QMessageBox.information(self, tr("title_decompilation"), tr("msg_rzghidra_empty"))
             else:
                 QMessageBox.warning(self, "Rizin / rz-ghidra", str(res.get("error") or "Ошибка декомпиляции."))
 
@@ -470,7 +724,7 @@ class WorkerResultsMixin:
             runs = res.get("runs", [])
             self.statusBar().showMessage("Схемы SimulIDE подготовлены; сравнение вручную.")
             QMessageBox.information(
-                self, "SimulIDE: сравнение вручную",
+                self, tr("title_simulide_manual_compare"),
                 "Созданы копии одной схемы с разными HEX:\n" +
                 "\n".join(f"{r['circuit']}  →  {r['firmware']}" for r in runs) +
                 "\n\nСравнение содержимого Flash (не поведения): "
@@ -560,15 +814,11 @@ class WorkerResultsMixin:
                 title = "VCD: недостаточно данных"
                 QMessageBox.warning(
                     self, title,
-                    f"Сопоставлено каналов: {compared}. Нет общих/активных каналов, "
-                    "либо есть неопределённые уровни/несопоставленные каналы.\n"
-                    f"Отчёт: {res['path']}")
+                    tr("msg_channels_matched_none").format(compared, res['path']))
             else:
                 title = "VCD: наблюдаемые фронты совпали"
                 QMessageBox.information(
-                    self, title, f"Сопоставлено каналов: {compared}. "
-                    "Временные ряды совпали в выбранном допуске, но это не доказательство "
-                    f"эквивалентности прошивок.\nОтчёт: {res['path']}")
+                    self, title, tr("msg_channels_matched_series").format(compared, res['path']))
             self.statusBar().showMessage(title)
 
         elif w_type == "simulide_traces":
@@ -582,14 +832,11 @@ class WorkerResultsMixin:
                 QMessageBox.warning(self, title, details + f"\n\nОтчёт: {res['path']}")
             elif report["inconclusive"]:
                 title = "Трассы: недостаточно данных"
-                QMessageBox.warning(self, title, "Нет переходов уровня; сравнение неопределённо.\n"
-                                    f"Отчёт: {res['path']}")
+                QMessageBox.warning(self, title, tr("msg_no_transitions").format(res['path']))
             else:
                 title = "Наблюдаемые переходы совпали"
                 QMessageBox.information(self, title,
-                    "Совпали только фронты одного сигнала в выбранном окне. "
-                    "Происхождение CSV и момент сброса не проверены; это не доказательство "
-                    f"эквивалентности прошивок.\nОтчёт: {res['path']}")
+                    tr("msg_single_signal_edges").format(res['path']))
             self.statusBar().showMessage(title)
 
         elif w_type == "simulide_run":
@@ -626,7 +873,7 @@ class WorkerResultsMixin:
 
             if is_mock:
                 self.statusBar().showMessage(tr("msg_v2_unavailable"))
-                QMessageBox.warning(self, "Эмулятор недоступен", reason or tr("msg_v2_unavailable"))
+                QMessageBox.warning(self, tr("title_emulator_unavailable"), reason or tr("msg_v2_unavailable"))
             elif is_match:
                 self.statusBar().showMessage(tr("msg_v2_ok"))
             else:
@@ -654,8 +901,11 @@ class WorkerResultsMixin:
                                     "\n".join(str(p) for p in problems[:5]))
 
         elif w_type == "arduino_compile":
+            self._apply_variant_diagnostics("sketch", res.get("diagnostics") or [])
             if res.get("success"):
                 hex_path = res.get("hex_path") or ""
+                self._register_built_hex(
+                    hex_path, generator="arduino_compile", variant="sketch")
                 self.statusBar().showMessage(f"{tr('status_arduino_compiled')} {hex_path}")
                 QMessageBox.information(
                     self, tr("btn_arduino_compile"),
@@ -678,5 +928,6 @@ class WorkerResultsMixin:
                 (text + f"\nОбщий вердикт: {res.get('verdict', '')}").strip())
 
     def _on_worker_error(self, err_msg: str):
+        logging.getLogger(__name__).error("Worker error: %s", err_msg)
         self.statusBar().showMessage(f"Ошибка: {err_msg}")
-        QMessageBox.critical(self, "Ошибка исполнения", err_msg)
+        QMessageBox.critical(self, tr("title_execution_error"), err_msg)

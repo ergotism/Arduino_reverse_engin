@@ -1,44 +1,21 @@
-"""
-Модуль асинхронного взаимодействия с UART / COM-портами через PySerial и PySide6.
-Использует open_port / close_port, чтобы не перекрывать QObject.connect / disconnect.
-"""
+"""Qt-клиент UART: QObject + фоновый поток чтения поверх core-транспорта.
 
+Публичный API и сигналы прежнего `core.terminal.serial_client.SerialClient`
+сохранены; сам транспорт (pyserial, цикл чтения) — чистый Python в
+`core.terminal.serial_transport` и тестируется без Qt.
+"""
 from __future__ import annotations
 
-import sys
-import time
-from dataclasses import dataclass
-from pathlib import Path
+import threading
 from typing import List, Optional
-
-_root = Path(__file__).resolve()
-while _root.parent != _root:
-    if (_root / "core").exists():
-        if str(_root) not in sys.path:
-            sys.path.insert(0, str(_root))
-        break
-    _root = _root.parent
 
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
-try:
-    import serial
-    import serial.tools.list_ports
-    HAS_PYSERIAL = True
-except ImportError:
-    serial = None  # type: ignore[assignment]
-    HAS_PYSERIAL = False
+from core.i18n import tr
+from core.terminal import serial_transport as transport
+from core.terminal.serial_transport import SerialConfig
 
-
-@dataclass
-class SerialConfig:
-    """Конфигурация подключения к COM-порту."""
-    port: str
-    baudrate: int = 115200
-    bytesize: int = 8
-    parity: str = "N"
-    stopbits: float = 1.0
-    timeout: float = 0.1
+__all__ = ["SerialClient", "SerialConfig"]
 
 
 class _SerialReaderWorker(QThread):
@@ -48,26 +25,19 @@ class _SerialReaderWorker(QThread):
 
     def __init__(self, ser_instance, parent=None):
         super().__init__(parent)
-        self.ser = ser_instance
-        self._running = True
+        self._ser = ser_instance
+        self._stop = threading.Event()
 
     def run(self):
-        while self._running and self.ser and self.ser.is_open:
-            try:
-                waiting = self.ser.in_waiting
-                if waiting > 0:
-                    raw = self.ser.read(waiting)
-                    if raw:
-                        self.data_received.emit(raw)
-                else:
-                    time.sleep(0.01)
-            except Exception as e:
-                if self._running:
-                    self.error_occurred.emit(str(e))
-                break
+        try:
+            for chunk in transport.read_chunks(self._ser, self._stop):
+                self.data_received.emit(chunk)
+        except Exception as exc:
+            if not self._stop.is_set():
+                self.error_occurred.emit(str(exc))
 
     def stop(self):
-        self._running = False
+        self._stop.set()
         if self.isRunning() and QThread.currentThread() is not self:
             self.wait(1000)
 
@@ -91,31 +61,15 @@ class SerialClient(QObject):
     @classmethod
     def list_available_ports(cls) -> List[str]:
         """Возвращает список доступных COM / tty портов."""
-        if not HAS_PYSERIAL or serial is None:
-            return []
-        try:
-            ports = serial.tools.list_ports.comports()
-            return [p.device for p in ports]
-        except Exception:
-            return []
+        return transport.list_available_ports()
 
     def open_port(self, config: SerialConfig) -> tuple[bool, str]:
         """Устанавливает соединение с COM-портом."""
-        if not HAS_PYSERIAL or serial is None:
-            return False, "Библиотека pyserial не установлена. Установите: pip install pyserial"
-
         self.close_port()
         ser_instance = None
         worker: Optional[_SerialReaderWorker] = None
         try:
-            ser_instance = serial.Serial(
-                port=config.port,
-                baudrate=config.baudrate,
-                bytesize=config.bytesize,
-                parity=config.parity,
-                stopbits=config.stopbits,
-                timeout=config.timeout,
-            )
+            ser_instance = transport.open_serial(config)
             self._ser = ser_instance
             self._config = config
 
@@ -127,22 +81,17 @@ class SerialClient(QObject):
 
             self.connection_changed.emit(True)
             return True, ""
-        except Exception as e:
+        except Exception as exc:
             if worker is not None:
                 try:
                     worker.stop()
                 except Exception:
                     pass
-            if ser_instance is not None:
-                try:
-                    if ser_instance.is_open:
-                        ser_instance.close()
-                except Exception:
-                    pass
+            transport.close_quietly(ser_instance)
             self._worker = None
             self._ser = None
             self._config = None
-            return False, str(e)
+            return False, str(exc)
 
     def close_port(self) -> None:
         """Разрывает текущее соединение и останавливает рабочий поток чтения."""
@@ -154,15 +103,8 @@ class SerialClient(QObject):
             worker.stop()
             worker.deleteLater()
 
-        if self._ser is not None:
-            ser = self._ser
-            self._ser = None
-            try:
-                if ser.is_open:
-                    ser.close()
-            except Exception:
-                pass
-
+        transport.close_quietly(self._ser)
+        self._ser = None
         self._config = None
         if was_active:
             self.connection_changed.emit(False)
@@ -178,11 +120,10 @@ class SerialClient(QObject):
         if not self.is_connected or self._ser is None:
             return False
         try:
-            self._ser.write(payload)
-            self._ser.flush()
+            transport.write_bytes(self._ser, payload)
             return True
-        except Exception as e:
-            self.error_occurred.emit(f"Ошибка отправки: {e}")
+        except Exception as exc:
+            self.error_occurred.emit(tr("msg_serial_send_error").format(exc))
             return False
 
     def send_text(self, text: str, line_ending: str = "\r\n", encoding: str = "utf-8") -> bool:

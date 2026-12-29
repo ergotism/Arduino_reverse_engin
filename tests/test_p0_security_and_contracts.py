@@ -34,7 +34,8 @@ from core.emulator.emulator_engine import EmulatorEngine, ExecutionResult, Stimu
 from core.hardware_manager import HardwareManager
 from core.hex_utils import hex_to_flat_bytes, load_intel_hex
 from core.project_manager import ProjectManager
-from core.terminal.serial_client import SerialClient, SerialConfig
+from core.terminal.serial_transport import SerialConfig
+from gui.widgets.serial_client import SerialClient
 from core.toolchain_finder import ToolchainPaths
 
 
@@ -477,7 +478,7 @@ class TestHardwareEmulatorAndSerial(unittest.TestCase):
         self.assertIn("-z", seen_cmds[0])
         self.assertIn("avr5", seen_cmds[0])
 
-    @patch("core.terminal.serial_client.serial.Serial")
+    @patch("core.terminal.serial_transport.serial.Serial")
     def test_serial_client_closes_port_on_error_and_returns_bool(self, mock_serial_cls):
         mock_port = MagicMock()
         mock_port.is_open = True
