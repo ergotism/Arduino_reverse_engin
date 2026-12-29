@@ -1077,3 +1077,27 @@ def board_fqbn(board_id: Optional[str]) -> Optional[str]:
     preset = ARDUINO_BOARD_PRESETS.get(board_id or "")
     fqbn = preset.get("fqbn") if preset else None
     return str(fqbn) if fqbn else None
+
+
+def boards_with_fqbn() -> list[tuple[str, str, str]]:
+    """(board_id, имя, FQBN) пресетов, для которых известен FQBN arduino-cli.
+
+    Пресеты без FQBN (ATtiny85, NG, клоны 328PB…) осознанно снаружи: для них
+    сборка скетча возможна лишь с ручным FQBN от соответствующего ядра.
+    """
+    out: list[tuple[str, str, str]] = []
+    for board_id, preset in ARDUINO_BOARD_PRESETS.items():
+        fqbn = preset.get("fqbn")
+        if fqbn:
+            out.append((str(board_id), str(preset.get("name") or board_id), str(fqbn)))
+    return out
+
+
+def suggest_board_id_for_mcu(mcu_type: Optional[str]) -> Optional[str]:
+    """Первый пресет с FQBN под данный MCU (подсказка диалога выбора платы)."""
+    if not mcu_type:
+        return None
+    for board_id, preset in ARDUINO_BOARD_PRESETS.items():
+        if preset.get("fqbn") and str(preset.get("mcu") or "") == str(mcu_type):
+            return str(board_id)
+    return None

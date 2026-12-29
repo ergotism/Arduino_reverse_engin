@@ -4408,7 +4408,13 @@ Compare observed scalar channels by name (or an explicit name mapping).
 
 Запуск с точным пиковым RSS именно этого ребёнка (wait4 rusage).
 
+### Функция `_host_compiler_candidates() -> list[Path]`
+
+Стандартные места установки MinGW-w64/MSYS2/Git вне PATH.
+
 ### Функция `find_host_compiler() -> Optional[str]`
+
+Хост-компилятор для запуска вариантов на этом компьютере.
 
 ### Функция `detect_mode(source_text: str) -> str`
 
@@ -4479,6 +4485,14 @@ Compare observed scalar channels by name (or an explicit name mapping).
 ### Функция `board_fqbn(board_id: Optional[str]) -> Optional[str]`
 
 FQBN пресета для arduino-cli; None — ядро/плата не покрыта (см. boards.txt ядра).
+
+### Функция `boards_with_fqbn() -> list[tuple[str, str, str]]`
+
+(board_id, имя, FQBN) пресетов, для которых известен FQBN arduino-cli.
+
+### Функция `suggest_board_id_for_mcu(mcu_type: Optional[str]) -> Optional[str]`
+
+Первый пресет с FQBN под данный MCU (подсказка диалога выбора платы).
 
 ## `core.pipeline`
 
@@ -5555,6 +5569,14 @@ Merged-трек DREAD-1/2/3 (вкладка): синхронно, кап мут�
 #### Метод `action_arduino_evidence(self) -> None`
 
 #### Метод `action_arduino_generate(self) -> None`
+
+#### Метод `_pick_board_fqbn(self)`
+
+Диалог выбора платы для сборки скетча.
+
+#### Метод `_ensure_board_fqbn(self, *, prompt: bool=True) -> str | None`
+
+FQBN для сборки скетча без тупикового предупреждения.
 
 #### Метод `action_arduino_compile(self) -> None`
 

@@ -7,8 +7,12 @@ from pathlib import Path
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -27,7 +31,8 @@ from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pseudo_c import build_pseudo_c
 from core.analysis.readable_cpp import readable_cpp_code
 from core.dependencies import dependency_report, sanitize_library_names
-from core.mcu_profiles import get_mcu_profile
+from core.config_manager import config
+from core.mcu_profiles import board_fqbn, get_mcu_profile
 from core.profiler import profile_program
 from gui.widgets.dependencies_dialog import DependenciesDialog
 from core.artifacts import (
@@ -1095,9 +1100,9 @@ class IrTabsMixin:
                 self, tr("title_attention"),
                 tr("msg_no_sketch_dir_build_tracks"))
             return
-        from core.arduino_compiler import ArduinoCliCompiler, fqbn_for_board
+        from core.arduino_compiler import ArduinoCliCompiler
 
-        fqbn = fqbn_for_board(getattr(self, "current_board_id", "") or "") or ""
+        fqbn = self._ensure_board_fqbn() or ""
         original_sha = None
         try:
             from core.artifacts import sha256_file
@@ -1415,9 +1420,8 @@ class IrTabsMixin:
         label = getattr(self, "lbl_arduino_board", None)
         if label is None:
             return
-        from core.mcu_profiles import board_fqbn
         board = self.current_board_id or "—"
-        fqbn = board_fqbn(self.current_board_id or "") or "FQBN не выбран"
+        fqbn = self._ensure_board_fqbn(prompt=False) or "FQBN не выбран"
         label.setText(f"{board} · {fqbn}")
         label.setToolTip(tr("tip_arduino_tab"))
 
@@ -1454,9 +1458,83 @@ class IrTabsMixin:
             return
         self._start_worker("arduino_generate", tr("status_arduino_generated"), **self._arduino_kwargs())
 
+    def _pick_board_fqbn(self):
+        """Диалог выбора платы для сборки скетча.
+
+        Пресеты с известным FQBN (предвыбор — текущий board_id или подсказка
+        по MCU проекта) либо ручной FQBN для плат вне пресетов/ядер.
+        Возвращает (board_id|None, fqbn|None); None целиком — отмена.
+        """
+        from core.mcu_profiles import boards_with_fqbn, suggest_board_id_for_mcu
+
+        presets = boards_with_fqbn()
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("btn_arduino_compile"))
+        layout = QVBoxLayout(dlg)
+        layout.addWidget(QLabel(tr("msg_no_board_fqbn")))
+        combo = QComboBox()
+        for board_id, name, fqbn in presets:
+            combo.addItem(f"{name} — {fqbn}", board_id)
+        combo.addItem(tr("board_custom_fqbn"), "")
+        wanted = getattr(self, "current_board_id", "") or \
+            suggest_board_id_for_mcu(getattr(self, "current_mcu", ""))
+        if wanted:
+            index = combo.findData(wanted)
+            if index >= 0:
+                combo.setCurrentIndex(index)
+        custom_edit = QLineEdit()
+        custom_edit.setPlaceholderText("arduino:avr:uno")
+        custom_edit.setEnabled(not combo.currentData())
+        combo.currentIndexChanged.connect(
+            lambda _i: custom_edit.setEnabled(not combo.currentData()))
+        layout.addWidget(combo)
+        layout.addWidget(custom_edit)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return None
+        board_id = str(combo.currentData() or "")
+        if board_id:
+            return board_id, board_fqbn(board_id)
+        custom = custom_edit.text().strip()
+        return (None, custom or None)
+
+    def _ensure_board_fqbn(self, *, prompt: bool = True) -> str | None:
+        """FQBN для сборки скетча без тупикового предупреждения.
+
+        Порядок: пресет выбранной платы → сохранённый вручную FQBN из
+        настроек → (prompt) диалог выбора. Выбор пресета пишется в проект
+        (meta board_id), ручной FQBN — в настройки приложения (ключ
+        arduino_custom_fqbn). None — плата не выбрана / диалог отменён.
+        """
+        fqbn = board_fqbn(getattr(self, "current_board_id", "") or "")
+        if fqbn:
+            return fqbn
+        custom = str(config.get("arduino_custom_fqbn", "") or "").strip()
+        if custom:
+            return custom
+        if not prompt:
+            return None
+        picked = self._pick_board_fqbn()
+        if picked is None:
+            return None
+        board_id, picked_fqbn = picked
+        if board_id:
+            self.current_board_id = board_id
+            try:
+                self.pm.update_board_settings(board_id=board_id)
+            except Exception:
+                pass  # без инициализированного проекта meta писать некуда
+            self._update_arduino_board_label()
+        elif picked_fqbn:
+            config.set("arduino_custom_fqbn", picked_fqbn)
+        return picked_fqbn or None
+
     def action_arduino_compile(self) -> None:
-        from core.mcu_profiles import board_fqbn
-        fqbn = board_fqbn(self.current_board_id or "")
+        fqbn = self._ensure_board_fqbn()
         if not fqbn:
             QMessageBox.warning(
                 self, tr("btn_arduino_compile"),

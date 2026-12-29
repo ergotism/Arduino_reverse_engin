@@ -1909,6 +1909,11 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             board_id = candidates[0] if candidates else ""
         fqbn = fqbn_for_board(board_id) if board_id else None
         if not fqbn:
+            # Тупикового предупреждения больше нет: предлагаем выбрать плату
+            # (пресет с FQBN или ручной FQBN); выбор пресета сохранится в проект.
+            fqbn = self._ensure_board_fqbn()
+            board_id = getattr(self, "current_board_id", "") or board_id
+        if not fqbn:
             QMessageBox.warning(
                 self, tr("title_signature_corpus"),
                 f"Для платы {board_id or self.current_mcu!r} нет известного FQBN. "
