@@ -1,5 +1,29 @@
 # gui/widgets/help_dialog.py
-from PySide6.QtWidgets import QDialog, QTextBrowser, QVBoxLayout
+"""Диалог справки: руководство и вся документация из docs/ по вкладкам.
+
+Первая вкладка — MANUAL.md («Руководство пользователя»), вторая — краткая
+встроенная справка (HELP_HTML), далее — остальные документы каталога docs/
+(MODULE_REFERENCE.md и пр.). Документы рендерятся лениво при первом открытии
+вкладки (MODULE_REFERENCE.md велик), ссылки .md внутри текста переключают
+вкладки, http(s) уходят во внешний браузер.
+"""
+from pathlib import Path
+from typing import Optional
+
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (
+    QDialog,
+    QHBoxLayout,
+    QLineEdit,
+    QPushButton,
+    QTabWidget,
+    QTextBrowser,
+    QVBoxLayout,
+)
+
+from core.docs_viewer import find_docs_dir, list_manual_documents, render_markdown_html
+from core.i18n import tr
 
 
 HELP_HTML = """
@@ -51,13 +75,123 @@ HELP_HTML = """
 """
 
 
+def _tab_label(title: str) -> str:
+    title = " ".join(title.split())
+    return title if len(title) <= 45 else title[:44] + "…"
+
+
 class HelpDialog(QDialog):
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, initial_doc: Optional[str] = None):
+        """initial_doc — имя файла из docs/ (например, MODULE_REFERENCE.md),
+        вкладку которого открыть сразу; по умолчанию — руководство (MANUAL.md)."""
         super().__init__(parent)
-        self.setWindowTitle("Справка и Документация разработчика")
-        self.resize(750, 560)
+        self.setWindowTitle(tr("menu_help"))
+        self.resize(920, 660)
 
         lay = QVBoxLayout(self)
-        browser = QTextBrowser(self)
-        browser.setHtml(HELP_HTML)
-        lay.addWidget(browser)
+        self.tabs = QTabWidget(self)
+        lay.addWidget(self.tabs)
+
+        self._docs_dir = find_docs_dir()
+        documents = list_manual_documents(self._docs_dir) if self._docs_dir else []
+
+        # Вкладки документов: браузер создаётся сразу, HTML — лениво.
+        for title, path in documents:
+            browser = QTextBrowser(self.tabs)
+            browser.setOpenLinks(False)
+            browser.anchorClicked.connect(self._on_anchor_clicked)
+            browser.setProperty("doc_path", str(path))
+            browser.setProperty("loaded", False)
+            self.tabs.addTab(browser, _tab_label(title))
+
+        # Краткая встроенная справка — сразу после руководства.
+        brief = QTextBrowser(self.tabs)
+        brief.setOpenLinks(False)
+        brief.anchorClicked.connect(self._on_anchor_clicked)
+        brief.setProperty("doc_path", "")
+        brief.setProperty("loaded", True)
+        brief.setHtml(HELP_HTML)
+        brief_index = 1 if documents else 0
+        self.tabs.insertTab(brief_index, brief, tr("help_tab_brief"))
+
+        if not documents:
+            note = QTextBrowser(self.tabs)
+            note.setOpenLinks(False)
+            note.setProperty("doc_path", "")
+            note.setProperty("loaded", True)
+            note.setHtml("<p>%s</p>" % tr("help_no_docs"))
+            self.tabs.addTab(note, tr("help_no_docs_tab"))
+
+        # Поиск по текущей вкладке + кнопка папки docs.
+        row = QHBoxLayout()
+        self.search_edit = QLineEdit(self)
+        self.search_edit.setPlaceholderText(tr("help_search_ph"))
+        self.search_edit.returnPressed.connect(self._find_in_current)
+        btn_find = QPushButton(tr("help_find"), self)
+        btn_find.clicked.connect(self._find_in_current)
+        btn_folder = QPushButton(tr("help_open_folder"), self)
+        btn_folder.setEnabled(self._docs_dir is not None)
+        btn_folder.clicked.connect(self._open_docs_folder)
+        row.addWidget(self.search_edit)
+        row.addWidget(btn_find)
+        row.addWidget(btn_folder)
+        lay.addLayout(row)
+
+        self.tabs.currentChanged.connect(lambda _i: self._ensure_loaded())
+        target = 0
+        if initial_doc:
+            wanted = Path(initial_doc).name.lower()
+            for idx in range(self.tabs.count()):
+                doc = self.tabs.widget(idx).property("doc_path") or ""
+                if doc and Path(doc).name.lower() == wanted:
+                    target = idx
+                    break
+        self.tabs.setCurrentIndex(target)
+        self._ensure_loaded()
+
+    # -- внутреннее -----------------------------------------------------
+
+    def current_browser(self) -> Optional[QTextBrowser]:
+        widget = self.tabs.currentWidget()
+        return widget if isinstance(widget, QTextBrowser) else None
+
+    def _find_in_current(self) -> None:
+        browser = self.current_browser()
+        needle = self.search_edit.text().strip()
+        if browser is not None and needle:
+            browser.find(needle)
+            browser.setFocus()
+
+    def _open_docs_folder(self) -> None:
+        if self._docs_dir is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self._docs_dir)))
+
+    def _ensure_loaded(self) -> None:
+        browser = self.current_browser()
+        if browser is None or browser.property("loaded"):
+            return
+        doc_path = browser.property("doc_path") or ""
+        browser.setProperty("loaded", True)
+        if not doc_path:
+            return
+        try:
+            text = Path(doc_path).read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            browser.setText("%s: %s" % (doc_path, exc))
+            return
+        browser.setHtml(render_markdown_html(text))
+
+    def _on_anchor_clicked(self, url: QUrl) -> None:
+        target = url.toLocalFile() or url.path()
+        if target.lower().endswith(".md"):
+            name = Path(target).name.lower()
+            for idx in range(self.tabs.count()):
+                widget = self.tabs.widget(idx)
+                doc = widget.property("doc_path") or ""
+                if doc and Path(doc).name.lower() == name:
+                    self.tabs.setCurrentIndex(idx)
+                    self._ensure_loaded()
+                    return
+            return
+        if url.scheme() in ("http", "https"):
+            QDesktopServices.openUrl(url)

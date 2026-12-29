@@ -1113,8 +1113,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
             QMessageBox.information(self, "OK", tr("msg_settings_applied"))
 
-    def open_help(self):
-        dlg = HelpDialog(self)
+    def open_help(self, doc_name=None):
+        dlg = HelpDialog(self, initial_doc=doc_name)
         dlg.exec()
 
     def action_new_project(self):
