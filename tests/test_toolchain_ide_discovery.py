@@ -116,3 +116,40 @@ def test_dependency_report_surfaces_ide_dirs():
     assert tools["arduino_ide_dir"].endswith("Arduino IDE")
     assert tools["arduino15_dir"].endswith("Arduino15")
     assert tools["arduino_cli"] is not None
+
+
+def test_ide_root_from_bundled_cli_layouts(tmp_path):
+    from core.toolchain_finder import _ide_root_from_bundled_cli
+
+    win_cli = _make_exe(tmp_path / "IDE/resources/app/lib/backend/resources/arduino-cli.exe")
+    assert _ide_root_from_bundled_cli(win_cli, platform="windows") == (tmp_path / "IDE").resolve()
+    mac_cli = _make_exe(
+        tmp_path / "Arduino IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli")
+    assert _ide_root_from_bundled_cli(mac_cli, platform="darwin") == (
+        tmp_path / "Arduino IDE.app").resolve()
+    standalone = _make_exe(tmp_path / "tools/arduino-cli")
+    assert _ide_root_from_bundled_cli(standalone, platform="linux") is None
+
+
+def test_find_all_tools_custom_cli_path_derives_ide_root(tmp_path, monkeypatch):
+    """Ручной путь к arduino-cli из настроек: CLI находится, корень IDE
+    выводится из bundled-раскладки без автопоиска, portable-Arduino15 виден."""
+    from core.toolchain_finder import _discover_arduino15_roots
+
+    ide_root = tmp_path / "portable-ide" / "Arduino IDE"
+    cli_name = "arduino-cli.exe" if os.name == "nt" else "arduino-cli"
+    cli = _make_exe(ide_root / "resources/app/lib/backend/resources" / cli_name)
+    portable = ide_root / "portable"
+    portable.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr("core.toolchain_finder.shutil.which", lambda *a, **k: None)
+    monkeypatch.delenv("ARDUINO_IDE_DIR", raising=False)
+    monkeypatch.delenv("ARDUINO_DIRECTORIES_DATA", raising=False)
+    ToolchainFinder.clear_cache()
+    try:
+        tc = ToolchainFinder.find_all_tools(custom_arduino_cli_path=str(cli))
+        assert tc.arduino_cli == cli.resolve()
+        assert tc.arduino_ide_dir == ide_root.resolve()
+        roots15 = [Path(p).resolve() for p in _discover_arduino15_roots([ide_root])]
+        assert portable.resolve() in roots15
+    finally:
+        ToolchainFinder.clear_cache()

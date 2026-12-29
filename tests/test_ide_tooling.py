@@ -783,3 +783,36 @@ def test_ensure_board_fqbn_offscreen(tmp_path: Path, monkeypatch) -> None:
     finally:
         win.close()
         win.deleteLater()
+
+
+def test_discover_toolchain_honors_custom_arduino_cli_path(
+        tmp_path: Path, monkeypatch) -> None:
+    """Настройки → путь к arduino-cli обязан попадать в снимок тулчейна
+    (диалог «Зависимости» показывает именно его), а не только в ArduinoCliCompiler."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+        from gui.main_window import MainWindow
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    cli_name = "arduino-cli.exe" if sys.platform == "win32" else "arduino-cli"
+    fake_cli = tmp_path / cli_name
+    fake_cli.write_text("", encoding="utf-8")
+    try:
+        fake_cli.chmod(0o755)
+    except OSError:
+        pass
+    from core.config_manager import config as app_config
+    from core.toolchain_finder import ToolchainFinder
+
+    monkeypatch.setattr(
+        app_config, "get",
+        lambda key, default=None:
+            str(fake_cli) if key == "custom_arduino_cli_path" else default)
+    ToolchainFinder.clear_cache()
+    try:
+        paths = MainWindow._discover_toolchain(force_refresh=True)
+        assert paths.arduino_cli == fake_cli.resolve()
+    finally:
+        ToolchainFinder.clear_cache()
