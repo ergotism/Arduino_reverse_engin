@@ -85,11 +85,13 @@ def _synthetic_program():
     put(0x0240, _rec("ret"))
     put(0x0300, _rec("call", ["pinMode"], target="0x0400"))
     put(0x0302, _rec("call", ["helper"], target="0x0320"))
+    put(0x0304, _rec("ret"))
     put(0x0320, _rec("call", ["millis"], target="0x0600"))
     put(0x0322, _rec("ret"))
     put(0x0340, _rec("call", ["digitalWrite"], target="0x0420"))
     put(0x0342, _rec("call", ["SerialWrite"], target="0x0520"))
     put(0x0344, _rec("rjmp", ["0x0340"], target="0x0340"))
+    put(0x0346, _rec("ret"))
     put(0x0360, _rec("lds", ["r24", "0x0200"]))
     put(0x0364, _rec("reti"))
     # pinMode: Z = &port_to_mode_PGM (таблица DDR), lpm при cli
@@ -119,7 +121,8 @@ def _synthetic_program():
     # millis: cli; lds счётчик; in TCNT0; sei
     put(0x0600, _rec("cli"))
     put(0x0602, _rec("lds", ["r24", "0x0200"]))
-    put(0x0606, _rec("in", ["r25", "0x26"]))
+    put(0x0604, _rec("lds", ["r25", "0x0201"]))
+    put(0x0606, _rec("lds", ["r26", "0x0202"]))
     put(0x0608, _rec("sei"))
     put(0x060A, _rec("ret"))
     # SPI-библиотека: sts SPCR
@@ -140,15 +143,15 @@ def _synthetic_program():
                     callees={0x0200, 0x0240, 0x0300, 0x0340}),
         0x0200: _fn(0x0200, [0x0200, 0x0202]),
         0x0240: _fn(0x0240, [0x0240]),
-        0x0300: _fn(0x0300, [0x0300, 0x0302], callees={0x0400, 0x0320}),
+        0x0300: _fn(0x0300, [0x0300, 0x0302, 0x0304], callees={0x0400, 0x0320}),
         0x0320: _fn(0x0320, [0x0320, 0x0322], callees={0x0600}),
-        0x0340: _fn(0x0340, [0x0340, 0x0342, 0x0344], callees={0x0420, 0x0520}),
+        0x0340: _fn(0x0340, [0x0340, 0x0342, 0x0344, 0x0346], callees={0x0420, 0x0520}),
         0x0360: _fn(0x0360, [0x0360, 0x0364], is_isr=True),
         0x0400: _fn(0x0400, [0x0400, 0x0402, 0x0404, 0x0406, 0x0408]),
         0x0420: _fn(0x0420, [0x0420, 0x0422, 0x0424, 0x0426, 0x0428]),
         0x0500: _fn(0x0500, [0x0500, 0x0504, 0x0508]),
         0x0520: _fn(0x0520, [0x0520, 0x0524, 0x0528]),
-        0x0600: _fn(0x0600, [0x0600, 0x0602, 0x0606, 0x0608, 0x060A]),
+        0x0600: _fn(0x0600, [0x0600, 0x0602, 0x0604, 0x0606, 0x0608, 0x060A]),
         0x0700: _fn(0x0700, [0x0700, 0x0704]),
         0x0800: _fn(0x0800, [0x0800, 0x0804, 0x0806], is_isr=True),
         0x2000: _fn(0x2000, [0x2000], callees={0x2010}),
@@ -296,15 +299,17 @@ def test_icall_stops_cluster_expansion():
 
 
 def test_uart_ctor_recognized_by_register_pointers():
-    # ctor HardwareSerial0 хранит адреса UCSR0A/UCSR0B/UDR0 в полях объекта:
-    # методы класса потом дёргают регистры через указатели, прямых
-    # обращений к SFR нет — маркер только в ctor.
+    # ctor HardwareSerial0 хранит ВСЕ шесть адресов регистров UART0
+    # (UCSR0A/B/C, UBRR0L/H, UDR0) в полях объекта: методы класса потом
+    # дёргают регистры через указатели, прямых обращений к SFR нет —
+    # маркер только в ctor. Порог ≥5 из 6: три случайных ldi-константы
+    # в большой функции ctor-ом не считаются (ложные срабатывания на «222»).
     prog = _synthetic_program()
-    prog.functions[0x0580] = _fn(0x0580, [0x0580, 0x0582, 0x0584, 0x0586])
-    prog.records[0x0580] = _rec("ldi", ["r24", "0xC0"])
-    prog.records[0x0582] = _rec("ldi", ["r24", "0xC2"])
-    prog.records[0x0584] = _rec("ldi", ["r24", "0xC6"])
-    prog.records[0x0586] = _rec("ret")
+    prog.functions[0x0580] = _fn(
+        0x0580, [0x0580, 0x0582, 0x0584, 0x0586, 0x0588, 0x058A, 0x058C])
+    for i, reg in enumerate((0xC0, 0xC1, 0xC2, 0xC4, 0xC5, 0xC6)):
+        prog.records[0x0580 + 2 * i] = _rec("ldi", ["r24", f"0x{reg:02X}"])
+    prog.records[0x058C] = _rec("ret")
     cls = classify_program(prog)
     assert "ctor HardwareSerial0" in cls.core.get(0x0580, "")
 
@@ -440,3 +445,45 @@ def test_delay_recognized_core():
     assert 0x0C00 in cls.core and 0x0C00 not in cls.user
     # loop() пользуется millis() в цикле, но корнем не переименовывается
     assert cls.loop_addr == 0x0340 and 0x0340 in cls.user
+
+
+def test_mega_pin_fragment_cannot_be_setup_loop():
+    # Регрессия перегенерации «222» (919 строк, но setup/loop — нет):
+    # на Mega таблицы портов адресуются арифметикой (pin − 0xB0/0xF6),
+    # ldi-пары базы нет — port_table не разрешался, и фрагменты
+    # pinMode/digitalWrite снова назначались setup()/loop().
+    # Отсекают: wiring_atomic (lpm/elpm под cli) и отсутствие ret.
+    prog = _synthetic_program()
+    prog.functions[0x0D00] = _fn(0x0D00, [0x0D00, 0x0D02, 0x0D04, 0x0D06])
+    prog.records[0x0D00] = _rec("cli")
+    prog.records[0x0D02] = _rec("lpm", ["r24", "Z"])
+    prog.records[0x0D04] = _rec("subi", ["r30", "0xB0"])
+    prog.records[0x0D06] = _rec("ret")  # ret есть — отсекает wiring_atomic
+    prog.functions[0x0D20] = _fn(0x0D20, [0x0D20, 0x0D22, 0x0D24])
+    prog.records[0x0D20] = _rec("cli")
+    prog.records[0x0D22] = _rec("elpm", ["r24", "Z"])
+    prog.records[0x0D24] = _rec("subi", ["r30", "0xF6"])  # без ret
+    prog.records[0x0106] = _rec("call", ["pinModeMega"], target="0x0D00")
+    prog.records[0x010A] = _rec("call", ["dwMega"], target="0x0D20")
+    prog.functions[0x0100].callees = {0x0200, 0x0240, 0x0D00, 0x0D20}
+    cls = classify_program(prog)
+    assert cls.setup_addr != 0x0D00 and cls.loop_addr != 0x0D20
+    assert cls.setup_addr != 0x0D20 and cls.loop_addr != 0x0D00
+    assert 0x0D00 not in cls.user and 0x0D20 not in cls.user
+    assert 0x0D00 in cls.core and 0x0D20 in cls.core
+
+
+def test_micros_named_without_lsl_shift():
+    # «222»: micros() со сдвигом <<8 через add (не lsl) называлась millis —
+    # из-за этого не срабатывали распознаватели delay()/pulseIn().
+    prog = _synthetic_program()
+    prog.functions[0x0A00] = _fn(
+        0x0A00, [0x0A00, 0x0A02, 0x0A04, 0x0A06, 0x0A08])
+    prog.records[0x0A00] = _rec("cli")
+    prog.records[0x0A02] = _rec("lds", ["r24", "0x0200"])
+    prog.records[0x0A04] = _rec("in", ["r25", "0x26"])
+    prog.records[0x0A06] = _rec("add", ["r24", "r24"])
+    prog.records[0x0A08] = _rec("ret")
+    cls = classify_program(prog)
+    assert cls.names.get(0x0A00) == "micros"
+    assert cls.names.get(0x0600) == "millis"

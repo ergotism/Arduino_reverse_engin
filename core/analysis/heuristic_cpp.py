@@ -423,7 +423,13 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
                 lines.append(f"//   {name}  (@0x{addr:04X}) — {reason}")
             elif addr in proto_by_entry and re.search(
                     rf"\bfn_0x{addr:04X}\s*\(", joined_user):
-                lines.append(proto_by_entry[addr]
+                proto = proto_by_entry[addr]
+                # Прототип без параметров, а вызовы в пользовательских телах
+                # передают аргументы (общий хвост либgcc/проводки): честный
+                # void() не скомпилируется — объявляем вариадиком.
+                if re.search(rf"\bfn_0x{addr:04X}\s*\(\s*[^)\s]", joined_user):
+                    proto = re.sub(r"\(\s*void\s*\)", "(...)", proto)
+                lines.append(proto
                              + f"  // @0x{addr:04X}: {reason}; тело не перенесено")
             else:
                 lines.append(f"//   fn_0x{addr:04X} — {reason}")

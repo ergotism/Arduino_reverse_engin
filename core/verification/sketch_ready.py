@@ -421,23 +421,30 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         if use_user_entries:
             # setup()/loop() — тела пользовательских функций как есть:
             # рантайм Arduino (init/reset) при сборке в IDE сделает работу за нас.
+            # setup()/loop() объявлены void — seed-присваивания из параметров
+            # транслитерации (r24 = arg;) в них не компилируются; убираем
+            # так же, как для ISR выше («222»: r24 = arg в setup()).
+            def _strip_seeds(txt: str) -> str:
+                return re.sub(r"^\s*(r\d+)\s*=\s*(in_\1|arg\w*)\s*;\s*$", "", txt, flags=re.M)
+
             if cls_setup == cls_loop:
-                decls, pre_loop, loop_part = _split_main(functions[cls_setup]["body"])
+                decls, pre_loop, loop_part = _split_main(
+                    _strip_seeds(functions[cls_setup]["body"]))
                 setup_text = _clean_body(
                     "\n".join(x for x in (decls, pre_loop) if x.strip()))
                 if loop_part.strip():
                     loop_body = _clean_body(
                         (decls + "\n" + loop_part) if decls.strip() else loop_part)
                 else:
-                    loop_body = _clean_body(functions[cls_setup]["body"])
+                    loop_body = _clean_body(_strip_seeds(functions[cls_setup]["body"]))
                 loop_label = (f"монолитный main @0x{cls_setup:04X} "
                               "(setup+loop в одной пользовательской функции)")
                 setup_label = f"pre-loop часть @0x{cls_setup:04X}"
             else:
                 setup_text = _strip_self_loop_tail(
-                    _clean_body(functions[cls_setup]["body"]))
+                    _clean_body(_strip_seeds(functions[cls_setup]["body"])))
                 loop_body = _strip_self_loop_tail(
-                    _clean_body(functions[cls_loop]["body"]))
+                    _clean_body(_strip_seeds(functions[cls_loop]["body"])))
                 loop_label = f"loop @0x{cls_loop:04X}"
                 setup_label = f"setup @0x{cls_setup:04X}"
         elif main_addr is not None and main_addr != reset_addr:

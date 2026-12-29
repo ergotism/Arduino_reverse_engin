@@ -170,7 +170,7 @@ def _api_entries(program: Any, functions: dict) -> set[int]:
     for entry, sig in sigs.items():
         if entry not in functions:
             continue
-        if sig.port_table:
+        if sig.port_table or sig.wiring_atomic:
             out.add(entry)
         elif _api_name(entry, sig, bool(getattr(functions[entry], "is_isr", False)), ""):
             out.add(entry)
@@ -178,7 +178,8 @@ def _api_entries(program: Any, functions: dict) -> set[int]:
 
 
 def _plausible_setup_loop(program: Any, functions: dict, entry: int,
-                          api_entries: set[int]) -> bool:
+                          api_entries: set[int], *,
+                          allow_no_ret: bool = False) -> bool:
     """setup()/loop() — обычные вызываемые функции: не ядро/ISR и не хвост.
 
     Общий хвост (shared tail) вида «Z*=2; RAMPZ; elpm; eijmp» не имеет ret
@@ -195,11 +196,16 @@ def _plausible_setup_loop(program: Any, functions: dict, entry: int,
         str(_record(program, int(a)).get("mnemonic", "")).lower()
         for a in (getattr(fn, "addresses", ()) or ())
     }
+    # Настоящие setup()/loop() вызываются из main() и обязаны возвращаться:
+    # ret в (разбитом по границам) теле есть всегда — общий эпилог после
+    # разбиения остаётся внутри тела. Фрагменты pinMode/digitalWrite после
+    # разбиения ret теряют (он в соседнем фрагменте) — это и отсекает их
+    # вместе с проверкой api_entries (lpm+cli на Mega).
+    # Исключение — монолитный main (allow_no_ret): bare-metal main крутит
+    # бесконечный цикл и не возвращается никогда.
     if mnems & {"ret", "reti"}:
         return True
-    # ret может отсутствовать в синтетических/частичных телах, но shared
-    # tail всегда заканчивается косвенным прыжком (ijmp/eijmp).
-    return not (mnems & {"ijmp", "eijmp", "icall", "eicall"})
+    return allow_no_ret and not (mnems & {"ijmp", "eijmp", "icall", "eicall"})
 
 
 def _detect_entries(program: Any, cls: CodeClassification) -> None:
@@ -355,6 +361,9 @@ class _FnSignals:
     write_regs: set[str] = field(default_factory=set)
     mnemonics: set[str] = field(default_factory=set)
     port_table: Optional[str] = None                       # DDR/PORT/PIN
+    wiring_atomic: bool = False  # lpm/elpm под cli: wiring_digital на Mega
+    # (таблицы адресуются арифметикой pin-база, ldi-пары нет — port_table молчит)
+    lds_count: int = 0           # число lds (32-битные чтения millis — маркер)
     immediates: set[int] = field(default_factory=set)      # ldi-константы (адреса в ctor)
 
 
@@ -493,6 +502,8 @@ def _signals(program: Any, defs: Any, reg_sets: dict[str, set[int]]) -> dict[int
             ops = [str(o).strip() for o in (rec.get("operands") or [])]
             seq.append((int(addr), mn, ops))
             sig.mnemonics.add(mn)
+            if mn == "lds":
+                sig.lds_count += 1
             if mn == "ldi" and len(ops) >= 2:
                 v = _try_int(ops[1])
                 if v is not None:
@@ -559,6 +570,8 @@ def _signals(program: Any, defs: Any, reg_sets: dict[str, set[int]]) -> dict[int
                 else:
                     sig.groups.add(_group_of(name))
         sig.port_table = _port_table_kind(program, seq, reg_sets)
+        sig.wiring_atomic = ("cli" in sig.mnemonics
+                             and bool(sig.mnemonics & {"lpm", "elpm"}))
         out[entry] = sig
     return out
 
@@ -612,11 +625,15 @@ def _api_name(entry: int, sig: _FnSignals, is_isr: bool,
             return f"{obj}.flush"
         if a in sig.read_regs:
             return f"{obj}.available"
-    # Таймерное время ядра.
+    # Таймерное время ядра. micros() читает TCNT0 под cli; сдвиг <<8
+    # компилятор на -Os часто делает через add, а не lsl, — мнемонику
+    # сдвига не требуем (иначе micros() назывался millis, см. «222»).
+    # millis() TCNT0 не читает: под cli читает 32-битные счётчики (≥2 lds).
     if "TCNT0" in sig.read_regs and "lds" in sig.mnemonics \
             and ("cli" in sig.mnemonics or "sei" in sig.mnemonics):
-        if sig.mnemonics & {"lsl", "mul", "muls"}:
-            return "micros"
+        return "micros"
+    if "TCNT0" not in sig.read_regs and sig.lds_count >= 2 \
+            and ("cli" in sig.mnemonics or "sei" in sig.mnemonics):
         return "millis"
     # Аналоговые функции wiring_analog.
     if "ADCL" in sig.read_regs or "ADCH" in sig.read_regs:
@@ -657,13 +674,17 @@ def _uart_ctor_index(sig: _FnSignals, uart_addrs: dict[int, set[int]]) -> Option
     обращений к SFR нет) — ctor по ldi-константам адресов единственный
     надёжный маркер объекта SerialN.
     """
+    # Настоящий ctor сохраняет ВСЕ шесть адресов регистров UARTn
+    # (UCSRnA/B/C, UBRRnL/H, UDRn). Порог 3–4 давал ложные срабатывания
+    # на случайных ldi-константах больших фрагментов («222»: setup/loop
+    # метились ctor HardwareSerial1) — требуем ≥5 из 6.
     for idx, addrs in sorted(uart_addrs.items()):
         if all(a <= 0xFF for a in addrs):
-            if len(sig.immediates & addrs) >= 3:
+            if len(sig.immediates & addrs) >= 5:
                 return idx
         else:
-            # адреса >0xFF: ldi несёт младший байт; требуем больше совпадений
-            if len(sig.immediates & {a & 0xFF for a in addrs}) >= 4:
+            # адреса >0xFF: ldi несёт младший байт; требуем ≥5 совпадений
+            if len(sig.immediates & {a & 0xFF for a in addrs}) >= 5:
                 return idx
     return None
 
@@ -692,7 +713,7 @@ def _body_inf_loop_index(lines: list[str]) -> Optional[int]:
 
 
 def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
-                        functions: dict) -> None:
+                        functions: dict, program: Any = None) -> None:
     """Фолбэк определения main/setup/loop по текстам тел эвристики.
 
     Нужен, когда рекорды IR не дают целей вызовов (нет target/successors):
@@ -734,6 +755,10 @@ def _detect_from_bodies(cls: CodeClassification, bodies: dict[int, str],
         if head_calls and pre_calls:
             if pre_calls[-1] in api_entries or head_calls[0] in api_entries:
                 continue
+            if program is not None and not (
+                    _plausible_setup_loop(program, functions, pre_calls[-1], api_entries)
+                    and _plausible_setup_loop(program, functions, head_calls[0], api_entries)):
+                continue
             cls.main_addr = addr
             cls.setup_addr = pre_calls[-1]
             cls.loop_addr = head_calls[0]
@@ -769,7 +794,7 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
         # Текстовый детект может перебить монолитное предположение IR
         # (например, монолит «назначили» на CRT-хелпер из reset).
         try:
-            _detect_from_bodies(cls, bodies, functions)
+            _detect_from_bodies(cls, bodies, functions, program)
         except Exception as exc:
             cls.diagnostics.append(f"детект входа по телам упал: {exc!r}")
 
@@ -850,6 +875,9 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
                              "(сохраняет указатели на регистры UART)")
         elif sig.port_table:
             strong[entry] = f"таблица портов {sig.port_table} (wiring_digital ядра)"
+        elif sig.wiring_atomic:
+            strong[entry] = ("wiring_digital ядра (lpm-таблица под cli; "
+                             "тип таблицы не разрешён)")
         elif any(g in _STRONG_GROUPS or re.fullmatch(r"uart\d+", g or "")
                  for g in sig.groups):
             labels = []
@@ -925,7 +953,8 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
         n_insn = len(getattr(functions[entry], "addresses", ()) or ())
         # pulseIn уже мог получить strong/names=digitalRead по PIN-таблице —
         # вызов micros() отличает его от настоящего digitalRead.
-        if sig.port_table == "PIN" and callee_names & {"micros", "millis"}:
+        if (sig.port_table == "PIN" or sig.wiring_atomic) \
+                and callee_names & {"micros", "millis"}:
             cls.names[entry] = "pulseIn"
             strong[entry] = "Arduino API: pulseIn (PIN-таблица + micros-цикл)"
             continue
@@ -959,9 +988,13 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
         roots_api = _api_entries(program, functions)
     except Exception:
         roots_api = set()
+    # Правдоподобие корней — только _plausible (ret + не-API + не-ISR):
+    # ложные strong-метки (напр. ctor по случайным ldi-константам) не должны
+    # ветировать уже проверенные детектом корни. Члены span по strong
+    # по-прежнему отсекаются в финальном проходе.
     roots_ok = bool(user_roots) and all(
-        _plausible_setup_loop(program, functions, r, roots_api)
-        and r not in strong
+        _plausible_setup_loop(program, functions, r, roots_api,
+                              allow_no_ret=cls.monolithic_main)
         for r in user_roots
     )
     if not roots_ok and user_roots:
@@ -1024,6 +1057,9 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
         if entry == cls.reset_addr:
             cls.core[entry] = strong.get(entry, "reset (CRT-код avr-libc)")
             continue
+        if roots_ok and entry in user_roots:
+            cls.user.add(entry)
+            continue
         if entry in strong:
             cls.core[entry] = strong[entry]
             continue
@@ -1046,7 +1082,8 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
             cls.library[entry] = ("C++-метод класса (vtable/icall) вне объекта "
                                   "скетча — библиотека/ядро")
             continue
-        if signals[entry].port_table or cls.names.get(entry) in (
+        if signals[entry].port_table or signals[entry].wiring_atomic \
+                or cls.names.get(entry) in (
                 "pinMode", "digitalWrite", "digitalRead", "millis", "micros",
                 "delay", "pulseIn"):
             cls.core[entry] = "Arduino API ядра"
