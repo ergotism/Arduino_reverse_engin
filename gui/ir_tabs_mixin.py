@@ -896,17 +896,17 @@ class IrTabsMixin:
     def _variant_compile_prereqs(self, variant: str) -> Path | None:
         """Общие проверки компиляции варианта; возвращает build-каталог или None."""
         if not self.current_project_dir:
-            QMessageBox.warning(self, "Внимание", "Сначала создайте или откройте проект.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_create_or_open_project"))
             return None
         prof = get_mcu_profile(self.current_mcu) or {}
         if prof.get("architecture") != "avr":
             QMessageBox.information(
-                self, "Компиляция C++",
-                f"Встроенная компиляция C++ пока поддерживает только AVR (выбран {self.current_mcu}).")
+                self, tr("title_compile_cpp"),
+                tr("msg_cpp_compile_avr_only").format(self.current_mcu))
             return None
         sketch_dir = self._project_sketch_dir()
         if sketch_dir is None:
-            QMessageBox.warning(self, "Внимание", "Не определён каталог скетча проекта.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_sketch_dir_unknown"))
             return None
         return sketch_dir / "build"
 
@@ -924,7 +924,7 @@ class IrTabsMixin:
             return
         code = editor.toPlainText() if editor is not None else ""
         if not code.strip():
-            QMessageBox.warning(self, "Внимание", "Текущий вариант пуст: сначала постройте трек.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_variant_empty"))
             return
         build_dir = self._variant_compile_prereqs(variant)
         if build_dir is None:
@@ -947,7 +947,7 @@ class IrTabsMixin:
             return
         code = editor.toPlainText() if editor is not None else ""
         if not code.strip():
-            QMessageBox.warning(self, "Внимание", "Текущий вариант пуст: сначала постройте трек.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_variant_empty"))
             return
         self._start_worker(
             "check_syntax", "Проверка синтаксиса C++ (avr-g++ -fsyntax-only)...",
@@ -961,11 +961,11 @@ class IrTabsMixin:
         if variant is None or editor is None:
             QMessageBox.information(
                 self, tr("btn_run_variant"),
-                "Откройте вкладку с C++-вариантом или скетчем и запустите её код.")
+                tr("msg_open_variant_tab_to_run"))
             return
         code = editor.toPlainText()
         if not code.strip():
-            QMessageBox.warning(self, "Внимание", "Текущий вариант пуст: сначала постройте трек.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_variant_empty"))
             return
         self._start_worker(
             "run_variant", tr("status_run_variant"),
@@ -976,8 +976,8 @@ class IrTabsMixin:
         sketch_dir = self._project_sketch_dir()
         if sketch_dir is None or not sketch_dir.is_dir():
             QMessageBox.warning(
-                self, "Внимание",
-                "Нет каталога скетча проекта. Сначала постройте треки/скетч конвейером или кнопками треков.")
+                self, tr("title_attention"),
+                tr("msg_no_sketch_dir_build_tracks"))
             return
         from core.arduino_compiler import ArduinoCliCompiler, fqbn_for_board
 
@@ -1031,7 +1031,7 @@ class IrTabsMixin:
         if not sources:
             QMessageBox.information(
                 self, tr("btn_dependencies"),
-                "Нет вариантов для анализа зависимостей: постройте треки или скетч.")
+                tr("msg_no_variants_for_deps"))
             return
         from core.arduino_compiler import ArduinoCliCompiler
 
@@ -1164,7 +1164,7 @@ class IrTabsMixin:
         if not raw.strip():
             QMessageBox.information(
                 self, tr("tab_asm"),
-                "ASM пуст: откройте HEX прошивки или .asm файл проекта.")
+                tr("msg_asm_empty_open"))
             return
         self._set_raw_asm(raw)
         written = self._write_stage_file("asm", raw)
@@ -1182,7 +1182,7 @@ class IrTabsMixin:
         if not self._get_raw_asm().strip():
             QMessageBox.information(
                 self, tr("tab_asm"),
-                "ASM пуст: откройте HEX прошивки или .asm файл проекта.")
+                tr("msg_asm_empty_open"))
             return
         written: list[str] = []
 
@@ -1328,8 +1328,7 @@ class IrTabsMixin:
         if not fqbn:
             QMessageBox.warning(
                 self, tr("btn_arduino_compile"),
-                "Не выбран FQBN платы. Выберите плату Arduino (Uno/Nano/Mega…), "
-                "чтобы сборка .ino была определённой.")
+                tr("msg_no_board_fqbn"))
             return
         text = self.arduino_editor.toPlainText()
         if not text.strip():
@@ -1466,7 +1465,7 @@ class IrTabsMixin:
         try:
             path.write_text(editor.toPlainText(), encoding="utf-8")
         except OSError as exc:
-            QMessageBox.warning(self, "Сохранение файла", f"{path.name}: {exc}")
+            QMessageBox.warning(self, tr("title_file_save"), f"{path.name}: {exc}")
             return
         self.statusBar().showMessage(f"Сохранено: {path}")
         self._refresh_project_files()
@@ -1484,12 +1483,12 @@ class IrTabsMixin:
                 return
         try:
             if path.stat().st_size > 5_000_000:
-                QMessageBox.warning(self, "Файл слишком большой",
-                                    f"{path.name}: больше 5 МБ — не открывается.")
+                QMessageBox.warning(self, tr("title_file_too_large"),
+                                    tr("msg_file_too_large_open").format(path.name))
                 return
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
-            QMessageBox.warning(self, "Открытие файла", f"{path.name}: {exc}")
+            QMessageBox.warning(self, tr("title_open_file"), f"{path.name}: {exc}")
             return
         theme_name = getattr(self, "_doc_theme_name", "dark")
         suffix = path.suffix.lower()
@@ -1542,12 +1541,12 @@ class IrTabsMixin:
                 return
         try:
             if path.stat().st_size > 5_000_000:
-                QMessageBox.warning(self, "Файл слишком большой",
-                                    f"{path.name}: больше 5 МБ — документ не открывается.")
+                QMessageBox.warning(self, tr("title_file_too_large"),
+                                    tr("msg_doc_too_large_open").format(path.name))
                 return
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
-            QMessageBox.warning(self, "Открытие файла", f"{path.name}: {exc}")
+            QMessageBox.warning(self, tr("title_open_file"), f"{path.name}: {exc}")
             return
         theme_name = getattr(self, "_doc_theme_name", "dark")
         editor = CodeEditor(theme_name=theme_name, comment_prefix="//")

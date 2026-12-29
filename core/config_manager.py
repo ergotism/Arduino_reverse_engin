@@ -51,6 +51,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "git_auto_commit": True,      # авто-коммиты, только если Git включён в проекте
     "default_mcu": "atmega328p",
     "default_baudrate": 115200,
+    "log_level": "INFO",          # DEBUG/INFO/WARNING/ERROR — файл logs/mcu_ide.log
 }
 
 # Устаревшее имя темы -> каноническое имя в ThemeManager

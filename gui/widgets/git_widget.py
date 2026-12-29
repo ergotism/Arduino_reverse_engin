@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.git_tracker import ProjectGitTracker
+from core.i18n import tr
 
 
 class DiffHighlighter(QSyntaxHighlighter):
@@ -207,7 +208,7 @@ class GitWidget(QWidget):
             return
         res = self._tracker.init_repo()
         if not res.get("success"):
-            QMessageBox.warning(self, "Git", f"Не удалось инициализировать репозиторий:\n{res.get('error')}")
+            QMessageBox.warning(self, "Git", tr("msg_git_init_failed").format(res.get('error')))
             return
         self.refresh()
 
@@ -218,10 +219,10 @@ class GitWidget(QWidget):
         msg = self.msg_input.text().strip() or "Manual checkpoint"
         res = self._tracker.commit(msg)
         if not res.get("success"):
-            QMessageBox.warning(self, "Git", f"Ошибка коммита:\n{res.get('error')}")
+            QMessageBox.warning(self, "Git", tr("msg_git_commit_error").format(res.get('error')))
             return
         if not res.get("committed"):
-            QMessageBox.information(self, "Git", "Нет изменений для коммита.")
+            QMessageBox.information(self, "Git", tr("msg_nothing_to_commit"))
             return
         self.msg_input.clear()
         self.refresh()
@@ -255,8 +256,8 @@ class GitWidget(QWidget):
         short = item.text(0)
         reply = QMessageBox.question(
             self,
-            "Восстановление файла",
-            f"Заменить текущий файл «{rel_path}» версией из коммита {short}?",
+            tr("title_file_restore"),
+            tr("msg_git_replace_file").format(rel_path, short),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No,
         )
@@ -265,7 +266,7 @@ class GitWidget(QWidget):
         try:
             self._tracker.restore_file(rev, rel_path)
         except Exception as exc:
-            QMessageBox.warning(self, "Git", f"Не удалось восстановить файл:\n{exc}")
+            QMessageBox.warning(self, "Git", tr("msg_git_restore_failed").format(exc))
             return
         self.file_restored.emit(rel_path)
         self.refresh()

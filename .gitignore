@@ -26,3 +26,6 @@ dist/
 .mypy_cache/
 .ruff_cache/
 .coverage
+
+# Логи приложения (core/log_setup.py)
+logs/

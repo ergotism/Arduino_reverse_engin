@@ -303,7 +303,7 @@ class DumpMcuDialog(QDialog):
         prog = str(self.prog_combo.currentData())
         port = self.selected_port()
         if not port and not is_usb_programmer(prog):
-            QMessageBox.warning(self, "Внимание", "Выберите или введите COM/USB-порт.")
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_choose_port"))
             return
         if not port and is_usb_programmer(prog):
             self.port_combo.setEditText("usb")
@@ -311,7 +311,7 @@ class DumpMcuDialog(QDialog):
             raw_b = self.baud_combo.currentText().strip()
             if not raw_b.isdigit() or not (MIN_BAUDRATE <= int(raw_b) <= MAX_BAUDRATE):
                 QMessageBox.warning(
-                    self, "Внимание", f"Скорость должна быть в диапазоне {MIN_BAUDRATE}..{MAX_BAUDRATE} бод."
+                    self, tr("title_attention"), tr("msg_baud_range").format(MIN_BAUDRATE, MAX_BAUDRATE)
                 )
                 return
         self.accept()

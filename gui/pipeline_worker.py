@@ -1,6 +1,7 @@
 """Фоновый поток MainWindow для долгих операций."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 import threading
 
@@ -517,6 +518,8 @@ class PipelineWorker(QThread):
                 self.result_ready.emit({"type": "arduino_compile", "result": res})
 
         except Exception as e:
+            logging.getLogger(__name__).exception(
+                "PipelineWorker action=%s failed", self.action_name)
             self.error.emit(str(e))
 
     def _run_arduino_pipeline(self) -> None:

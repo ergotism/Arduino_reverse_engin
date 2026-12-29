@@ -38,6 +38,7 @@ from core.analysis.call_graph import (
     filter_call_graph_neighborhood,
 )
 from gui.theme_manager import get_editor_palette
+from core.i18n import tr
 
 
 class _GraphView(QGraphicsView):
@@ -691,7 +692,7 @@ class GraphWidget(QWidget):
         try:
             Path(path).write_text(self._current_graph.to_dot(), encoding="utf-8")
         except OSError as exc:
-            QMessageBox.critical(self, "Ошибка сохранения DOT", str(exc))
+            QMessageBox.critical(self, tr("title_dot_save_error"), str(exc))
 
     def export_png(self) -> None:
         if not self._current_graph.nodes:
@@ -711,4 +712,4 @@ class GraphWidget(QWidget):
         finally:
             painter.end()
         if not img.save(path, "PNG"):
-            QMessageBox.critical(self, "Ошибка сохранения PNG", f"Не удалось сохранить {path}")
+            QMessageBox.critical(self, tr("title_png_save_error"), tr("msg_save_failed_named").format(path))

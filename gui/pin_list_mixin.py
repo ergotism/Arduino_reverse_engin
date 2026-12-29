@@ -71,7 +71,7 @@ class PinListMixin:
                 except (OSError, RuntimeError) as exc:
                     QMessageBox.warning(
                         self, tr("title_generate_cpp_ir"),
-                        f"Не удалось сохранить копию текущего кода: {exc}")
+                        tr("msg_backup_save_failed").format(exc))
                     return
         self.cpp_editor.setPlainText(code)
         self._request_pin_list(save=True)

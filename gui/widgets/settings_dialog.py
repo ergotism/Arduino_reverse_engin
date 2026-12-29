@@ -11,7 +11,8 @@ while _root.parent != _root:
     _root = _root.parent
 
 from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QIntValidator
+from PySide6.QtCore import QUrl
+from PySide6.QtGui import QDesktopServices, QIntValidator
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressDialog,
@@ -19,8 +20,10 @@ from PySide6.QtWidgets import (
 )
 from core.backends.rizin_backend import RizinBackend
 from core.config_manager import config
+from core.log_setup import get_log_path
 from core.mcu_profiles import MAX_BAUDRATE, MCU_PROFILES, MIN_BAUDRATE, STANDARD_BAUDRATES
 from gui.theme_manager import THEMES, normalize_theme_name
+from core.i18n import tr
 
 BAUDRATES = list(STANDARD_BAUDRATES)
 
@@ -233,6 +236,17 @@ class SettingsDialog(QDialog):
         tools_lay.addRow("", self.lbl_rizin_status)
         self._rz_worker = None
 
+        self.log_path_edit = QLineEdit(str(get_log_path()))
+        self.log_path_edit.setReadOnly(True)
+        btn_open_log = QPushButton(tr("btn_open_folder"))
+        btn_open_log.clicked.connect(
+            lambda: QDesktopServices.openUrl(
+                QUrl.fromLocalFile(str(get_log_path().parent))))
+        hlog = QHBoxLayout()
+        hlog.addWidget(self.log_path_edit, 1)
+        hlog.addWidget(btn_open_log)
+        tools_lay.addRow(tr("settings_log_file") + ":", hlog)
+
         self.ghidra_dir = QLineEdit(str(config.get("custom_ghidra_dir", "")))
         self.ghidra_dir.setPlaceholderText("Каталог Ghidra (или GHIDRA_INSTALL_DIR)")
         btn_browse_gh = QPushButton("Обзор...")
@@ -337,7 +351,7 @@ class SettingsDialog(QDialog):
         )
         ans = QMessageBox.question(
             self,
-            "Установка Rizin + rz-ghidra",
+            tr("title_rizin_install"),
             "Скачать официальный релиз Rizin + плагин rz-ghidra с github.com/rizinorg?\n"
             "(На Windows это официальный архив Cutter с готовыми rizin.exe и core_ghidra.dll, ~134 МБ; "
             "он сохранится в локальный каталог утилит IDE.)" + warn_local,
@@ -372,14 +386,13 @@ class SettingsDialog(QDialog):
             note = f"\n\n{res['note']}" if res.get("note") else ""
             QMessageBox.information(
                 self,
-                "Rizin установлен",
-                f"Rizin успешно установлен:\n{res.get('path')}\n"
-                f"rz-ghidra: {'OK' if res.get('has_ghidra') else 'не найден'}{note}",
+                tr("msg_rizin_installed"),
+                tr("msg_rizin_installed_at").format(res.get('path'), 'OK' if res.get('has_ghidra') else 'не найден', note),
             )
 
         def _on_fail(err: str) -> None:
             prog.close()
-            QMessageBox.warning(self, "Ошибка установки Rizin", err)
+            QMessageBox.warning(self, tr("title_rizin_install_error"), err)
 
         worker.progress.connect(_on_prog)
         worker.finished_install.connect(_on_done)
@@ -442,8 +455,8 @@ class SettingsDialog(QDialog):
         if not ok:
             QMessageBox.warning(
                 self,
-                "Ошибка сохранения",
-                f"Не удалось записать файл настроек:\n{config.config_path}",
+                tr("title_save_error"),
+                tr("msg_settings_write_failed").format(config.config_path),
             )
             return
         self.accept()

@@ -14,6 +14,18 @@ from gui.splash_screen import AppSplashScreen
 
 
 def main():
+    import logging
+
+    from core.log_setup import setup_logging
+
+    setup_logging()  # файл лога доступен до загрузки конфига и GUI
+    _logger = logging.getLogger(__name__)
+
+    def _excepthook(exc_type, exc, tb):
+        _logger.critical("Необработанное исключение", exc_info=(exc_type, exc, tb))
+        sys.__excepthook__(exc_type, exc, tb)
+
+    sys.excepthook = _excepthook
     app = QApplication(sys.argv)
     install_copyable_message_boxes(app)
     app.setApplicationName("MCU Reconstruction IDE")
@@ -24,6 +36,7 @@ def main():
     splash.set_progress(15, "Загрузка конфигурации...")
 
     from core.config_manager import config
+    setup_logging(level=config.get("log_level", "INFO") or "INFO")
     splash.set_progress(45, "Проверка AVR toolchain...")
     from core.toolchain_finder import check_avr_toolchain
     toolchain = check_avr_toolchain(

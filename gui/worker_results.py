@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import logging
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
@@ -281,7 +282,7 @@ class WorkerResultsMixin:
                     )
             else:
                 self.statusBar().showMessage("Ошибка дизассемблирования / сборки.")
-                QMessageBox.critical(self, "Ошибка", str(res.get("error", "Неизвестная ошибка.")))
+                QMessageBox.critical(self, tr("title_error"), str(res.get("error", "Неизвестная ошибка.")))
 
         elif w_type == "agent_run":
             run_res = res.get("run")
@@ -334,7 +335,7 @@ class WorkerResultsMixin:
                 self.statusBar().showMessage("Запуск агента отменён; изменения откачены.")
             else:
                 self.statusBar().showMessage(f"Ошибка агента: {run_res.error}")
-                QMessageBox.warning(self, "Ошибка AI-агента", run_res.error)
+                QMessageBox.warning(self, tr("title_ai_agent_error"), run_res.error)
 
         elif w_type == "compile_cpp":
             self._apply_variant_diagnostics(
@@ -360,14 +361,13 @@ class WorkerResultsMixin:
                     message += (f"\nСтатическая SRAM: {static_ram} из {res['ram_size']} байт. "
                                 "Стек и динамический heap не измерены; успешная сборка не "
                                 "подтверждает безопасность SRAM при выполнении.")
-                QMessageBox.information(self, "Компиляция успешна", message)
+                QMessageBox.information(self, tr("title_compile_ok"), message)
             else:
                 self.statusBar().showMessage("Ошибка компиляции C++.")
                 QMessageBox.critical(
                     self,
                     "Build Error",
-                    f"Ошибка компиляции:\n{res.get('error')}\n\n"
-                    "HEX, не соответствующий текущему коду, не будет использован в проверке I/O.",
+                    tr("msg_compile_error_hex_unused").format(res.get('error')),
                 )
 
         elif w_type == "dump_mcu":
@@ -432,7 +432,7 @@ class WorkerResultsMixin:
                     QMessageBox.information(self, "Dump OK", "\n\n".join(lines))
                     answer = QMessageBox.question(
                         self,
-                        "Следующий шаг",
+                        tr("title_next_step"),
                         tr("dump_disasm_prompt"),
                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                         QMessageBox.StandardButton.Yes,
@@ -454,9 +454,9 @@ class WorkerResultsMixin:
                     for w in touch_warnings:
                         err += f"\n⚠ {w}"
                     self.statusBar().showMessage("Ошибка чтения прошивки с платы.")
-                    QMessageBox.critical(self, "Ошибка чтения МК", err)
+                    QMessageBox.critical(self, tr("title_mcu_read_error"), err)
             except Exception as exc:
-                QMessageBox.critical(self, "Ошибка сохранения дампа", str(exc))
+                QMessageBox.critical(self, tr("title_dump_save_error"), str(exc))
             finally:
                 for tp in (tmp_path, tmp_eeprom):
                     if tp is not None:
@@ -481,7 +481,7 @@ class WorkerResultsMixin:
                 QMessageBox.information(self, "Flash OK", "\n\n".join(lines))
             else:
                 self.statusBar().showMessage("Ошибка записи прошивки во Flash.")
-                QMessageBox.critical(self, "Ошибка прошивки МК", str(f_res.get("error", "Неизвестная ошибка.")))
+                QMessageBox.critical(self, tr("title_mcu_flash_error"), str(f_res.get("error", "Неизвестная ошибка.")))
 
         elif w_type == "ai_reconstruct":
             annotated = res.get("annotated_functions") or []
@@ -540,7 +540,7 @@ class WorkerResultsMixin:
             else:
                 err = str(res.get("error", "Ошибка AI-реконструкции."))
                 self.statusBar().showMessage(f"Ошибка AI: {err}")
-                QMessageBox.warning(self, "Ошибка AI-реконструкции", err)
+                QMessageBox.warning(self, tr("title_ai_reconstruct_error"), err)
 
         elif w_type == "static_analyze":
             report = res.get("report")
@@ -593,7 +593,7 @@ class WorkerResultsMixin:
                 self.statusBar().showMessage(f"✓ Синтаксис C++ корректен{extra}.")
                 if warns:
                     msg = "\n".join(f"Строка {d['line']}: {d['message']}" for d in warns[:20])
-                    QMessageBox.information(self, "Проверка синтаксиса OK", f"Ошибок нет.{extra}\n\n{msg}")
+                    QMessageBox.information(self, tr("title_syntax_check_ok"), tr("msg_syntax_ok_details").format(extra, msg))
             else:
                 diags = res.get("diagnostics") or []
                 first_err = next((d for d in diags if d.get("severity") == "error" and d.get("line", 0) > 0), None)
@@ -605,7 +605,7 @@ class WorkerResultsMixin:
                     _editor.goto_line(int(first_err["line"]))
                 err_txt = str(res.get("error") or "Ошибки синтаксиса")
                 self.statusBar().showMessage("✗ Найдены ошибки синтаксиса C++.")
-                QMessageBox.warning(self, "Ошибки синтаксиса C++", err_txt[:3000])
+                QMessageBox.warning(self, tr("title_cpp_syntax_errors"), err_txt[:3000])
 
         elif w_type == "build_all_variants":
             self._last_build_report = res
@@ -655,7 +655,7 @@ class WorkerResultsMixin:
                     f"Rizin импортирован: ф-ций {rep.functions_registered}, имён {rep.functions_renamed}, "
                     f"переменных {rep.vars_added}, xrefs {rep.xrefs_added}."
                 )
-                QMessageBox.information(self, "Импорт анализа Rizin", rep.format_summary())
+                QMessageBox.information(self, tr("title_rizin_import"), rep.format_summary())
             else:
                 QMessageBox.warning(self, "Rizin", str(res.get("error") or "Ошибка анализа Rizin."))
 
@@ -670,7 +670,7 @@ class WorkerResultsMixin:
                     self._show_cpp_tab()
                     self.statusBar().showMessage(f"Декомпиляция {res.get('address_hex')} добавлена в редактор C++.")
                 else:
-                    QMessageBox.information(self, "Декомпиляция", "rz-ghidra вернул пустой результат.")
+                    QMessageBox.information(self, tr("title_decompilation"), tr("msg_rzghidra_empty"))
             else:
                 QMessageBox.warning(self, "Rizin / rz-ghidra", str(res.get("error") or "Ошибка декомпиляции."))
 
@@ -696,7 +696,7 @@ class WorkerResultsMixin:
             runs = res.get("runs", [])
             self.statusBar().showMessage("Схемы SimulIDE подготовлены; сравнение вручную.")
             QMessageBox.information(
-                self, "SimulIDE: сравнение вручную",
+                self, tr("title_simulide_manual_compare"),
                 "Созданы копии одной схемы с разными HEX:\n" +
                 "\n".join(f"{r['circuit']}  →  {r['firmware']}" for r in runs) +
                 "\n\nСравнение содержимого Flash (не поведения): "
@@ -786,15 +786,11 @@ class WorkerResultsMixin:
                 title = "VCD: недостаточно данных"
                 QMessageBox.warning(
                     self, title,
-                    f"Сопоставлено каналов: {compared}. Нет общих/активных каналов, "
-                    "либо есть неопределённые уровни/несопоставленные каналы.\n"
-                    f"Отчёт: {res['path']}")
+                    tr("msg_channels_matched_none").format(compared, res['path']))
             else:
                 title = "VCD: наблюдаемые фронты совпали"
                 QMessageBox.information(
-                    self, title, f"Сопоставлено каналов: {compared}. "
-                    "Временные ряды совпали в выбранном допуске, но это не доказательство "
-                    f"эквивалентности прошивок.\nОтчёт: {res['path']}")
+                    self, title, tr("msg_channels_matched_series").format(compared, res['path']))
             self.statusBar().showMessage(title)
 
         elif w_type == "simulide_traces":
@@ -808,14 +804,11 @@ class WorkerResultsMixin:
                 QMessageBox.warning(self, title, details + f"\n\nОтчёт: {res['path']}")
             elif report["inconclusive"]:
                 title = "Трассы: недостаточно данных"
-                QMessageBox.warning(self, title, "Нет переходов уровня; сравнение неопределённо.\n"
-                                    f"Отчёт: {res['path']}")
+                QMessageBox.warning(self, title, tr("msg_no_transitions").format(res['path']))
             else:
                 title = "Наблюдаемые переходы совпали"
                 QMessageBox.information(self, title,
-                    "Совпали только фронты одного сигнала в выбранном окне. "
-                    "Происхождение CSV и момент сброса не проверены; это не доказательство "
-                    f"эквивалентности прошивок.\nОтчёт: {res['path']}")
+                    tr("msg_single_signal_edges").format(res['path']))
             self.statusBar().showMessage(title)
 
         elif w_type == "simulide_run":
@@ -852,7 +845,7 @@ class WorkerResultsMixin:
 
             if is_mock:
                 self.statusBar().showMessage(tr("msg_v2_unavailable"))
-                QMessageBox.warning(self, "Эмулятор недоступен", reason or tr("msg_v2_unavailable"))
+                QMessageBox.warning(self, tr("title_emulator_unavailable"), reason or tr("msg_v2_unavailable"))
             elif is_match:
                 self.statusBar().showMessage(tr("msg_v2_ok"))
             else:
@@ -905,5 +898,6 @@ class WorkerResultsMixin:
                 (text + f"\nОбщий вердикт: {res.get('verdict', '')}").strip())
 
     def _on_worker_error(self, err_msg: str):
+        logging.getLogger(__name__).error("Worker error: %s", err_msg)
         self.statusBar().showMessage(f"Ошибка: {err_msg}")
-        QMessageBox.critical(self, "Ошибка исполнения", err_msg)
+        QMessageBox.critical(self, tr("title_execution_error"), err_msg)

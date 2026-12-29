@@ -195,6 +195,29 @@ def test_classify_header() -> None:
     assert classify_header("something/odd.h")["category"] == "unknown"
 
 
+# --------------------------------------------------------------------- logging
+
+def test_setup_logging_to_file_and_idempotent(tmp_path: Path) -> None:
+    import logging
+
+    from core import log_setup
+
+    log_file = tmp_path / "logs" / "test.log"
+    root = logging.getLogger()
+    handlers_before = len(root.handlers)
+    path = log_setup.setup_logging(log_file, level="DEBUG")
+    assert path == log_file
+    logging.getLogger("test_ide_tooling").info("привет-лог %s", "мир")
+    for handler in root.handlers:
+        handler.flush()
+    assert "привет-лог мир" in log_file.read_text(encoding="utf-8")
+    # идемпотентно: второй вызов не меняет путь и не плодит обработчики
+    again = log_setup.setup_logging(tmp_path / "other.log", level="INFO")
+    assert again == log_file
+    assert len(root.handlers) == handlers_before + 1
+    assert log_setup.get_log_path() == log_file
+
+
 # ------------------------------------------------- arduino diagnostics / dread
 
 _FAIL_CLI = r'''
@@ -361,3 +384,55 @@ def test_main_window_ide_tooling_wiring(tmp_path: Path) -> None:
     finally:
         win.close()
         win.deleteLater()
+
+
+# ----------------------------------------------------------------------- logging
+
+def test_log_setup_writes_file_and_is_idempotent(tmp_path: Path, monkeypatch) -> None:
+    import logging
+
+    import core.log_setup as log_setup
+
+    monkeypatch.setattr(log_setup, "_CONFIGURED_PATH", None)
+    root = logging.getLogger()
+    before_level = root.level
+    added: list[logging.Handler] = []
+    log_path = tmp_path / "logs" / "mcu_ide.log"
+    try:
+        returned = log_setup.setup_logging(log_path, level="DEBUG")
+        added = [h for h in root.handlers if isinstance(h, logging.FileHandler)]
+        assert returned == log_path and len(added) == 1
+        logging.getLogger("test_ide_tooling").info("привет-лог")
+        for handler in added:
+            handler.flush()
+        assert "привет-лог" in log_path.read_text(encoding="utf-8")
+
+        again = log_setup.setup_logging(tmp_path / "other.log", level="WARNING")
+        assert again == log_path  # первый путь выигрывает
+        assert root.level == logging.WARNING
+        file_handlers = [h for h in root.handlers if isinstance(h, logging.FileHandler)]
+        assert len(file_handlers) == len(added)  # без дублей
+    finally:
+        for handler in added:
+            root.removeHandler(handler)
+            handler.close()
+        root.setLevel(before_level)
+
+
+# --------------------------------------------------------------------- packaging
+
+def test_pyproject_metadata_and_requirements_in_sync() -> None:
+    import re
+
+    tomllib = pytest.importorskip("tomllib")
+    data = tomllib.loads((ROOT_DIR / "pyproject.toml").read_text(encoding="utf-8"))
+    project = data["project"]
+    assert project["name"] == "mcu-reconstruction-ide"
+    assert project["dependencies"]
+    dep_names = {re.split(r"[<>=!~ ]", d)[0].lower() for d in project["dependencies"]}
+    req_names = set()
+    for line in (ROOT_DIR / "requirements.txt").read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            req_names.add(re.split(r"[<>=!~ ]", line)[0].lower())
+    assert dep_names == req_names
