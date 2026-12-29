@@ -98,7 +98,7 @@ def test_spi_transfer_unknown_value_is_unsupported_not_generated():
     evidence = _evidence(prog)
     assert _apis(evidence, "SPI.begin")
     assert not _apis(evidence, "SPI.transfer")
-    assert any(u.get("wave") == "spi" for u in evidence.unsupported)
+    assert any(u.get("detector") == "spi" for u in evidence.unsupported)
     result = _emit(evidence)
     assert "SPI.begin();" in result.ino_code
     assert "SPI.transfer(" not in result.ino_code
@@ -145,7 +145,7 @@ def test_wire_begin_400k_emits_setclock():
     assert _apis(evidence, "Wire.begin")[0]["scl_hz"] == 400000
     clock = _apis(evidence, "Wire.setClock")
     assert clock and clock[0]["hz"] == 400000
-    assert any(u.get("wave") == "wire" for u in evidence.unsupported)
+    assert any(u.get("detector") == "wire" for u in evidence.unsupported)
     result = _emit(evidence)
     assert "Wire.setClock(400000);" in result.ino_code
     assert "TODO (wire)" in result.ino_code
@@ -202,7 +202,7 @@ def test_eeprom_write_unproven_address_not_generated():
     ])])
     evidence = _evidence(prog)
     assert not _apis(evidence, "EEPROM.write")
-    assert any(u.get("wave") == "eeprom" for u in evidence.unsupported)
+    assert any(u.get("detector") == "eeprom" for u in evidence.unsupported)
     result = _emit(evidence)
     assert "EEPROM.write(" not in result.ino_code
     assert "TODO (eeprom)" in result.ino_code
@@ -268,7 +268,7 @@ def test_servo_fingerprint_library_without_generated_calls():
     evidence = _evidence(prog)
     servo = [lib for lib in evidence.libraries if lib["name"] == "Servo"]
     assert servo and servo[0]["certainty"] == CERT_FINGERPRINT
-    assert any(u.get("wave") == "servo" for u in evidence.unsupported)
+    assert any(u.get("detector") == "servo" for u in evidence.unsupported)
     result = _emit(evidence)
     assert "#include <Servo.h>" in result.ino_code
     assert ".attach(" not in result.ino_code and ".write(" not in result.ino_code
@@ -312,7 +312,7 @@ def test_attach_interrupt_detected_with_mode():
 
 # --- Негативные контроли ------------------------------------------------------------------
 
-def test_timer_fixture_has_no_wave_generated_entries():
+def test_timer_fixture_has_no_detector_generated_entries():
     """Существующая Timer2-фикстура (не tone/SPI/Wire/EEPROM) не должна
     порождать ни одного генерирующего вызова детекторов и ни одной библиотеки."""
     prog = build_ir_program(FIXTURE.read_text(encoding="utf-8"),
@@ -322,14 +322,14 @@ def test_timer_fixture_has_no_wave_generated_entries():
     assert not generated & {"SPI.begin", "SPI.transfer", "Wire.begin", "Wire.setClock",
                             "EEPROM.write", "EEPROM.read", "attachInterrupt"}
     assert evidence.libraries == []
-    assert not [u for u in evidence.unsupported if u.get("wave")]
+    assert not [u for u in evidence.unsupported if u.get("detector")]
 
 
-def test_wave_detectors_silent_on_empty_program():
+def test_register_detectors_silent_on_empty_program():
     prog = _stub([(0x0100, [("ret", [])])])
     evidence = _evidence(prog)
     assert evidence.libraries == []
-    assert not [u for u in evidence.unsupported if u.get("wave")]
+    assert not [u for u in evidence.unsupported if u.get("detector")]
 
 
 def test_pulsein_shiftout_are_not_invented_by_heuristics():
@@ -346,7 +346,7 @@ def test_pulsein_shiftout_are_not_invented_by_heuristics():
     assert blanket and "pulseIn" in blanket[0]["why"]
 
 
-def test_render_shows_wave_fields():
+def test_render_shows_detector_fields():
     evidence = _evidence(_eeprom_write_prog())
     text = evidence.render_text()
     assert "EEPROM.write" in text and "addr=16" in text and "value=0xAB" in text
