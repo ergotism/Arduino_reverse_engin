@@ -6848,6 +6848,10 @@ Draft a terminal command for the managed runner, never physical TX.
 
 Обработка результатов фоновых задач PipelineWorker в MainWindow.
 
+#### Метод `_current_variant_if_any(self)`
+
+(variant, editor) текущей вкладки, если миксин собран полностью.
+
 #### Метод `_variant_editor(self, variant: str)`
 
 Редактор варианта для подсветки/перехода.

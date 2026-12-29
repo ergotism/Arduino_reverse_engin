@@ -44,6 +44,18 @@ class WorkerResultsMixin:
         "sketch_ready": "arduino",
     }
 
+    def _current_variant_if_any(self):
+        """(variant, editor) текущей вкладки, если миксин собран полностью.
+
+        Голый WorkerResultsMixin без IrTabsMixin (тестовые фейки) метода
+        _current_variant_editor не имеет — тогда (None, None), и вызывающие
+        падают обратно на pool-редактор по имени варианта.
+        """
+        fn = getattr(self, "_current_variant_editor", None)
+        if callable(fn):
+            return fn()
+        return None, None
+
     def _variant_editor(self, variant: str):
         """Редактор варианта для подсветки/перехода.
 
@@ -54,7 +66,7 @@ class WorkerResultsMixin:
         wanted = str(variant or "")
         if wanted == "sketch_ready":
             wanted = "sketch"
-        cur_variant, cur_editor = self._current_variant_editor()
+        cur_variant, cur_editor = self._current_variant_if_any()
         if cur_editor is not None and str(cur_variant or "") == wanted:
             return cur_editor
         attr = self._VARIANT_EDITORS.get(str(variant or ""))
@@ -85,7 +97,7 @@ class WorkerResultsMixin:
         wanted = str(variant or "")
         if wanted == "sketch_ready":
             wanted = "sketch"
-        cur_variant, cur_editor = self._current_variant_editor()
+        cur_variant, cur_editor = self._current_variant_if_any()
         if cur_editor is not None and str(cur_variant or "") == wanted:
             cur_editor.goto_line(int(line))
             cur_editor.setFocus()
