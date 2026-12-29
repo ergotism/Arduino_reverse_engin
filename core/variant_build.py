@@ -1,22 +1,20 @@
 # core/variant_build.py
-"""Сборка представлений проекта в HEX (IDE: «Собрать все варианты»).
+"""Сборка всех сгенерированных вариантов кода в HEX (IDE: «Собрать все варианты»).
 
-Представления каталога скетча проекта (core/representations.py):
-- `native.cpp` (нативный код Arduino) — собирается напрямую avr-g++
-  через `CppCompiler` в `build/native.hex`
+Варианты каталога скетча проекта:
+- cpp-треки (`strict.cpp`, `heuristic.cpp`, `merged.cpp`, `c_skeleton.c`) —
+  собираются напрямую avr-g++ через `CppCompiler` в `build/<variant>.hex`
   (манифест `<hex>.build.json` пишется рядом автоматически);
 - готовый скетч (`<project>.ino` в том же каталоге) — собирается
-  arduino-cli через `ArduinoCliCompiler` в `build/sketch/`.
+  arduino-cli через `ArduinoCliCompiler` в `build/sketch_ready/`.
 
-`pseudo.c` в сборку осознанно не входит: это представление для чтения
+`pseudo.c` в сборку осознанно не входит: это вид для чтения
 («НЕ собирать и НЕ прошивать» в его собственной шапке); в отчёт попадает
-явной пометкой, а не молча. Legacy-файлы старых треков
-(strict.cpp/heuristic.cpp/merged.cpp/c_skeleton.c) здесь не собираются:
-они не являются представлениями новой архитектуры.
+явной пометкой, а не молча.
 
 Отсутствие тулчейна — честный результат стадии `tools` по каждому
-представлению (fail-closed, без выдуманных HEX и PASS). Qt-независимый
-модуль: его гоняют GUI-воркер и конвейер реконструкции.
+варианту (fail-closed, без выдуманных HEX и PASS). Qt-независимый модуль:
+его гоняют GUI-воркер и конвейер реконструкции.
 """
 from __future__ import annotations
 
@@ -25,12 +23,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-from core.representations import REP_NATIVE, REP_SKETCH, representation_filename
-
 CPP_VARIANT_FILES = (
-    (REP_NATIVE, representation_filename(REP_NATIVE)),
+    ("strict", "strict.cpp"),
+    ("heuristic", "heuristic.cpp"),
+    ("merged", "merged.cpp"),
+    ("c_skeleton", "c_skeleton.c"),
 )
-SKETCH_VARIANT = REP_SKETCH
+SKETCH_VARIANT = "sketch_ready"
 PSEUDO_NOTE = ("pseudo.c не собирается: псевдо-C — вид для чтения "
                "(«НЕ собирать и НЕ прошивать» в его шапке).")
 
@@ -180,8 +179,8 @@ def build_all_variants(sketch_dir: str | Path, build_dir: str | Path, *,
     notes: list[str] = [PSEUDO_NOTE]
     sources = list(variants) if variants is not None else discover_variants(root)
     if not sources:
-        notes.append(f"В каталоге {root} нет представлений для сборки "
-                     "(native.cpp/.ino).")
+        notes.append(f"В каталоге {root} нет вариантов для сборки "
+                     "(strict.cpp/heuristic.cpp/merged.cpp/c_skeleton.c/.ino).")
 
     if cpp_compiler is None and any(s.kind == "cpp" for s in sources):
         from core.cpp_compiler import CppCompiler

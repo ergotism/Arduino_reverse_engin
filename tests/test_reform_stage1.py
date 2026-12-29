@@ -495,9 +495,10 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_build_asm_skeleton is not None
         assert win.act_t_build_ir_skeleton is not None
         assert win.act_t_rizin_skeleton is not None
+        assert win.act_t_cpp_strict is not None
+        assert win.act_t_cpp_heuristic is not None
         assert win.act_t_pseudo_c is not None
-        assert win.act_t_sketch_rep is not None
-        assert win.act_t_native_rep is not None
+        assert win.act_t_cpp_merged is not None
         # кнопки генерации — в отдельном ряду тулбара (не уезжают за край окна)
         assert win.toolbar_main.objectName() == "toolbar_main"
         assert win.act_t_static in win.toolbar_main.actions()
@@ -505,18 +506,23 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_ai in win.toolbar_main.actions()
         assert win.toolbar_generate.objectName() == "toolbar_generate"
         gen_texts = [a.text() for a in win.toolbar_generate.actions() if a.text()]
-        assert len(gen_texts) == 8  # представления: pseudo-C, скетч, native
-        # скетч и три представления объекта — в нижнем ряду «Скелеты и C++»
+        assert len(gen_texts) == 10  # + C-скелет (c_skeleton-трек)
+        # скетч и представления C++ всех трёх треков — в нижнем ряду «Скелеты и C++»
         assert win.act_t_arduino_generate in win.toolbar_generate.actions()
+        assert win.act_t_cpp_strict in win.toolbar_generate.actions()
+        assert win.act_t_cpp_heuristic in win.toolbar_generate.actions()
         assert win.act_t_pseudo_c in win.toolbar_generate.actions()
-        assert win.act_t_sketch_rep in win.toolbar_generate.actions()
-        assert win.act_t_native_rep in win.toolbar_generate.actions()
+        # merged-трек DREAD — четвёртый C++-трек нижнего ряда
+        assert win.act_t_cpp_merged in win.toolbar_generate.actions()
+        assert win.act_t_c_skeleton in win.toolbar_generate.actions()
         # пересборка папок проекта — там же, в нижнем ряду
         assert win.act_t_rebuild_project_folders in win.toolbar_generate.actions()
         # кнопки перегенерации стадий на самих страницах стадий
         assert win.btn_regen_asm is not None
         assert win.btn_regen_asm_skeleton is not None
         assert win.btn_regen_ir_skeleton is not None
+        assert win.btn_regen_cpp_strict is not None
+        assert win.btn_regen_cpp_heuristic is not None
         assert win.btn_regen_pseudo_c is not None
         assert win.act_t_arduino_generate not in win.toolbar_pipeline.actions()
         assert win.act_m_build_ir_skeleton is not None

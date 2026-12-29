@@ -47,11 +47,14 @@ KIND_ORIGINAL = "original"
 KIND_ASM = "asm"
 KIND_IR = "ir"
 KIND_EVIDENCE = "evidence"
-# Три представления объекта (core/representations.py): pseudo-C, готовый
-# скетч, нативный код Arduino. Прежние виды треков (cpp_strict/
-# cpp_heuristic/merged_cpp/c_skeleton) не порождаются: движки, которые их
-# строили, — внутренние стратегии генерации этих представлений.
+KIND_CPP_IO = "cpp_io"
+KIND_CPP_EXACT = "cpp_exact"
+KIND_CPP_NATIVE = "cpp_native"
+KIND_CPP_STRICT = "cpp_strict"
+KIND_CPP_HEURISTIC = "cpp_heuristic"
 KIND_PSEUDO_C = "pseudo_c"
+KIND_C_SKELETON = "c_skeleton"
+KIND_MERGED_CPP = "merged_cpp"
 KIND_DREAD_REPORT = "dread_report"
 KIND_ADDRESS_MAP = "address_map"
 KIND_SMT_REPORT = "smt_report"
@@ -66,20 +69,24 @@ KIND_SIMULIDE_REPORT = "simulide_report"
 KIND_TRACE = "trace"
 
 # Стадии конвейера реконструкции (GUI-кнопки «перегенерировать»): каждая
-# стадия имеет канонический файл в дереве проекта. Файлы представлений —
-# pseudo.c, native.cpp, <имя>.ino (core/representations.py): те же имена,
-# что пишет ReconstructionPipeline, чтобы ручная перегенерация из GUI
-# ничего не дублировала и не расходилась с конвейером.
+# стадия имеет канонический файл в дереве проекта. Имена внутри каталога
+# скетча повторяют файлы, которые пишет ReconstructionPipeline
+# (strict.cpp/heuristic.cpp/pseudo.c/merged.cpp/<имя>.ino), чтобы ручная
+# перегенерация из GUI ничего не дублировала и не расходилась с конвейером.
 STAGE_ASM = "asm"
 STAGE_ASM_SKELETON = "asm_skeleton"
 STAGE_IR_SKELETON = "ir_skeleton"
 STAGE_SKETCH = "sketch"
+STAGE_CPP_STRICT = "cpp_strict"
+STAGE_CPP_HEURISTIC = "cpp_heuristic"
 STAGE_PSEUDO_C = "pseudo_c"
-STAGE_NATIVE = "native"
+STAGE_C_SKELETON = "c_skeleton"
+STAGE_MERGED_CPP = "merged_cpp"
 
 STAGES = (
     STAGE_ASM, STAGE_ASM_SKELETON, STAGE_IR_SKELETON, STAGE_SKETCH,
-    STAGE_PSEUDO_C, STAGE_NATIVE,
+    STAGE_CPP_STRICT, STAGE_CPP_HEURISTIC, STAGE_PSEUDO_C, STAGE_C_SKELETON,
+    STAGE_MERGED_CPP,
 )
 
 
@@ -97,8 +104,11 @@ def stage_relpath(stage: str, project_name: str = "sketch") -> str | None:
         STAGE_ASM_SKELETON: f"{sketch_dir}/asm_skeleton.asm",
         STAGE_IR_SKELETON: f"{sketch_dir}/ir_skeleton.txt",
         STAGE_SKETCH: f"{sketch_dir}/{name}.ino",
+        STAGE_CPP_STRICT: f"{sketch_dir}/strict.cpp",
+        STAGE_CPP_HEURISTIC: f"{sketch_dir}/heuristic.cpp",
         STAGE_PSEUDO_C: f"{sketch_dir}/pseudo.c",
-        STAGE_NATIVE: f"{sketch_dir}/native.cpp",
+        STAGE_C_SKELETON: f"{sketch_dir}/c_skeleton.c",
+        STAGE_MERGED_CPP: f"{sketch_dir}/merged.cpp",
     }
     return paths.get(stage)
 

@@ -18,7 +18,7 @@ except Exception:
 from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import build_ir_program
-from core.artifacts import KIND_DREAD_REPORT, KIND_SKETCH_READY
+from core.artifacts import KIND_DREAD_REPORT, KIND_MERGED_CPP
 from core.pipeline import PipelineOptions, ReconstructionPipeline
 from core.verification.block_smt import (
     _segment_blocks, check_blocks, generate_cbmc_harness, run_cbmc_blocks,
@@ -166,9 +166,7 @@ def test_pipeline_dread_stage_and_artifacts(tmp_path):
     assert stages["dread"].status == "ok"
     assert stages["dread"].verdict == "PASS"
     sketch_dir = tmp_path / "reconstructed_src"
-    # внутренние тела DREAD файлом не пишутся; представление — готовый скетч
-    assert not (sketch_dir / "merged.cpp").exists()
-    assert (sketch_dir / "demo.ino").is_file()
+    assert (sketch_dir / "merged.cpp").is_file()
     assert (sketch_dir / "dread_report.json").is_file()
     dread_json = json.loads((sketch_dir / "dread_report.json").read_text(encoding="utf-8"))
     assert dread_json["verdict"] == "PASS"
@@ -176,8 +174,7 @@ def test_pipeline_dread_stage_and_artifacts(tmp_path):
     data = json.loads((tmp_path / "artifacts.json").read_text(encoding="utf-8"))
     items = data.get("artifacts", data) if isinstance(data, dict) else data
     kinds = {item.get("kind") for item in items}
-    assert KIND_DREAD_REPORT in kinds and KIND_SKETCH_READY in kinds
-    assert "merged_cpp" not in kinds
+    assert KIND_MERGED_CPP in kinds and KIND_DREAD_REPORT in kinds
 
 
 def test_pipeline_dread_can_be_disabled(tmp_path):

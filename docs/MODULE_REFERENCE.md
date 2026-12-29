@@ -1214,6 +1214,33 @@ Read-only кэшированный доступ к сегментам, стро�
 
 Рассчитывает энтропию по блокам (авто-масштабируя `block_size` для больших образов).
 
+## `core.analysis.c_skeleton`
+
+> Модуль:
+> Готовый читаемый C-скелет всей программы.
+>
+> C-скелет — третий скелет в тройке asm_skeleton / ir_skeleton / c_skeleton:
+> вся прошивка одним C-файлом на уровне функций (прототипы, глобалки,
+> PROGMEM-таблицы, тела), без Arduino-обёртки setup()/loop() — это работа
+> готового скетча (sketch_ready). Тела берутся из эвристического трека
+> (доказанные строгим сервером — как есть, остальные — транслитерация с
+> пометками GUESS/UNVERIFIED) и проходят презентационный readable-слой
+> (`readable_cpp`): SSA-имена свёрнуты в обычные переменные, флаги —
+> словами (`carry`), goto-диспетчеризация, которую не удалось доказать,
+> остаётся явными метками, а не выдумывается.
+>
+> Статус честный: C-скелет — читаемая реконструкция с догадками там, где
+> доказательства нет; собираемость проверяется хост-g++ вызывающим кодом
+> (трек heuristic — UNVERIFIED по построению).
+
+Константы модуля: `C_SKELETON_MARKER = '// C-SKELETON: вся программа прошивки читаемым C-файлом (уровень функций)'`
+
+### Функция `_strip_leading_comments(text: str) -> str`
+
+### Функция `build_c_skeleton(program: Any=None, heuristic: Any=None, *, f_cpu: int=16000000) -> str`
+
+Собрать готовый читаемый C-скелет программы.
+
 ## `core.analysis.call_graph`
 
 > Модуль:
@@ -2318,7 +2345,7 @@ ld/st по X, Y, Z с пост-инкрементом, пре-декремент
 > (`v_0x0104_r24`, join-переменные, версию флага C), транслитерация —
 > регистрово-флаговую бухгалтерию (`rN`, `_t`, `_C`, `_Z`...). Этот модуль
 > превращает уже сгенерированный код в читаемый на границах вывода
-> (файлы представлений pseudo-C/native/sketch):
+> (файлы strict/heuristic/merged, C-скелет, скетч):
 >
 > - SSA-версии одного регистра сворачиваются в одну локальную переменную
 >   (join-копии становятся самосприсваиваниями и отбрасываются; порядок
@@ -2335,7 +2362,7 @@ ld/st по X, Y, Z с пост-инкрементом, пре-декремент
 >
 > Преобразования чисто текстовые и консервативные; функция идемпотентна
 > на уже читаемом коде (повторный проход не меняет текст), что нужно
-> конвейеру, где один и тот же код проходит слой дважды (внутренние тела → скетч).
+> конвейеру, где один и тот же код проходит слой дважды (merged → скетч).
 
 Константы модуля: `_FLAG_RENAMES = {'_C': 'carry', '_H': 'flag_h', '_I': 'flag_i', '_N': 'flag_n', '_S': 'flag_s…`, `_TEMP_TYPES = {'carry': 'uint8_t', 'flag_h': 'uint8_t', 'flag_i': 'uint8_t', 'flag_n': 'uin…`
 
@@ -3126,7 +3153,7 @@ board_id пресетов с этим MCU (кандидаты, не утверж
 >
 > Qt-независимый модуль: работает и в GUI, и в headless-конвейере.
 
-Константы модуля: `REGISTRY_FILENAME = 'artifacts.json'`, `REGISTRY_SCHEMA = 1`, `GENERATOR_VERSION = '1'`, `VERDICT_PASS = 'PASS'`, `VERDICT_FAIL = 'FAIL'`, `VERDICT_NOT_VERIFIED = 'NOT_VERIFIED'`, `VERDICT_STALE = 'STALE'`, `VERDICT_BUILD_OK = 'BUILD_OK'`, `VERDICT_EXACT_IMAGE = 'EXACT_IMAGE'`, `VERDICT_OBSERVATIONS_MATCH = 'OBSERVATIONS_MATCH'`, `VERDICT_DIAGNOSTIC_ONLY = 'DIAGNOSTIC_ONLY'`, `KIND_ORIGINAL = 'original'`, `KIND_ASM = 'asm'`, `KIND_IR = 'ir'`, `KIND_EVIDENCE = 'evidence'`, `KIND_PSEUDO_C = 'pseudo_c'`, `KIND_DREAD_REPORT = 'dread_report'`, `KIND_ADDRESS_MAP = 'address_map'`, `KIND_SMT_REPORT = 'smt_report'`, `KIND_CODE_MAP = 'code_map'`, `KIND_SKETCH = 'sketch_ino'`, `KIND_SKETCH_READY = 'sketch_ready'`, `KIND_SKETCH_NATIVE = 'sketch_native_cpp'`, `KIND_HEX_BUILD = 'hex_build'`, `KIND_ARDUINO_HEX = 'arduino_hex'`, `KIND_REPORT = 'report'`, `KIND_SIMULIDE_REPORT = 'simulide_report'`, `KIND_TRACE = 'trace'`, `STAGE_ASM = 'asm'`, `STAGE_ASM_SKELETON = 'asm_skeleton'`, `STAGE_IR_SKELETON = 'ir_skeleton'`, `STAGE_SKETCH = 'sketch'`, `STAGE_PSEUDO_C = 'pseudo_c'`, `STAGE_NATIVE = 'native'`
+Константы модуля: `REGISTRY_FILENAME = 'artifacts.json'`, `REGISTRY_SCHEMA = 1`, `GENERATOR_VERSION = '1'`, `VERDICT_PASS = 'PASS'`, `VERDICT_FAIL = 'FAIL'`, `VERDICT_NOT_VERIFIED = 'NOT_VERIFIED'`, `VERDICT_STALE = 'STALE'`, `VERDICT_BUILD_OK = 'BUILD_OK'`, `VERDICT_EXACT_IMAGE = 'EXACT_IMAGE'`, `VERDICT_OBSERVATIONS_MATCH = 'OBSERVATIONS_MATCH'`, `VERDICT_DIAGNOSTIC_ONLY = 'DIAGNOSTIC_ONLY'`, `KIND_ORIGINAL = 'original'`, `KIND_ASM = 'asm'`, `KIND_IR = 'ir'`, `KIND_EVIDENCE = 'evidence'`, `KIND_CPP_IO = 'cpp_io'`, `KIND_CPP_EXACT = 'cpp_exact'`, `KIND_CPP_NATIVE = 'cpp_native'`, `KIND_CPP_STRICT = 'cpp_strict'`, `KIND_CPP_HEURISTIC = 'cpp_heuristic'`, `KIND_PSEUDO_C = 'pseudo_c'`, `KIND_C_SKELETON = 'c_skeleton'`, `KIND_MERGED_CPP = 'merged_cpp'`, `KIND_DREAD_REPORT = 'dread_report'`, `KIND_ADDRESS_MAP = 'address_map'`, `KIND_SMT_REPORT = 'smt_report'`, `KIND_CODE_MAP = 'code_map'`, `KIND_SKETCH = 'sketch_ino'`, `KIND_SKETCH_READY = 'sketch_ready'`, `KIND_SKETCH_NATIVE = 'sketch_native_cpp'`, `KIND_HEX_BUILD = 'hex_build'`, `KIND_ARDUINO_HEX = 'arduino_hex'`, `KIND_REPORT = 'report'`, `KIND_SIMULIDE_REPORT = 'simulide_report'`, `KIND_TRACE = 'trace'`, `STAGE_ASM = 'asm'`, `STAGE_ASM_SKELETON = 'asm_skeleton'`, `STAGE_IR_SKELETON = 'ir_skeleton'`, `STAGE_SKETCH = 'sketch'`, `STAGE_CPP_STRICT = 'cpp_strict'`, `STAGE_CPP_HEURISTIC = 'cpp_heuristic'`, `STAGE_PSEUDO_C = 'pseudo_c'`, `STAGE_C_SKELETON = 'c_skeleton'`, `STAGE_MERGED_CPP = 'merged_cpp'`
 
 ### Функция `stage_relpath(stage: str, project_name: str='sketch') -> str | None`
 
@@ -4728,70 +4755,6 @@ FQBN пресета для arduino-cli; None — ядро/плата не пок
 
 #### Метод `_atomic_write_json(target: Path, data: Any) -> None`
 
-## `core.representations`
-
-> Модуль:
-> Архитектура представлений объекта (политика, docs/POLICY.md, ревизия 3).
->
-> Пользователь видит ровно три представления прошивки:
->
-> - ``pseudo_c`` — pseudo-C для читаемости и понимания логики; собираться
->   не обязан и в сборку не входит;
-> - ``sketch`` — готовый C++-скетч (``<проект>.ino``); обязан собираться в HEX;
-> - ``native`` — нативный код Arduino (``native.cpp``); обязан собираться в HEX.
->
-> Прежняя таксономия «строгий / эвристический / merged / C-скелет» как
-> представления пользователя отменена: строгий лифтер, эвристический
-> строитель и DREAD-слияние — внутренние стратегии генерации (движки),
-> питающие эти три представления, а не отдельные объекты.
->
-> Каждое представление может существовать в двух вариантах генерации:
->
-> - **A** — детерминированный: воспроизводимая генерация движками
->   приложения, доказательства — по построению/верификацией;
-> - **B** — недетерминированный: догадки, LLM или сторонний инструмент
->   декомпиляции/генерации (их собственные pseudo-C/C++). Вариант B
->   признаётся эквивалентным только после доказательства функциональной
->   эквивалентности детерминированной верификацией; до доказательства он
->   — кандидат (UNVERIFIED), а наблюдаемая схожесть без доказательства
->   эквивалентности PASS не даёт.
->
-> Legacy-имена вариантов старых проектов (strict/heuristic/merged/
-> c_skeleton/cpp) здесь только читаются: они нормализуются в ближайшее
-> представление для маршрутизации диагностик и не порождаются заново.
->
-> Qt-независимый модуль: работает и в GUI, и в headless-конвейере.
-
-Константы модуля: `REP_PSEUDO_C = 'pseudo_c'`, `REP_SKETCH = 'sketch'`, `REP_NATIVE = 'native'`, `MODE_A = 'A'`, `MODE_B = 'B'`
-
-### Класс `RepresentationSpec`
-
-Одно представление объекта: файл и собираемость.
-
-### Функция `is_representation(value: str) -> bool`
-
-### Функция `representation_spec(rep: str) -> Optional[RepresentationSpec]`
-
-### Функция `representation_filename(rep: str, project_name: str='sketch') -> Optional[str]`
-
-Канонический файл представления в каталоге ``reconstructed_src``.
-
-### Функция `is_compilable_representation(rep: str) -> bool`
-
-### Функция `compilable_representations() -> tuple[str, ...]`
-
-### Функция `candidate_variant_name(rep: str, mode: str, source: str='') -> str`
-
-Имя B/A-кандидата, напр. ``native_b_rizin`` / ``sketch_b_llm``.
-
-### Функция `parse_candidate_variant(value: str)`
-
-(representation, mode, source) из имени кандидата или (None,None,'').
-
-### Функция `normalize_representation(value: str) -> Optional[str]`
-
-Имя варианта/кандидата -> id представления (или None, если неизвестно).
-
 ## `core.system_monitor`
 
 > Модуль:
@@ -4973,26 +4936,24 @@ InstallLocation/DisplayIcon установки «Arduino IDE» из реестр
 ## `core.variant_build`
 
 > Модуль:
-> Сборка представлений проекта в HEX (IDE: «Собрать все варианты»).
+> Сборка всех сгенерированных вариантов кода в HEX (IDE: «Собрать все варианты»).
 >
-> Представления каталога скетча проекта (core/representations.py):
-> - `native.cpp` (нативный код Arduino) — собирается напрямую avr-g++
->   через `CppCompiler` в `build/native.hex`
+> Варианты каталога скетча проекта:
+> - cpp-треки (`strict.cpp`, `heuristic.cpp`, `merged.cpp`, `c_skeleton.c`) —
+>   собираются напрямую avr-g++ через `CppCompiler` в `build/<variant>.hex`
 >   (манифест `<hex>.build.json` пишется рядом автоматически);
 > - готовый скетч (`<project>.ino` в том же каталоге) — собирается
->   arduino-cli через `ArduinoCliCompiler` в `build/sketch/`.
+>   arduino-cli через `ArduinoCliCompiler` в `build/sketch_ready/`.
 >
-> `pseudo.c` в сборку осознанно не входит: это представление для чтения
+> `pseudo.c` в сборку осознанно не входит: это вид для чтения
 > («НЕ собирать и НЕ прошивать» в его собственной шапке); в отчёт попадает
-> явной пометкой, а не молча. Legacy-файлы старых треков
-> (strict.cpp/heuristic.cpp/merged.cpp/c_skeleton.c) здесь не собираются:
-> они не являются представлениями новой архитектуры.
+> явной пометкой, а не молча.
 >
 > Отсутствие тулчейна — честный результат стадии `tools` по каждому
-> представлению (fail-closed, без выдуманных HEX и PASS). Qt-независимый
-> модуль: его гоняют GUI-воркер и конвейер реконструкции.
+> варианту (fail-closed, без выдуманных HEX и PASS). Qt-независимый модуль:
+> его гоняют GUI-воркер и конвейер реконструкции.
 
-Константы модуля: `PSEUDO_NOTE = 'pseudo.c не собирается: псевдо-C — вид для чтения («НЕ собирать и НЕ прошива…`
+Константы модуля: `CPP_VARIANT_FILES = (('strict', 'strict.cpp'), ('heuristic', 'heuristic.cpp'), ('merged', 'merged…`, `SKETCH_VARIANT = 'sketch_ready'`, `PSEUDO_NOTE = 'pseudo.c не собирается: псевдо-C — вид для чтения («НЕ собирать и НЕ прошива…`
 
 ### Класс `VariantSource`
 
@@ -5460,7 +5421,7 @@ Install and retain the app-wide QMessageBox copyability filter.
 > Модуль:
 > Вкладки «ASM-скелет» и «IR-скелет» правой панели и генерация C++ из IR.
 
-Константы модуля: `MAIN_TAB_ASM = 'asm'`, `MAIN_TAB_ARDUINO = 'arduino'`, `MAIN_TAB_ASM_SKELETON = 'asm_skeleton'`, `MAIN_TAB_IR_SKELETON = 'ir_skeleton'`, `MAIN_TAB_STRINGS = 'strings'`, `MAIN_TAB_HEX = 'hex'`, `MAIN_TAB_GRAPH = 'graph'`, `MAIN_TAB_PSEUDO_C = 'pseudo_c'`
+Константы модуля: `MAIN_TAB_ASM = 'asm'`, `MAIN_TAB_ARDUINO = 'arduino'`, `MAIN_TAB_ASM_SKELETON = 'asm_skeleton'`, `MAIN_TAB_IR_SKELETON = 'ir_skeleton'`, `MAIN_TAB_STRINGS = 'strings'`, `MAIN_TAB_HEX = 'hex'`, `MAIN_TAB_GRAPH = 'graph'`, `MAIN_TAB_CPP_STRICT = 'cpp_strict'`, `MAIN_TAB_CPP_HEURISTIC = 'cpp_heuristic'`, `MAIN_TAB_PSEUDO_C = 'pseudo_c'`, `MAIN_TAB_C_SKELETON = 'c_skeleton'`, `MAIN_TAB_MERGED_CPP = 'merged_cpp'`
 
 ### Класс `IrTabsMixin`
 
@@ -5470,11 +5431,11 @@ Install and retain the app-wide QMessageBox copyability filter.
 
 #### Метод `_make_track_page(self, theme_name: str, regen_button: QPushButton | None=None) -> tuple`
 
-Страница представления (pseudo-C): read-only редактор + статус.
+Страница трека плана v2: read-only C++-редактор + статусная строка.
 
 #### Метод `_build_main_tabs(self, asm_page: QWidget, strings_widget: QWidget, hex_widget: QWidget, graph_widget: QWidget, theme_name: str) -> QTabWidget`
 
-Единый центральный QTabWidget: ASM/представления C++/Arduino/скелеты/строки/hex/граф.
+Единый центральный QTabWidget: ASM/треки C++/Arduino/скелеты/строки/hex/граф.
 
 #### Метод `_project_root(self) -> Path | None`
 
@@ -5570,9 +5531,21 @@ Install and retain the app-wide QMessageBox copyability filter.
 
 IRProgram из текущего ASM (через _build_ir) или None с диалогом.
 
+#### Метод `action_show_strict_track(self) -> bool`
+
+Строгий трек плана v2: доказанный лифтинг + SMT по блокам (вкладка).
+
+#### Метод `action_show_heuristic_track(self) -> bool`
+
+Эвристический трек: полная программа с догадками GUESS (вкладка).
+
 #### Метод `action_show_pseudo_c_track(self) -> bool`
 
 Псевдо-C: читаемое представление прошивки (вкладка).
+
+#### Метод `action_show_c_skeleton_track(self) -> bool`
+
+C-скелет: вся программа одним читаемым C-файлом (вкладка).
 
 #### Метод `_project_sketch_dir(self) -> Path | None`
 
@@ -5622,13 +5595,9 @@ IRProgram из текущего ASM (через _build_ir) или None с диа
 
 Профиль прошивки: статика IR сразу, динамический прогон — воркером.
 
-#### Метод `action_show_sketch_representation(self) -> bool`
+#### Метод `action_show_merged_track(self) -> bool`
 
-Представление sketch: готовый скетч из внутренних тел DREAD.
-
-#### Метод `action_show_native_representation(self) -> bool`
-
-Представление native: нативный код Arduino (native.cpp).
+Merged-трек DREAD-1/2/3 (вкладка): синхронно, кап мутантов ограничен.
 
 #### Метод `action_regenerate_stage(self, stage: str) -> None`
 
@@ -5810,7 +5779,7 @@ HEX-файл → страница HEX: инспектор бинарника п�
 
 #### Метод `_active_cpp_editor(self)`
 
-Редактор C++ для compile/check/save/агента: текущий вариант → документ-вкладка → Arduino-редактор представлений (native/sketch), затем pseudo-C для голых экземпляров. Главная рабочая поверхность C++ после удаления legacy-страницы reconstructed.cpp).
+Редактор C++ для compile/check/save/агента: текущий вариант → документ-вкладка → heuristic-пул (главная рабочая поверхность C++ после удаления legacy-страницы reconstructed.cpp).
 
 #### Метод `_active_cpp_text(self) -> str`
 
@@ -5994,9 +5963,9 @@ Prepare an isolated circuit and open it in the external simulator.
 
 #### Метод `action_list_pins(self) -> None`
 
-#### Метод `_main_cpp_editor(self, *, native_surface: bool=False)`
+#### Метод `_main_cpp_editor(self)`
 
-Главная рабочая поверхность C++: Arduino-редактор представлений.
+Главная рабочая поверхность C++: heuristic-пул (после удаления legacy-страницы reconstructed.cpp); фолбэк на cpp_editor для голых экземпляров миксина в тестах.
 
 #### Метод `_pins_supported(self) -> bool`
 
@@ -7086,7 +7055,7 @@ Draft a terminal command for the managed runner, never physical TX.
 
 #### Метод `_main_cpp_editor(self)`
 
-Главная рабочая поверхность C++: представление native на Arduino-странице (с переключением слота на native); фолбэки для голых экземпляров в тестах — pseudo-C, затем legacy cpp_editor.
+Главная рабочая поверхность C++ (heuristic-пул после удаления legacy-страницы); фолбэк для голых экземпляров в тестах.
 
 #### Метод `_backup_cpp_before_replace(self, new_code: str, tag: str='ai') -> str | None`
 

@@ -73,7 +73,7 @@ def _sketch_dir(tmp_path: Path, *, with_sketch: bool = True) -> Path:
     if with_sketch:
         (sketch / "demo.ino").write_text(
             "void setup(void) {}\nvoid loop(void) {}\n", encoding="utf-8")
-    (sketch / "native.cpp").write_text(
+    (sketch / "strict.cpp").write_text(
         "#include <stdint.h>\nint main(void) { return 0; }\n", encoding="utf-8")
     (sketch / "pseudo.c").write_text("// pseudo-c: do not build\n", encoding="utf-8")
     return sketch
@@ -83,8 +83,8 @@ def test_discover_variants_skips_pseudo(tmp_path: Path) -> None:
     sketch = _sketch_dir(tmp_path)
     variants = discover_variants(sketch)
     names = [v.name for v in variants]
-    assert "native" in names and "sketch" in names
-    assert "pseudo_c" not in names and "pseudo" not in names
+    assert "strict" in names and "sketch_ready" in names
+    assert "pseudo" not in names
     assert all(v.path.exists() for v in variants)
 
 
@@ -97,13 +97,13 @@ def test_build_all_variants_reports_tools_and_sketch_outcome(tmp_path: Path) -> 
         arduino_compiler=fake_arduino, mcu_type="atmega328p",
         f_cpu=16_000_000, board_id="uno", fqbn="arduino:avr:uno")
     by_name = {v["name"]: v for v in report["variants"]}
-    assert by_name["native"]["success"] is False
-    assert by_name["native"]["stage"] == "tools"
-    assert by_name["sketch"]["success"] is True
+    assert by_name["strict"]["success"] is False
+    assert by_name["strict"]["stage"] == "tools"
+    assert by_name["sketch_ready"]["success"] is True
     assert report["summary"]["ok"] == 1 and report["summary"]["total"] == 2
     assert fake_arduino.calls[0][1] == "arduino:avr:uno"
     assert any("pseudo.c не собирается" in n for n in report["notes"])
-    assert (build_dir / "sketch" / "sketch.hex").is_file()
+    assert (build_dir / "sketch_ready" / "sketch.hex").is_file()
 
 
 def test_build_all_variants_no_sources(tmp_path: Path) -> None:
@@ -111,7 +111,7 @@ def test_build_all_variants_no_sources(tmp_path: Path) -> None:
     empty.mkdir()
     report = build_all_variants(empty, tmp_path / "build")
     assert report["variants"] == []
-    assert any("нет представлений для сборки" in n for n in report["notes"])
+    assert any("нет вариантов для сборки" in n for n in report["notes"])
 
 
 # ------------------------------------------------------------------ host runner
@@ -445,7 +445,7 @@ def test_editor_diagnostics_highlight_and_clear() -> None:
     assert editor._diagnostics[1] == "error"
     # WorkerResultsMixin маршрутизирует по имени варианта в его редактор
     fake_self = object.__new__(WorkerResultsMixin)
-    fake_self.arduino_editor = editor  # вариант native маршрутизируется сюда
+    fake_self.cpp_heuristic_editor = editor
     WorkerResultsMixin._apply_variant_diagnostics(
         fake_self, "heuristic",
         [{"line": 1, "severity": "warning", "message": "w"}])
@@ -539,11 +539,11 @@ def test_main_window_ide_tooling_wiring(tmp_path: Path) -> None:
 
 
 def test_current_variant_editor_recognizes_doc_tabs(tmp_path: Path) -> None:
-    """Регрессия: представление, открытое документом из дерева проекта
-    (native.cpp -> _open_file_tab), а не кнопкой генерации (pool-страница
-    Arduino), обязано распознаваться текущим вариантом для запуска/
-    компиляции; переход по «Проблемам» остаётся на документ-вкладке.
-    Файлы вне каталога скетча вариантом не являются."""
+    """Регрессия: вариант, открытый документом из дерева проекта
+    (heuristic.cpp -> _open_file_tab), а не трековой кнопкой (pool-страница),
+    обязан распознаваться текущим вариантом для запуска/компиляции;
+    переход по «Проблемам» остаётся на документ-вкладке. Файлы вне каталога
+    скетча вариантом не являются."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
         from PySide6.QtWidgets import QApplication
@@ -554,26 +554,26 @@ def test_current_variant_editor_recognizes_doc_tabs(tmp_path: Path) -> None:
     proj = tmp_path / "proj"
     sketch_dir = proj / "reconstructed_src"
     sketch_dir.mkdir(parents=True)
-    (sketch_dir / "native.cpp").write_text("void loop() {}\n", encoding="utf-8")
+    (sketch_dir / "heuristic.cpp").write_text("void loop() {}\n", encoding="utf-8")
     (sketch_dir / "proj.ino").write_text("void setup() {}\n", encoding="utf-8")
     (proj / "proj.ino").write_text("void setup() {}\n", encoding="utf-8")
     (proj / "other.cpp").write_text("int x;\n", encoding="utf-8")
     win = MainWindow(workspace_dir=tmp_path)
     try:
         win.current_project_dir = proj
-        # Документ дерева: native.cpp — текущее представление native
-        win._open_file_tab(sketch_dir / "native.cpp")
+        # Документ дерева: heuristic.cpp — текущий вариант heuristic
+        win._open_file_tab(sketch_dir / "heuristic.cpp")
         variant, editor = win._current_variant_editor()
-        assert variant == "native"
+        assert variant == "heuristic"
         doc_entries = [e for e in win._doc_editors
-                       if str(e.get("path", "")).endswith("native.cpp")]
+                       if str(e.get("path", "")).endswith("heuristic.cpp")]
         assert doc_entries and editor is doc_entries[0]["editor"]
-        assert win._variant_editor("native") is editor
+        assert win._variant_editor("heuristic") is editor
         # Переход по проблеме не покидает документ-вкладку, pool не открывается
         page_before = win.main_tabs.currentWidget()
-        win._goto_problem("native", 1)
+        win._goto_problem("heuristic", 1)
         assert win.main_tabs.currentWidget() is page_before
-        assert "arduino" not in win._open_pages
+        assert "cpp_heuristic" not in win._open_pages
         # Канонический скетч проекта в каталоге скетча — вариант sketch
         win._open_file_tab(sketch_dir / "proj.ino")
         variant, _editor = win._current_variant_editor()

@@ -1,9 +1,9 @@
-"""Читаемая презентация C++ (readable_cpp) + представления проекта.
+"""Читаемая презентация C++ (readable_cpp) + готовый C-скелет.
 
-Внутренние движки (strict/heuristic/DREAD) остаются сырыми для SMT/DREAD;
-в файлы представлений (pseudo-C, native, готовый скетч) пишется
-readable-версия: SSA-имена свёрнуты в обычные переменные, флаги — словами,
-прототипы/вызовы и include выровнены, слой идемпотентен.
+Движки (strict/heuristic/merged) остаются сырыми для SMT/DREAD; в файлы
+проекта и редакторы пишется readable-версия: SSA-имена свёрнуты в обычные
+переменные, флаги — словами, прототипы/вызовы и include выровнены, слой
+идемпотентен. C-скелет — вся программа одним читаемым C-файлом.
 """
 import re
 import shutil
@@ -11,11 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from core.analysis.c_skeleton import C_SKELETON_MARKER, build_c_skeleton
 from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import build_ir_program
 from core.analysis.readable_cpp import readable_cpp_code
-from core.artifacts import KIND_PSEUDO_C, KIND_SKETCH_NATIVE, stage_relpath
+from core.artifacts import KIND_C_SKELETON, stage_relpath
 from core.pipeline import PipelineOptions, ReconstructionPipeline
 from core.verification.dread import host_syntax_check, run_dread
 from core.verification.sketch_ready import LABEL_READY, build_ready_sketch
@@ -84,30 +85,42 @@ def test_readable_sketch_setup_loop_split():
     assert ok, err
 
 
-def test_native_stage_path_and_kind():
-    # представление native: канонический файл native.cpp (стадия native)
-    rel = stage_relpath("native", "demo")
-    assert rel is not None and rel.endswith("native.cpp")
-    assert stage_relpath("c_skeleton", "demo") is None
-
-
 @needs_gpp
-def test_readable_pipeline_writes_representations(tmp_path):
-    options = PipelineOptions(project_name="demo", dread_max_mutants=0,
-                              wrap_sketch_without_core=True)
+def test_c_skeleton_timer():
+    prog = _prog(FIX_TIMER, "atmega328p")
+    heur = build_heuristic_cpp(prog, f_cpu=16_000_000)
+    code = build_c_skeleton(prog, heur, f_cpu=16_000_000)
+    assert code.splitlines()[0] == C_SKELETON_MARKER
+    _assert_readable(code)
+    # тела функций и таблица на месте, setup()/loop() в скелете нет
+    assert "fn_0x00B6" in code
+    assert "table[]" in code and "PROGMEM" in code
+    assert "void setup(void)" not in code
+    ok, err = host_syntax_check(code)
+    assert ok, err
+
+
+def test_c_skeleton_stage_path_and_kind():
+    assert KIND_C_SKELETON == "c_skeleton"
+    rel = stage_relpath("c_skeleton", "demo")
+    assert rel is not None and rel.endswith("c_skeleton.c")
+
+
+def test_pipeline_writes_readable_c_skeleton(tmp_path):
+    options = PipelineOptions(project_name="demo", dread_max_mutants=0)
     pipeline = ReconstructionPipeline(
         FIX_TIMER.read_text(encoding="utf-8"), mcu_type="atmega328p",
         f_cpu=16_000_000, project_dir=tmp_path, options=options)
     pipeline.run()
     kinds = {a.kind for a in pipeline.registry.artifacts.values()}
-    # представления новой архитектуры зарегистрированы; треков нет
-    assert KIND_PSEUDO_C in kinds and KIND_SKETCH_NATIVE in kinds
-    src = tmp_path / "reconstructed_src"
-    for name in ("strict.cpp", "heuristic.cpp", "merged.cpp", "c_skeleton.c",
-                 "ready_sketch.cpp"):
-        assert not (src / name).exists(), name
-    # файлы представлений — readable
-    for name in ("pseudo.c", "native.cpp", "demo.ino"):
-        written = src / name
+    assert KIND_C_SKELETON in kinds
+    skel = tmp_path / "reconstructed_src" / "c_skeleton.c"
+    assert skel.is_file()
+    text = skel.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == C_SKELETON_MARKER
+    _assert_readable(text)
+    # strict.cpp/heuristic.cpp/merged.cpp в проекте — тоже readable
+    for name in ("strict.cpp", "heuristic.cpp", "merged.cpp"):
+        written = (tmp_path / "reconstructed_src" / name)
         assert written.is_file(), name
         _assert_readable(written.read_text(encoding="utf-8"))

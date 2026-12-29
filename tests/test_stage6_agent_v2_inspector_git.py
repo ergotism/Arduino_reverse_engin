@@ -333,7 +333,7 @@ def test_gui_stage4_widgets_and_mainwindow_integration(tmp_path: Path):
         assert win.main_tabs.currentIndex() == win._page_index("hex") >= 0
 
         win.asm_editor.setPlainText("; test asm\nnop\n")
-        win.arduino_editor.setPlainText("int main(void) { return 0; }\n")
+        win.cpp_heuristic_editor.setPlainText("int main(void) { return 0; }\n")
         win.action_save_asm()
         win.action_save_cpp()
         assert (proj_dir / "disasm" / "firmware.asm").is_file()

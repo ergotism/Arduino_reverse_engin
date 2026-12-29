@@ -21,7 +21,7 @@ from core.analysis.ir_native_cpp import STATUS_OK, lift_program
 from core.analysis.ir_program import build_ir_program
 from core.analysis.pseudo_c import PSEUDO_MARKER, build_pseudo_c
 from core.artifacts import (
-    KIND_PSEUDO_C, KIND_SKETCH_NATIVE, KIND_SMT_REPORT,
+    KIND_CPP_HEURISTIC, KIND_CPP_STRICT, KIND_PSEUDO_C, KIND_SMT_REPORT,
 )
 from core.pipeline import PipelineOptions, ReconstructionPipeline
 from core.verification.block_smt import _asm_step, check_blocks, smt_available
@@ -272,40 +272,35 @@ def _sketch_dir(tmp_path):
 def test_pipeline_mode_strict_only(tmp_path):
     report = _run_pipeline(tmp_path, mode="strict", run_smt_blocks=False)
     sketch_dir = _sketch_dir(tmp_path)
-    # представления новой архитектуры: pseudo-C и native; файлов треков нет
+    assert (sketch_dir / "strict.cpp").is_file()
     assert (sketch_dir / "pseudo.c").is_file()
-    assert (sketch_dir / "native.cpp").is_file()
-    assert not (sketch_dir / "strict.cpp").exists()
     assert not (sketch_dir / "heuristic.cpp").exists()
     assert report.mode == "strict"
     assert report.dual_track["strict_statuses"].get("fallback_ir", 0) >= 2
     stages = {s.stage: s for s in report.stages}
-    assert stages["representations"].status == "ok"
+    assert stages["dual_track_cpp"].status == "ok"
     assert stages["smt_blocks"].status == "skipped"
     kinds = {a.kind for a in pipeline_registry_kinds(tmp_path)}
-    assert KIND_PSEUDO_C in kinds and KIND_SKETCH_NATIVE in kinds
+    assert KIND_CPP_STRICT in kinds and KIND_PSEUDO_C in kinds
+    assert KIND_CPP_HEURISTIC not in kinds
 
 
 def test_pipeline_mode_heuristic_only(tmp_path):
     report = _run_pipeline(tmp_path, mode="heuristic", run_smt_blocks=False)
     sketch_dir = _sketch_dir(tmp_path)
-    # внутренний движок B-источника файлом больше не пишется
-    assert not (sketch_dir / "heuristic.cpp").exists()
+    assert (sketch_dir / "heuristic.cpp").is_file()
     assert not (sketch_dir / "strict.cpp").exists()
     heur = report.dual_track["heuristic"]
     assert heur["guesses"] and heur["todo_free"] is True
     kinds = {a.kind for a in pipeline_registry_kinds(tmp_path)}
-    assert KIND_PSEUDO_C not in kinds  # без строгого движка pseudo-C не строится
+    assert KIND_CPP_HEURISTIC in kinds and KIND_CPP_STRICT not in kinds
 
 
 def test_pipeline_mode_parallel_default(tmp_path):
     report = _run_pipeline(tmp_path, run_smt_blocks=False)
     sketch_dir = _sketch_dir(tmp_path)
-    for name in ("pseudo.c", "native.cpp", "demo.ino"):
+    for name in ("strict.cpp", "heuristic.cpp", "pseudo.c"):
         assert (sketch_dir / name).is_file(), name
-    for name in ("strict.cpp", "heuristic.cpp", "merged.cpp", "c_skeleton.c",
-                 "ready_sketch.cpp"):
-        assert not (sketch_dir / name).exists(), name
     assert report.mode == "parallel"
 
 

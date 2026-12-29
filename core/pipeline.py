@@ -28,6 +28,7 @@ from typing import Any, Callable, Mapping, Optional
 
 from core.analysis.arduino_emitter import emit_sketch
 from core.analysis.arduino_evidence import EvidenceBundle, build_evidence
+from core.analysis.c_skeleton import build_c_skeleton
 from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_listing import render_ir_listing
 from core.analysis.ir_native_cpp import lift_program
@@ -35,11 +36,12 @@ from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pin_usage import PinReport, analyze_pins
 from core.analysis.pseudo_c import build_pseudo_c
 from core.analysis.readable_cpp import readable_cpp_code
-from core.analysis.user_code import classify_program
+from core.analysis.user_code import classify_program, filter_lifted_code
 from core.address_map import build_address_map
 from core.artifacts import (
-    ArtifactRegistry, KIND_ADDRESS_MAP, KIND_CODE_MAP,
-    KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR,
+    ArtifactRegistry, KIND_ADDRESS_MAP, KIND_C_SKELETON, KIND_CODE_MAP,
+    KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
+    KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR, KIND_MERGED_CPP,
     KIND_PSEUDO_C, KIND_SKETCH, KIND_SKETCH_READY, KIND_SMT_REPORT,
     KIND_SKETCH_NATIVE, KIND_REPORT, KIND_ARDUINO_HEX,
     VERDICT_BUILD_OK, VERDICT_FAIL, VERDICT_NOT_VERIFIED, VERDICT_PASS,
@@ -57,8 +59,7 @@ PIPELINE_GENERATOR_VERSION = "1"
 def _readable(text: str) -> str:
     """Читаемая презентация C++-текста на границе записи файла.
 
-    Внутренние движки (strict/heuristic/DREAD) остаются сырыми для
-    SMT/DREAD и питают три представления (core/representations.py).
+    Движки (strict/heuristic/merged) остаются сырыми для SMT/DREAD;
     в файлы проекта пишется readable-версия (SSA свёрнуты, флаги —
     словами, прототипы/вызовы и include выровнены). Слой идемпотентен
     и при ошибке возвращает исходник: презентация не ломает конвейер.
@@ -343,9 +344,7 @@ class ReconstructionPipeline:
                     ino_path = ino_dir / f"{opts.project_name}.ino"
                     native_path = ino_dir / "native.cpp"
                     ino_path.write_text(sketch.ino_code, encoding="utf-8")
-                    # Представление native обязано быть читаемым (политика):
-                    # readable-слой на границе записи, как у остальных файлов.
-                    native_path.write_text(_readable(sketch.native_code), encoding="utf-8")
+                    native_path.write_text(sketch.native_code, encoding="utf-8")
                     ino_artifact = self.registry.register_file(
                         KIND_SKETCH, ino_path, inputs={**inputs, "evidence": sha256_text(evidence_text)},
                         generator="arduino_emitter", mcu=self.mcu_type, f_cpu=self.f_cpu,
@@ -434,12 +433,30 @@ class ReconstructionPipeline:
                         key = str(_st.get("status") or "?")
                         strict_counts[key] = strict_counts.get(key, 0) + 1
                     self.report.dual_track["strict_statuses"] = strict_counts
-                    # Внутренний движок A (строгий лифтер): файл представления
-                    # он больше не пишет — его тела питают pseudo-C (статусы),
-                    # SMT и DREAD; пользователю видны только три представления
-                    # (core/representations.py).
+                    _strict_text = strict_lift.code
+                    if _classification is not None:
+                        _strict_text = filter_lifted_code(
+                            _strict_text, _classification.excluded_addrs)
+                        _strict_text = (
+                            "// Только пользовательский код: тела ядра/библиотек/"
+                            "загрузчика исключены\n"
+                            "// (см. code_map.json); полный лифтинг — в ASM/IR-скелете.\n"
+                            + _strict_text)
+                    _strict_text = _readable(_strict_text)
+                    if self.report.sketch_dir:
+                        strict_path = Path(self.report.sketch_dir) / "strict.cpp"
+                        strict_path.write_text(_strict_text, encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_CPP_STRICT, strict_path, inputs=dual_inputs,
+                            generator="ir_native_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id)
+                    else:
+                        self.registry.register_text(
+                            KIND_CPP_STRICT, _strict_text, inputs=dual_inputs,
+                            generator="ir_native_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id)
                     dual_detail.append(
-                        f"движок A: native_ok={strict_counts.get('native_ok', 0)} "
+                        f"strict: native_ok={strict_counts.get('native_ok', 0)} "
                         f"partial={strict_counts.get('native_partial', 0)} "
                         f"fallback={strict_counts.get('fallback_ir', 0)}")
                 if opts.mode in ("heuristic", "parallel"):
@@ -466,11 +483,44 @@ class ReconstructionPipeline:
                         if "классифик" in _p:
                             dual_detail.append(_p[:300])
                     self.report.dual_track["heuristic"] = heuristic.as_dict()
-                    # Внутренний движок B-источника (эвристика): тела питают
-                    # pseudo-C, DREAD и готовый скетч; отдельным файлом
-                    # представления не являются и не пишутся.
+                    _heur_text = _readable(heuristic.code)
+                    if self.report.sketch_dir:
+                        heur_path = Path(self.report.sketch_dir) / "heuristic.cpp"
+                        heur_path.write_text(_heur_text, encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_CPP_HEURISTIC, heur_path, inputs=dual_inputs,
+                            generator="heuristic_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    else:
+                        self.registry.register_text(
+                            KIND_CPP_HEURISTIC, _heur_text, inputs=dual_inputs,
+                            generator="heuristic_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id, status="unverified")
+                    # C-скелет: вся программа одним читаемым C-файлом
+                    # (третий скелет после asm/ir; без setup()/loop()).
+                    try:
+                        _cskel_text = build_c_skeleton(
+                            self.program, heuristic, f_cpu=self.f_cpu)
+                    except Exception:
+                        _cskel_text = ""
+                    if _cskel_text:
+                        if self.report.sketch_dir:
+                            _cskel_path = Path(self.report.sketch_dir) / "c_skeleton.c"
+                            _cskel_path.write_text(_cskel_text, encoding="utf-8")
+                            self.registry.register_file(
+                                KIND_C_SKELETON, _cskel_path, inputs=dual_inputs,
+                                generator="c_skeleton", mcu=self.mcu_type,
+                                f_cpu=self.f_cpu, board_id=opts.board_id,
+                                status="unverified")
+                        else:
+                            self.registry.register_text(
+                                KIND_C_SKELETON, _cskel_text, inputs=dual_inputs,
+                                generator="c_skeleton", mcu=self.mcu_type,
+                                f_cpu=self.f_cpu, board_id=opts.board_id,
+                                status="unverified")
+                        dual_detail.append("c_skeleton.c: есть")
                     dual_detail.append(
-                        f"движок B: догадок {len(heuristic.guesses)}, "
+                        f"heuristic: догадок {len(heuristic.guesses)}, "
                         f"TODO(native) {'остались' if heuristic.has_todo() else 'отсутствуют'}")
                 if opts.generate_pseudo_c and strict_lift is not None:
                     pseudo_code = build_pseudo_c(self.program, strict_lift, heuristic)
@@ -489,8 +539,8 @@ class ReconstructionPipeline:
                     dual_detail.append("pseudo-C: есть")
             except Exception as exc:  # треки не должны хоронить остальные этапы
                 dual_ok = False
-                dual_detail.append(f"исключение представлений: {exc}")
-        self._stage("representations", STAGE_OK if dual_ok else STAGE_NOT_VERIFIED,
+                dual_detail.append(f"исключение треков: {exc}")
+        self._stage("dual_track_cpp", STAGE_OK if dual_ok else STAGE_NOT_VERIFIED,
                     VERDICT_BUILD_OK if dual_ok else VERDICT_NOT_VERIFIED,
                     "; ".join(dual_detail), started=started)
 
@@ -561,9 +611,12 @@ class ReconstructionPipeline:
                 self.report.dread["merged_code_sha256"] = sha256_text(_merged_text)
                 dread_id = ""
                 if self.report.sketch_dir:
-                    # Слитые тела — внутренний продукт DREAD: они питают готовый
-                    # скетч (представление sketch) в памяти; файлом merged.cpp
-                    # представление не являются и не пишутся.
+                    merged_path = Path(self.report.sketch_dir) / "merged.cpp"
+                    merged_path.write_text(_merged_text, encoding="utf-8")
+                    self.registry.register_file(
+                        KIND_MERGED_CPP, merged_path, inputs=dual_inputs,
+                        generator="dread_merged", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified")
                     dread_path = Path(self.report.sketch_dir) / "dread_report.json"
                     dread_path.write_text(
                         json.dumps(self.report.dread, ensure_ascii=False, indent=2) + "\n",
@@ -573,6 +626,10 @@ class ReconstructionPipeline:
                         generator="dread", mcu=self.mcu_type, f_cpu=self.f_cpu,
                         board_id=opts.board_id, status="unverified").id
                 else:
+                    self.registry.register_text(
+                        KIND_MERGED_CPP, _merged_text, inputs=dual_inputs,
+                        generator="dread_merged", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                        board_id=opts.board_id, status="unverified")
                     dread_id = self.registry.register_text(
                         KIND_DREAD_REPORT,
                         json.dumps(self.report.dread, ensure_ascii=False, indent=2) + "\n",
@@ -599,14 +656,14 @@ class ReconstructionPipeline:
                 self._stage("dread", STAGE_NOT_VERIFIED, VERDICT_NOT_VERIFIED,
                             f"DREAD не выполнился: {exc}", started=started)
 
-        # 4f) Представление sketch: готовый скетч из внутренних тел с меткой -------------------
+        # 4f) Готовый скетч из merged-тел с меткой готовности -------------------
         started = time.monotonic()
         if not opts.make_ready_sketch:
             self._stage("sketch_ready", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
                         "готовый скетч отключён опцией", started=started)
         elif opts.mode == "strict":
             self._stage("sketch_ready", STAGE_SKIPPED, VERDICT_NOT_VERIFIED,
-                        "режим движков strict: тел DREAD нет, представление sketch не собирается", started=started)
+                        "режим strict: merged-тел нет, скетч не собирается", started=started)
         else:
             try:
                 if _merged_code is None:
@@ -626,20 +683,28 @@ class ReconstructionPipeline:
                 sketch_id = ""
                 if _sketch["code"]:
                     if self.report.sketch_dir:
-                        # Представление sketch: главный .ino каталога скетча —
-                        # готовый скетч (внутренние тела DREAD/эвристики + метка
-                        # готовности), а не evidence-заглушка стадии
-                        # generate_sketch: именно его открывает пользователь и
-                        # собирает arduino-cli. Отдельного ready_sketch.cpp
-                        # больше нет: представление одно, файл один.
-                        ino_path = Path(self.report.sketch_dir) / f"{opts.project_name}.ino"
-                        ino_path.write_text(_sketch["code"], encoding="utf-8")
+                        sketch_path = Path(self.report.sketch_dir) / "ready_sketch.cpp"
+                        sketch_path.write_text(_sketch["code"], encoding="utf-8")
                         sketch_id = self.registry.register_file(
-                            KIND_SKETCH_READY, ino_path, inputs=dual_inputs,
+                            KIND_SKETCH_READY, sketch_path, inputs=dual_inputs,
                             generator="sketch_ready", mcu=self.mcu_type, f_cpu=self.f_cpu,
                             board_id=opts.board_id,
                             status=("verified" if _sketch["label"] == LABEL_VERIFIED
                                     else "unverified")).id
+                        # Главный .ino каталога скетча — готовый скетч из тел
+                        # треков, а не evidence-заглушка стадии generate_sketch:
+                        # именно его открывает пользователь и собирает
+                        # arduino-cli. Заглушка остаётся только когда готовый
+                        # скетч не собран (нет кода).
+                        ino_path = Path(self.report.sketch_dir) / f"{opts.project_name}.ino"
+                        ino_path.write_text(_sketch["code"], encoding="utf-8")
+                        self.registry.register_file(
+                            KIND_SKETCH_READY, ino_path, inputs=dual_inputs,
+                            generator="sketch_ready", mcu=self.mcu_type, f_cpu=self.f_cpu,
+                            board_id=opts.board_id,
+                            status=("verified" if _sketch["label"] == LABEL_VERIFIED
+                                    else "unverified"),
+                            meta={"also_sketch_ino": True})
                     else:
                         sketch_id = self.registry.register_text(
                             KIND_SKETCH_READY, _sketch["code"], inputs=dual_inputs,

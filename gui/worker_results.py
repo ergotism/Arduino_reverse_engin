@@ -16,7 +16,6 @@ from core.ai.firmware_agent import apply_proposed_changes
 from core.analysis.analysis_db import AnalysisDB
 from core.analysis.rizin_importer import apply_rizin_analysis, build_decompiled_bundle
 from core.i18n import tr
-from core.representations import normalize_representation
 from core.mcu_profiles import get_mcu_profile
 from gui.widgets.agent_review_dialog import AgentReviewDialog
 
@@ -24,33 +23,27 @@ from gui.widgets.agent_review_dialog import AgentReviewDialog
 class WorkerResultsMixin:
     """Обработка результатов фоновых задач PipelineWorker в MainWindow."""
 
-    # Три представления (core/representations.py) + legacy-имена старых
-    # сборок: диагностики по ним маршрутизируются в ближайшее представление
-    # (только чтение; новая генерация legacy-имён не порождает). B-кандидаты
-    # (native_b_rizin и т.п.) резолвятся через normalize_representation.
     _VARIANT_EDITORS = {
-        "pseudo_c": "pseudo_c_editor",
+        # "cpp" — легаси-метка фолбэк-компиляции (см. action_compile_cpp):
+        # диагностики по ней показываем в heuristic-пуле.
+        "cpp": "cpp_heuristic_editor",
+        "strict": "cpp_strict_editor",
+        "heuristic": "cpp_heuristic_editor",
+        "merged": "merged_cpp_editor",
+        "c_skeleton": "c_skeleton_editor",
         "pseudo": "pseudo_c_editor",
         "sketch": "arduino_editor",
         "sketch_ready": "arduino_editor",
-        "native": "arduino_editor",
-        "cpp": "arduino_editor",
-        "strict": "arduino_editor",
-        "heuristic": "arduino_editor",
-        "merged": "arduino_editor",
-        "c_skeleton": "arduino_editor",
     }
     _VARIANT_TABS = {
-        "pseudo_c": "pseudo_c",
+        "cpp": "cpp_heuristic",
+        "strict": "cpp_strict",
+        "heuristic": "cpp_heuristic",
+        "merged": "merged_cpp",
+        "c_skeleton": "c_skeleton",
         "pseudo": "pseudo_c",
         "sketch": "arduino",
         "sketch_ready": "arduino",
-        "native": "arduino",
-        "cpp": "arduino",
-        "strict": "arduino",
-        "heuristic": "arduino",
-        "merged": "arduino",
-        "c_skeleton": "arduino",
     }
 
     def _current_variant_if_any(self):
@@ -92,9 +85,6 @@ class WorkerResultsMixin:
         if cur_editor is not None and str(cur_variant or "") == wanted:
             return cur_editor
         attr = self._VARIANT_EDITORS.get(str(variant or ""))
-        if not attr:
-            _rep = normalize_representation(str(variant or ""))
-            attr = self._VARIANT_EDITORS.get(_rep or "")
         return getattr(self, attr, None) if attr else None
 
     def _apply_variant_diagnostics(self, variant: str, diagnostics) -> None:
@@ -158,9 +148,12 @@ class WorkerResultsMixin:
             pass
 
     _PROBLEM_EDITOR_VARIANTS = {
-        "pseudo_c_editor": ("pseudo_c", "pseudo"),
-        "arduino_editor": ("sketch", "native", "sketch_ready", "cpp",
-                           "strict", "heuristic", "merged", "c_skeleton"),
+        "cpp_strict_editor": ("strict",),
+        "cpp_heuristic_editor": ("heuristic", "cpp"),
+        "merged_cpp_editor": ("merged",),
+        "c_skeleton_editor": ("c_skeleton",),
+        "pseudo_c_editor": ("pseudo",),
+        "arduino_editor": ("sketch",),
     }
 
     def _connect_problems_editor_signals(self) -> None:
@@ -320,19 +313,9 @@ class WorkerResultsMixin:
         return tr("msg_backup_hint_saved").format(tag=tag)
 
     def _main_cpp_editor(self):
-        """Главная рабочая поверхность C++: представление native на
-        Arduino-странице (с переключением слота на native); фолбэки для
-        голых экземпляров в тестах — pseudo-C, затем legacy cpp_editor."""
-        editor = getattr(self, "arduino_editor", None)
-        if editor is not None:
-            _show = getattr(self, "_show_arduino_source", None)
-            if callable(_show):
-                try:
-                    _show("native")
-                except Exception:
-                    pass
-            return editor
-        editor = getattr(self, "pseudo_c_editor", None)
+        """Главная рабочая поверхность C++ (heuristic-пул после удаления
+        legacy-страницы); фолбэк для голых экземпляров в тестах."""
+        editor = getattr(self, "cpp_heuristic_editor", None)
         if editor is None:
             editor = getattr(self, "cpp_editor", None)
         return editor
@@ -658,7 +641,7 @@ class WorkerResultsMixin:
                     _main_editor = self._main_cpp_editor()
                     if _main_editor is not None:
                         _main_editor.setPlainText(c_code)
-                    self.ensure_main_page("arduino")
+                    self.ensure_main_page("cpp_heuristic")
                     if self.current_project_dir:
                         try:
                             self.pm.save_reconstructed_cpp(c_code)
@@ -871,18 +854,14 @@ class WorkerResultsMixin:
                 if data.get("include_decompile"):
                     bundle = build_decompiled_bundle(res, db=self.analysis_db)
                     if bundle.strip():
-                        # Сторонняя декомпиляция — собственный вариант pseudo-C
-                        # (кандидат B): живёт в представлении pseudo_c, а не в
-                        # native/sketch; эквивалентность не заявлена.
-                        _main_editor = (getattr(self, "pseudo_c_editor", None)
-                                        or self._main_cpp_editor())
+                        _main_editor = self._main_cpp_editor()
                         if _main_editor is not None:
                             existing = _main_editor.toPlainText()
                             if not existing.strip():
                                 _main_editor.setPlainText(bundle)
                             else:
                                 _main_editor.setPlainText(existing.rstrip() + "\n\n" + bundle)
-                        self.ensure_main_page("pseudo_c")
+                        self.ensure_main_page("cpp_heuristic")
                 self.statusBar().showMessage(
                     f"Rizin импортирован: ф-ций {rep.functions_registered}, имён {rep.functions_renamed}, "
                     f"переменных {rep.vars_added}, xrefs {rep.xrefs_added}."
@@ -896,13 +875,12 @@ class WorkerResultsMixin:
                 code = str(res.get("code") or "").strip()
                 if code:
                     header = f"\n// === Декомпиляция Rizin + rz-ghidra @ {res.get('address_hex')} ===\n"
-                    _main_editor = (getattr(self, "pseudo_c_editor", None)
-                                    or self._main_cpp_editor())
+                    _main_editor = self._main_cpp_editor()
                     if _main_editor is not None:
                         existing = _main_editor.toPlainText()
                         _main_editor.setPlainText((existing.rstrip() + "\n" + header + code + "\n") if existing.strip() else (header + code + "\n"))
-                    self.ensure_main_page("pseudo_c")
-                    self.statusBar().showMessage(f"Декомпиляция {res.get('address_hex')} добавлена в pseudo-C (кандидат B стороннего инструмента).")
+                    self.ensure_main_page("cpp_heuristic")
+                    self.statusBar().showMessage(f"Декомпиляция {res.get('address_hex')} добавлена в редактор C++.")
                 else:
                     QMessageBox.information(self, tr("title_decompilation"), tr("msg_rzghidra_empty"))
             else:
