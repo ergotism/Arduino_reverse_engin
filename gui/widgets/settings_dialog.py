@@ -306,7 +306,7 @@ class SettingsDialog(QDialog):
 
         self.theme_combo = QComboBox()
         for theme_key, theme_label in THEMES.items():
-            self.theme_combo.addItem(theme_label, theme_key)
+            self.theme_combo.addItem(tr("theme_" + theme_key), theme_key)
         saved_theme = normalize_theme_name(str(config.get("theme", "dark")))
         theme_idx = self.theme_combo.findData(saved_theme)
         self.theme_combo.setCurrentIndex(theme_idx if theme_idx >= 0 else 0)

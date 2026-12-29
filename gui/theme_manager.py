@@ -5,11 +5,13 @@ Global QSS themes and theme-aware editor/highlighter palettes.
 
 from typing import Dict
 
+# Подписи для UI — через tr("theme_<key>") в месте показа (settings_dialog);
+# значения здесь — нейтральный запасной вариант без локали.
 THEMES = {
-    "dark": "Ultra Charcoal (Тёмная)",
-    "midnight_blue": "Midnight Blue (Глубокая синяя)",
-    "matrix": "Matrix Terminal (Зелёная)",
-    "light": "Clean Light (Светлая)",
+    "dark": "Ultra Charcoal",
+    "midnight_blue": "Midnight Blue",
+    "matrix": "Matrix Terminal",
+    "light": "Clean Light",
 }
 
 _PALETTES: Dict[str, Dict[str, str]] = {

@@ -262,6 +262,16 @@ def _strip_include_trace(stderr: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _temp_parent(temp_root) -> str | None:
+    """Каталог для TemporaryDirectory: temp_root (создаётся при необходимости)
+    или None — системный TEMP (инструменты/тесты без проектного контекста)."""
+    if temp_root is None:
+        return None
+    root = Path(temp_root)
+    root.mkdir(parents=True, exist_ok=True)
+    return str(root)
+
+
 class CppCompiler:
     def __init__(
         self,
@@ -362,16 +372,17 @@ class CppCompiler:
         output_hex: Path,
         mcu_type: str = "atmega328p",
         f_cpu: int | None = None,
-        *, diagnostic_elf: Path | None = None, extra_include_dirs=(),
+        *, diagnostic_elf: Path | None = None, extra_include_dirs=(), temp_root=None,
     ) -> dict:
         """Собирает C++ в HEX; optional exact linked ELF for diagnostics only.
 
         `extra_include_dirs` — дополнительные каталоги `-I` (свои заголовки
         проекта); установленные Arduino-библиотеки под `#include` кода
-        добавляются автоматически.
+        добавляются автоматически. `temp_root` — родитель для временных
+        файлов сборки (проектный .tmp); None — системный TEMP.
         """
         result = self._compile_cpp(cpp_code, output_hex, mcu_type, f_cpu, diagnostic_elf,
-                                   extra_include_dirs=extra_include_dirs)
+                                   extra_include_dirs=extra_include_dirs, temp_root=temp_root)
         if result.get("success") or result.get("stage") in ("security_check", "compilation", "objcopy", "size"):
             self._record_build(Path(output_hex), cpp_code, mcu_type, f_cpu, result)
         return result
@@ -408,6 +419,7 @@ class CppCompiler:
         f_cpu: int | None,
         diagnostic_elf: Path | None = None,
         extra_include_dirs=(),
+        temp_root=None,
     ) -> dict:
         safety_err = check_cpp_safety(cpp_code)
         if safety_err:
@@ -453,7 +465,7 @@ class CppCompiler:
         ]
         command = [Path(str(compiler)).name, *base_flags]
         stage = "compilation"
-        with tempfile.TemporaryDirectory() as tmp_dir:
+        with tempfile.TemporaryDirectory(dir=_temp_parent(temp_root)) as tmp_dir:
             work_dir = Path(tmp_dir)
             src_file = work_dir / "reconstructed.cpp"
             pre_file = work_dir / "reconstructed.ii"
@@ -564,6 +576,7 @@ class CppCompiler:
         f_cpu: int | None = None,
         *,
         extra_include_dirs=(),
+        temp_root=None,
     ) -> dict:
         """Быстрая проверка синтаксиса и предупреждений через avr-g++ -fsyntax-only.
 
@@ -600,7 +613,7 @@ class CppCompiler:
             "-std=c++14",
             *[f"-I{dir}" for dir in include_dirs],
         ]
-        with tempfile.TemporaryDirectory() as tmp_dir:
+        with tempfile.TemporaryDirectory(dir=_temp_parent(temp_root)) as tmp_dir:
             work_dir = Path(tmp_dir)
             src_file = work_dir / "reconstructed.cpp"
             pre_file = work_dir / "reconstructed.ii"

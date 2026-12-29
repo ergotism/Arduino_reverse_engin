@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.ai.firmware_agent import ProposedChange
+from core.i18n import tr
 
 
 class AgentReviewDialog(QDialog):
@@ -27,7 +28,7 @@ class AgentReviewDialog(QDialog):
 
     def __init__(self, changes: List[ProposedChange], parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Ревью изменений AI-агента")
+        self.setWindowTitle(tr("agent_review_title"))
         self.setMinimumSize(940, 500)
         self._changes = list(changes)
         self._setup_ui()
@@ -35,15 +36,14 @@ class AgentReviewDialog(QDialog):
     def _setup_ui(self) -> None:
         layout = QVBoxLayout(self)
 
-        header = QLabel(
-            f"AI-агент предложил <b>{len(self._changes)}</b> правок. "
-            "Отметьте те, которые нужно применить к базе анализа:"
-        )
+        header = QLabel(tr("agent_review_header").format(len(self._changes)))
         layout.addWidget(header)
 
         self.table = QTableWidget(len(self._changes), 8)
         self.table.setHorizontalHeaderLabels([
-            "✓", "Адрес / Цель", "Действие", "Было", "Стало", "Обоснование", "Увер.", "Статус",
+            "✓", tr("agent_col_address"), tr("agent_col_action"), tr("agent_col_before"),
+            tr("agent_col_after"), tr("agent_col_why"), tr("agent_col_conf"),
+            tr("agent_col_status"),
         ])
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -93,10 +93,10 @@ class AgentReviewDialog(QDialog):
             self.table.setItem(row, 6, QTableWidgetItem(conf_text))
 
             if ch.shadowed_by:
-                st_item = QTableWidgetItem(f"перекрыто: {ch.shadowed_by}")
+                st_item = QTableWidgetItem(tr("agent_status_shadowed").format(ch.shadowed_by))
                 st_item.setForeground(QColor("#cca700"))
             else:
-                st_item = QTableWidgetItem("новое")
+                st_item = QTableWidgetItem(tr("agent_status_new"))
                 st_item.setForeground(QColor("#4ec9b0"))
             self.table.setItem(row, 7, st_item)
 
@@ -105,21 +105,21 @@ class AgentReviewDialog(QDialog):
 
         # Нижняя панель
         controls = QHBoxLayout()
-        btn_all = QPushButton("Выбрать все")
+        btn_all = QPushButton(tr("btn_select_all"))
         btn_all.clicked.connect(lambda: self._set_all_checked(True))
-        btn_none = QPushButton("Снять все")
+        btn_none = QPushButton(tr("btn_unselect_all"))
         btn_none.clicked.connect(lambda: self._set_all_checked(False))
         controls.addWidget(btn_all)
         controls.addWidget(btn_none)
 
         controls.addSpacing(12)
-        self.chk_promote = QCheckBox("Закрепить сразу в слой user (защитить от перезаписи AI)")
+        self.chk_promote = QCheckBox(tr("agent_promote_user"))
         self.chk_promote.setChecked(False)
         controls.addWidget(self.chk_promote)
 
         controls.addStretch()
 
-        self.btn_cancel = QPushButton("Отклонить всё")
+        self.btn_cancel = QPushButton(tr("btn_reject_all"))
         self.btn_cancel.clicked.connect(self.reject)
         self.btn_apply = QPushButton()
         self.btn_apply.setObjectName("PrimaryBtn")
@@ -142,7 +142,7 @@ class AgentReviewDialog(QDialog):
 
     def _update_apply_label(self) -> None:
         n = len(self.selected_changes())
-        self.btn_apply.setText(f"Применить выбранные ({n})")
+        self.btn_apply.setText(tr("agent_apply_selected").format(n))
         self.btn_apply.setEnabled(n > 0)
 
     def selected_changes(self) -> List[ProposedChange]:

@@ -453,9 +453,18 @@ class ArduinoCliCompiler:
         *,
         libraries: Sequence[str | Path] = (),
         timeout: int = _COMPILE_TIMEOUT_SEC,
+        temp_root: str | Path | None = None,
     ) -> dict:
-        """Полная офлайн-компиляция во временный каталог (`.ino` одной строкой не проверить)."""
-        with tempfile.TemporaryDirectory(prefix="arduino-syntax-") as tmp:
+        """Полная офлайн-компиляция во временный каталог (`.ino` одной строкой не проверить).
+
+        temp_root — каталог для временного дерева (проектный .tmp из GUI);
+        None — системный TEMP (инструменты/тесты)."""
+        root_dir: str | None = None
+        if temp_root is not None:
+            root_path = Path(temp_root)
+            root_path.mkdir(parents=True, exist_ok=True)
+            root_dir = str(root_path)
+        with tempfile.TemporaryDirectory(prefix="arduino-syntax-", dir=root_dir) as tmp:
             out_dir = Path(tmp) / "out"
             return self.compile_sketch(
                 sketch_dir, fqbn, out_dir, libraries=libraries,

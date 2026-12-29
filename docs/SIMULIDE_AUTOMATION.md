@@ -1,5 +1,23 @@
 # Управляемая SimulIDE 1.1.0-SR2: цифровые входы и UART0
 
+> **Статус документа (обновлено вместе с ревизией «застывших» зон).** Ниже —
+> преимущественно исторический журнал валидации экспериментального контура
+> SR2 (прогоны в старом репозитории `MCU-reconstruction-IDE`, ссылки на его
+> CI даны как есть). Как пользоваться SimulIDE-проверкой **сейчас** —
+> [руководство](MANUAL.md) (§4 «карта интерфейса», §6 «типовые workflows») и
+> [проверка скетча](simulide_sketch_verification.md); живой e2e —
+> [simulide_e2e_test.md](simulide_e2e_test.md). Текущие коды контура:
+> `core/emulator/simulide_sketch_verify.py` (верификация скетча против
+> эталона; отчёт — `sketch_verify_report.json`), управляемый SR2-runner
+> (`core/emulator/simulide_automation.py`, capabilities
+> `mcu-ide-simulide-runner-v1`, путь задаётся настройкой
+> `simulide_automation_runner`), цифровой трейс из GUI пишется в
+> `verification/simulide/digital_trace_report.json`. Пути вида
+> `verification/simulide/<run-id>/report.json` ниже описывают формат
+> автоматических двух-HEX прогонов эпохи экспериментов. Справочный
+> `convey15.ino` в репозиторий не входит (см. [CONVEY15_VALIDATION.md](CONVEY15_VALIDATION.md)) —
+> для работы приложения он не нужен.
+
 Это **отдельная экспериментальная сборка**, не API штатной SimulIDE. Исходный
 патч, лицензия, способ сборки и ограничения приведены в
 [`integrations/simulide_sr2/README.md`](../integrations/simulide_sr2/README.md).

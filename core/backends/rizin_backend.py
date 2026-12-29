@@ -270,7 +270,7 @@ class RizinBackend(BaseBackend):
                 break
 
         stderr_buf: List[str] = []
-        with tempfile.TemporaryDirectory(prefix="rz_decomp_") as td:
+        with self._temp_dir("rz_decomp_") as td:
             bin_file = Path(td) / "seg.bin"
             bin_file.write_bytes(chosen[2])
             try:
@@ -369,7 +369,7 @@ class RizinBackend(BaseBackend):
         m_var = "__MCU_RZ_VAR__"
         m_pdg = "__MCU_RZ_PDG__"
 
-        with tempfile.TemporaryDirectory(prefix="mcu_rz_an_") as tmp:
+        with self._temp_dir("mcu_rz_an_") as tmp:
             tmp_p = Path(tmp)
             for idx, (_sec_name, start, raw) in enumerate(loaded):
                 seg_file = tmp_p / f"seg_{idx}.bin"
@@ -526,7 +526,7 @@ class RizinBackend(BaseBackend):
         chosen = next((s for s in loaded if s[1] <= target_addr < s[1] + len(s[2])), loaded[0])
         exe = Path(info["path"])
         dialect = _rz_dialect(exe)
-        with tempfile.TemporaryDirectory(prefix="mcu_rz_cfg_") as td:
+        with self._temp_dir("mcu_rz_cfg_") as td:
             bin_file = Path(td) / "seg.bin"
             bin_file.write_bytes(chosen[2])
             try:
@@ -673,7 +673,7 @@ class RizinBackend(BaseBackend):
         marker = "__MCU_IDE_SPLIT__"
         dialect = _rz_dialect(exe)
 
-        with tempfile.TemporaryDirectory(prefix="mcu_rizin_") as tmp:
+        with self._temp_dir("mcu_rizin_") as tmp:
             tmp_p = Path(tmp)
             for idx, (sec_name, start, raw) in enumerate(loaded):
                 segments_meta.append({"name": sec_name, "start": start, "end": start + len(raw)})

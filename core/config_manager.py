@@ -44,7 +44,6 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "arduino_data_dir": "",         # ARDUINO_DIRECTORIES_DATA (пусто — по умолчанию)
     "arduino_user_dir": "",         # ARDUINO_DIRECTORIES_USER (пусто — по умолчанию)
     "arduino_libraries": [],        # локальные каталоги библиотек для --libraries
-    "arduino_core_version": "1.8.8",
     "preferred_backend": "auto",  # "auto", "avr", "objdump", "capstone", "rizin", "ghidra"
     "agent_max_steps": 12,
     "agent_mode": "auto",         # "auto", "native_tools", "json_loop"

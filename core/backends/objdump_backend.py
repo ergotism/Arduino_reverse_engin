@@ -131,7 +131,7 @@ class GenericObjdumpBackend(BaseBackend):
         call_mnems = CALL_MNEMONICS.get(arch, frozenset())
         segments_meta: List[Dict[str, Any]] = []
 
-        with tempfile.TemporaryDirectory(prefix="mcu_objdump_") as tmp:
+        with self._temp_dir("mcu_objdump_") as tmp:
             tmp_p = Path(tmp)
             for idx, (sec_name, start, raw) in enumerate(loaded):
                 segments_meta.append({"name": sec_name, "start": start, "end": start + len(raw)})
