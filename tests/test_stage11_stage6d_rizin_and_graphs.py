@@ -468,6 +468,8 @@ def test_gui_xrefs_graph_and_mainwindow(tmp_path: Path):
         db.functions[ah] = FunctionRecord(address=addr, address_hex=ah, original_name=name, callees=callees)
     gw = GraphWidget(theme_name="dark")
     gw.set_data(db, SAMPLE_ASM)
+    gw.show()  # ленивый рендер: сцена строится при показе (showEvent)
+    app.processEvents()
     assert gw.scene.items()
     gw.show_function_cfg("0x0010")
     assert gw.cmb_mode.currentData() == "cfg"

@@ -1,6 +1,7 @@
 """Регрессии по исправленным ошибкам анализа, сборки, эмуляции и GUI."""
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -337,12 +338,33 @@ def test_round_trip_keeps_erased_gaps(tmp_path):
 _CUT_ENDS = ["0895 0c94", "0895 8091 00", "0895 0c"]
 
 
+def _avr_specs_available(mcu: str) -> bool:
+    """Есть ли у установленного avr-gcc device-specs этого MCU.
+
+    Старые пакеты (напр. apt gcc-avr в CI) не знают XTINY-семейства
+    (atmega4809): линковка падает с «No such file or directory» на specs.
+    """
+    gcc = shutil.which("avr-gcc")
+    if not gcc:
+        return False
+    try:
+        out = subprocess.run(
+            [gcc, f"-print-file-name=device-specs/specs-{mcu}"],
+            capture_output=True, text=True, timeout=15)
+    except Exception:
+        return False
+    candidate = (out.stdout or "").strip()
+    return bool(candidate) and Path(candidate).is_file()
+
+
 @pytest.mark.parametrize("mcu", ["atmega328p", "atmega4809"])
 @pytest.mark.parametrize("image_hex", _CUT_ENDS)
 def test_round_trip_keeps_a_cut_instruction_and_an_odd_length(tmp_path, mcu, image_hex):
     backend = AVRBackend()
     if not backend.check_tools()[0]:
         pytest.skip("AVR-тулчейн не установлен")
+    if not _avr_specs_available(mcu):
+        pytest.skip(f"avr-gcc без device-specs для {mcu} (нужен более новый тулчейн)")
     expected = bytes.fromhex(image_hex.replace(" ", ""))
     firmware = tmp_path / "fw.bin"
     firmware.write_bytes(expected)

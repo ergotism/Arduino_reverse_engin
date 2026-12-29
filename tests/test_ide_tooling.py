@@ -271,7 +271,8 @@ def test_editor_diagnostics_highlight_and_clear() -> None:
     assert editor.diagnostics_count() == 2
     assert editor._diagnostics[1] == "error"
     # WorkerResultsMixin маршрутизирует по имени варианта в его редактор
-    fake_self = types.SimpleNamespace(cpp_heuristic_editor=editor)
+    fake_self = object.__new__(WorkerResultsMixin)
+    fake_self.cpp_heuristic_editor = editor
     WorkerResultsMixin._apply_variant_diagnostics(
         fake_self, "heuristic",
         [{"line": 1, "severity": "warning", "message": "w"}])

@@ -460,7 +460,7 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_ai in win.toolbar_main.actions()
         assert win.toolbar_generate.objectName() == "toolbar_generate"
         gen_texts = [a.text() for a in win.toolbar_generate.actions() if a.text()]
-        assert len(gen_texts) == 9
+        assert len(gen_texts) == 10  # + C-скелет (c_skeleton-трек)
         # скетч и представления C++ всех трёх треков — в нижнем ряду «Скелеты и C++»
         assert win.act_t_arduino_generate in win.toolbar_generate.actions()
         assert win.act_t_cpp_strict in win.toolbar_generate.actions()
@@ -468,6 +468,7 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
         assert win.act_t_pseudo_c in win.toolbar_generate.actions()
         # merged-трек DREAD — четвёртый C++-трек нижнего ряда
         assert win.act_t_cpp_merged in win.toolbar_generate.actions()
+        assert win.act_t_c_skeleton in win.toolbar_generate.actions()
         # пересборка папок проекта — там же, в нижнем ряду
         assert win.act_t_rebuild_project_folders in win.toolbar_generate.actions()
         # кнопки перегенерации стадий на самих страницах стадий
