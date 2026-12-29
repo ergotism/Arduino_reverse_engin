@@ -371,14 +371,16 @@ def test_main_window_ide_tooling_wiring(tmp_path: Path) -> None:
         assert win.btn_toggle_cmd_terminal is not None
         assert win.problems_dock is not None
         assert win.btn_toggle_problems is not None
+        # Без открытых вкладок вариантов текущий вариант не определён → legacy cpp
+        variant, _editor = win._current_variant_editor()
+        assert variant is None
         # диагностики варианта попадают и в редактор, и в док «Проблемы»
         win._apply_variant_diagnostics("heuristic", [
             {"line": 1, "severity": "error", "message": "boom"}])
         assert win.problems_dock.diagnostics_count() == 1
         win._goto_problem("heuristic", 1)  # открывает вкладку и ставит курсор
-        # Без долгоживущих вкладок текущий вариант не определён → legacy cpp
         variant, _editor = win._current_variant_editor()
-        assert variant is None
+        assert variant == "heuristic"
         # Док терминала не запущен сам по себе (старт — по кнопке/тогглу)
         assert not win.dock_cmd_terminal.is_running()
     finally:
