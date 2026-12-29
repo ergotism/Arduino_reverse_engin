@@ -97,6 +97,8 @@ def build_menus(win) -> None:
         tr("btn_extract_signatures_current"), win.action_extract_signatures_current)
     win.act_m_extract_sigs_elf = win.tools_menu.addAction(
         tr("btn_extract_signatures_elf"), win.action_extract_signatures_elf)
+    win.act_m_build_sig_corpus = win.tools_menu.addAction(
+        tr("btn_build_signature_corpus"), win.action_build_signature_corpus)
     win.act_m_fw_diff = win.tools_menu.addAction(tr("btn_firmware_diff"), win.action_firmware_diff)
     win.act_m_rizin_import = win.tools_menu.addAction(tr("btn_rizin_import"), win.action_rizin_import)
     win.tools_menu.addSeparator()

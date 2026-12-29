@@ -651,6 +651,44 @@ class WorkerResultsMixin:
                 f"всего в базе {res.get('total', 0)}.")
             QMessageBox.information(self, tr("msg_signatures_extracted"), summary)
 
+        elif w_type == "signature_corpus":
+            from core.analysis.signatures import SignatureDatabase
+
+            target = res.get("path") or ""
+            loaded_msg = ""
+            try:
+                if target and Path(target).is_file():
+                    self._signature_db = SignatureDatabase.from_json_file(
+                        target, include_builtin=True)
+                    loaded_msg = (
+                        f"База перезагружена: {len(self._signature_db.rules)} правил "
+                        "(включая встроенные).")
+            except Exception as exc:
+                loaded_msg = f"Файл базы записан, но перезагрузить его не удалось: {exc}"
+            missing = res.get("missing_targets") or []
+            failed = [p for p in (res.get("per_sketch") or []) if not p.get("compiled")]
+            notes = ""
+            if missing:
+                notes += "\nЦели без символа в ELF (макросы/inline): " + ", ".join(missing[:30])
+            if failed:
+                notes += "\nНе собралось скетчей: " + ", ".join(
+                    f"{p.get('id')} ({p.get('error', '')})" for p in failed[:10])
+            if res.get("cancelled"):
+                notes += "\nСборка прервана пользователем — выученное сохранено частями."
+            summary = (
+                f"Скетчей из каталога: {res.get('entries_total', 0)}; "
+                f"скомпилировано: {res.get('compiled', 0)}.\n"
+                f"Извлечено правил: {res.get('rules_count', 0)} "
+                f"(имён: {len(res.get('rule_names') or [])}); добавлено новых: "
+                f"{res.get('added', 0)}; уже было: {res.get('unchanged', 0)}; "
+                f"всего в базе: {res.get('total', 0)}.\n"
+                f"Файл базы: {target}\n{loaded_msg}{notes}"
+            )
+            self.statusBar().showMessage(
+                f"Корпус сигнатур: собрано {res.get('compiled', 0)}/"
+                f"{res.get('entries_total', 0)}, добавлено правил {res.get('added', 0)}.")
+            QMessageBox.information(self, tr("msg_signature_corpus_done"), summary)
+
         elif w_type == "check_syntax":
             _variant = str(res.get("variant") or "cpp")
             self._apply_variant_diagnostics(_variant, res.get("diagnostics") or [])

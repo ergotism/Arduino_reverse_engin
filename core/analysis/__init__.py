@@ -102,6 +102,7 @@ from core.analysis.symbol_importer import (
 from core.analysis.signature_extractor import (
     ExtractionReport,
     MergeReport,
+    demangle_simple,
     elf_code_sections,
     extract_from_elf,
     get_custom_signature_db_path,
@@ -109,6 +110,13 @@ from core.analysis.signature_extractor import (
     rule_from_instructions,
     rules_from_ir_program,
     rules_from_named_instructions,
+)
+from core.analysis.signature_corpus import (
+    ARDUINO_AVR_CORPUS,
+    CorpusEntry,
+    generate_corpus,
+    load_catalog_file,
+    render_sketch,
 )
 
 __all__ = [
@@ -173,8 +181,14 @@ __all__ = [
     "diff_disasm_functions",
     "diff_firmware_files",
     "diff_firmware_images",
+    "ARDUINO_AVR_CORPUS",
+    "CorpusEntry",
     "ExtractionReport",
     "MergeReport",
+    "generate_corpus",
+    "load_catalog_file",
+    "render_sketch",
+    "demangle_simple",
     "elf_code_sections",
     "extract_asm_label",
     "extract_asm_line_address",

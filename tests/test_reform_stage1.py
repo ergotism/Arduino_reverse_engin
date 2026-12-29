@@ -830,6 +830,7 @@ def test_apply_theme_with_open_document_tab(tmp_path):
         # пункты извлечения сигнатур на месте, старт с ними не ломается
         assert win.act_m_extract_sigs_current is not None
         assert win.act_m_extract_sigs_elf is not None
+        assert win.act_m_build_sig_corpus is not None
 
         doc = tmp_path / "note.c"
         doc.write_text("int x;\n", encoding="utf-8")

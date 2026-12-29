@@ -2,7 +2,7 @@
 
 <!-- Сгенерировано tools/gen_module_docs.py. Не править вручную: после изменения кода выполните `python tools/gen_module_docs.py` и закоммитьте результат. -->
 
-Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 135. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
+Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 137. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
 
 ## `core`
 
@@ -2469,6 +2469,57 @@ pgm_read_byte без pgmspace.h и SFR-имена без avr/io.h — добав
 
 Объединяет все `pdg`-фрагменты из `analyze_firmware` в один C-текст.
 
+## `core.analysis.signature_corpus`
+
+> Модуль:
+> Каталог учебных скетчей для автоматического наращивания базы сигнатур.
+>
+> Идея корпусного метода: по одному скетчу на штатную функцию Arduino/avr-libc,
+> компиляция каждого для целевой платы, извлечение правил из готового ELF
+> (`signature_extractor.extract_from_elf`) и слияние в пользовательскую базу.
+> Шаблон намеренно делает вызов неустранимым для оптимизатора: аргументы —
+> `volatile` переменные, результат — в `volatile` приёмник, поэтому функция
+> остаётся в ELF, даже если результат скетчу не нужен.
+>
+> Чего корпус не даст (честно, ожидается планом):
+> - макросы и `static inline` из заголовков (`min`/`max`/`constrain`,
+>   `interrupts()`/`noInterrupts()`, `wdt_disable()`, `lowByte` и т.п.) —
+>   отдельной функции в ELF нет, учить нечего; такие записи помечены
+>   `expect_symbol=False`, генератор всё равно создаёт скетч, а отчёт честно
+>   покажет отсутствие символа;
+> - функции, которые компилятор инлайнит в точку вызова в данном TU, —
+>   попадут в отчёт как отсутствующие цели, а не как молчаливый успех.
+>
+> Каждая запись может отсутствовать целиком и пополняться внешним JSON
+> (`load_catalog_file`): поля `id`, `title`, `body`, `includes`, `globals`,
+> `targets`, `expect_symbol` — так добавляются функции популярных библиотек
+> без правок кода.
+>
+> Модуль Qt-независимый и не запускает процессы: генерация скетчей — чистая
+> запись файлов, компиляция — забота `tools/build_signature_corpus.py`.
+
+Константы модуля: `_SINK_GLOBALS = 'volatile uint8_t corpus_pin = 13;\nvolatile uint8_t corpus_pin2 = 12;\nvolat…`
+
+### Класс `CorpusEntry`
+
+Один учебный скетч корпуса.
+
+#### Метод `validate(self) -> None`
+
+### Функция `_entry(entry_id: str, title: str, body: str, **kw: Any) -> CorpusEntry`
+
+### Функция `render_sketch(entry: CorpusEntry) -> str`
+
+Текст `.ino` для одной записи корпуса.
+
+### Функция `generate_corpus(output_dir: str | Path, entries: Sequence[CorpusEntry]=ARDUINO_AVR_CORPUS) -> Dict[str, Any]`
+
+Создать каталоги скетчей `<id>/<id>.ino` и `manifest.json`; вернуть манифест.
+
+### Функция `load_catalog_file(path: str | Path) -> Tuple[CorpusEntry, ...]`
+
+Внешний каталог корпуса из JSON (список объектов или {"entries": [...]}).
+
 ## `core.analysis.signature_extractor`
 
 > Модуль:
@@ -2542,6 +2593,16 @@ pgm_read_byte без pgmspace.h и SFR-имена без avr/io.h — добав
 ### Функция `rule_from_instructions(name: str, insns: Sequence[Any], *, source: str='', arch: str='avr', priority: int=DEFAULT_EXTRACT_PRIORITY, max_pattern_insns: int=DEFAULT_MAX_PATTERN_INSNS) -> Optional[FunctionSignatureRule]`
 
 Одно правило из инструкций функции или None, если учить нечего.
+
+### Функция `_parse_length_prefixed(s: str, pos: int) -> Tuple[Optional[str], int]`
+
+### Функция `_skip_template_args(s: str, pos: int) -> int`
+
+Пропуск `I...E` (аргументы шаблона) с учётом вложенности; -1 при обрыве.
+
+### Функция `demangle_simple(name: str) -> Optional[str]`
+
+Минимальный деманглер Itanium для учебных сигнатур Arduino/C++.
 
 ### Функция `_skip_reason(name: str, skip_names: frozenset) -> Optional[str]`
 
@@ -5621,6 +5682,10 @@ Show conservative reachable ASM regions from reset and named ISR roots.
 
 Выучить сигнатуры из ELF с символами (своя сборка .ino через arduino-cli, Arduino IDE build-артефакт *.ino.elf и т.п.).
 
+#### Метод `action_build_signature_corpus(self) -> None`
+
+Пакетно: сгенерировать каталог учебных скетчей, скомпилировать каждый офлайн и выучить сигнатуры из ELF в пользовательскую базу.
+
 #### Метод `action_firmware_diff(self) -> None`
 
 #### Метод `_open_active_find(self, replace: bool=False) -> None`
@@ -5747,6 +5812,10 @@ C++ из IR в основной (legacy) редактор + фоновый сп�
 #### Метод `__init__(self, action_name: str, progress_msg: str='', **kwargs)`
 
 #### Метод `request_cancel(self) -> None`
+
+#### Метод `_disassemble_sections_objdump(self, sections, mcu_type, search_dirs=None) -> str`
+
+ASM-текст ELF-секций через GenericObjdumpBackend (временные .bin).
 
 #### Метод `run(self)`
 
@@ -6774,6 +6843,38 @@ Draft a terminal command for the managed runner, never physical TX.
 ## `main`
 
 ### Функция `main()`
+
+## `tools.build_signature_corpus`
+
+> Модуль:
+> Пакетное наращивание базы сигнатур: корпус учебных скетчей -> ELF -> правила.
+>
+> Без `--compile` только генерирует скетчи каталога (`core.analysis.signature_corpus`)
+> в выходной каталог с манифестом. С `--compile` дополнительно собирает каждый
+> скетч офлайн через arduino-cli (локально, без сети), извлекает сигнатуры из
+> готовых ELF (`core.analysis.signature_extractor`) и сливает их в пользовательскую
+> базу `config/signatures_custom.json` (или `--db`), откуда GUI подхватывает их
+> при старте. Функции популярных библиотек добавляются внешним каталогом:
+> `--catalog extra.json` (записи вида {"id", "title", "body", "includes",
+> "globals", "targets"}).
+>
+> Примеры:
+>   python tools/build_signature_corpus.py --out corpus
+>   python tools/build_signature_corpus.py --out corpus --compile --board uno_r3
+>   python tools/build_signature_corpus.py --out corpus --compile --only millis,memcpy_probe
+>
+> Коды возврата: 0 — всё собралось (или только генерация); 1 — были ошибки
+> компиляции отдельных скетчей; 2 — нет arduino-cli/неизвестная плата.
+
+### Функция `_disassemble_objdump(sections, mcu_type: str) -> str`
+
+Дизассемблер ELF-секций для экстрактора: avr-objdump по временным .bin.
+
+### Функция `_select_entries(args) -> tuple[CorpusEntry, ...]`
+
+### Функция `build_parser() -> argparse.ArgumentParser`
+
+### Функция `main(argv: list[str] | None=None) -> int`
 
 ## `tools.compare_simulide_pair`
 
