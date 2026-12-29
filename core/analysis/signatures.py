@@ -395,14 +395,29 @@ BUILTIN_AVR_SIGNATURES: Tuple[FunctionSignatureRule, ...] = (
         required_mnemonics=("sbiw", "nop"),
         priority=18,
     ),
+    # Порядок — как в wiring.c: записи TCCR0A/B и TIMSK0 идут в начале
+    # init(), sei() — последним. Старый паттерн требовал sei ПЕРЕД out —
+    # реальный init() не матчился никогда («222»: arduino_core.present=false).
     FunctionSignatureRule(
         name="arduino_init",
         prototype="void init(void)",
         category="arduino_core",
         description="Arduino Core: инициализация таймеров, АЦП (/128) и сброс USART перед setup()",
-        mnemonic_seq=("sei", "...", "out 0x24, <reg>", "...", "out 0x25, <reg>", "...", "sts 0x006e, <reg>"),
+        mnemonic_seq=("out 0x24, <reg>", "...", "out 0x25, <reg>", "...", "sts 0x006e, <reg>"),
         min_insns=12,
-        max_insns=80,
+        max_insns=160,
+        required_mnemonics=("sei",),
+        priority=19,
+    ),
+    # Тот же init(), собранный с sts-формами TCCR0A/B (mem 0x0044/0x0045)
+    FunctionSignatureRule(
+        name="arduino_init",
+        prototype="void init(void)",
+        category="arduino_core",
+        description="Arduino Core init() (sts-форма регистров таймера 0)",
+        mnemonic_seq=("sts 0x0044, <reg>", "...", "sts 0x0045, <reg>", "...", "sts 0x006e, <reg>"),
+        min_insns=12,
+        max_insns=160,
         required_mnemonics=("sei",),
         priority=19,
     ),

@@ -271,3 +271,34 @@ def test_timer_fixture_silent_with_real_catalog_shape():
     generated = {c["api"] for c in evidence.generating_api_calls()}
     assert not generated & {"pulseIn", "pulseInLong", "shiftOut", "shiftIn"}
     assert not [lib for lib in evidence.libraries if lib.get("name") == "SoftwareSerial"]
+
+
+def test_init_signature_matches_real_wiring_order():
+    """init(): TCCR0A/B пишутся в начале, sei() — последним. Старый паттерн
+    требовал sei перед out и никогда не матчился."""
+    from types import SimpleNamespace
+
+    from core.analysis.signatures import get_default_signature_db
+
+    seq = [("ldi", "r24,0x41"), ("out", "0x24, r24"), ("ldi", "r24,0x03"),
+           ("out", "0x25, r24"), ("ldi", "r24,0x06"), ("sts", "0x006E, r24"),
+           ("ldi", "r24,0x04"), ("out", "0x44, r24"), ("ldi", "r24,0x07"),
+           ("sts", "0x006A, r24"), ("ldi", "r24,0x01"), ("sts", "0x006F, r24"),
+           ("sei", ""), ("nop", ""), ("nop", "")]
+    insns = [SimpleNamespace(mnemonic=m,
+                             operands=tuple(p.strip() for p in o.split(",") if p.strip()))
+             for m, o in seq]
+    match = get_default_signature_db().match_function("0x161C", insns)
+    assert match is not None and match.rule.name == "arduino_init"
+
+
+def test_mega_analog_ports_get_digital_pin_numbers():
+    """PF0 = A0 = D54 на Mega: evidence не должен терять цифровой номер."""
+    from core.analysis.arduino_evidence import _arduino_pin_number
+
+    assert _arduino_pin_number("A0", mcu="atmega2560", port="F", bit=0) == 54
+    assert _arduino_pin_number("A1", mcu="atmega2560", port="F", bit=1) == 55
+    assert _arduino_pin_number("A5", mcu="atmega2560", port="K", bit=5) == 67
+    assert _arduino_pin_number("A9", mcu="atmega2560", port="K", bit=7) == 69
+    assert _arduino_pin_number("D13 / LED_BUILTIN") == 13
+    assert _arduino_pin_number("A0", mcu="atmega328p", port="C", bit=0) is None
