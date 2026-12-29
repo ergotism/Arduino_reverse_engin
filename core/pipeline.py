@@ -28,15 +28,18 @@ from typing import Any, Callable, Mapping, Optional
 
 from core.analysis.arduino_emitter import emit_sketch
 from core.analysis.arduino_evidence import EvidenceBundle, build_evidence
+from core.analysis.c_skeleton import build_c_skeleton
 from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_listing import render_ir_listing
 from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pin_usage import PinReport, analyze_pins
 from core.analysis.pseudo_c import build_pseudo_c
+from core.analysis.readable_cpp import readable_cpp_code
 from core.analysis.user_code import classify_program, filter_lifted_code
 from core.artifacts import (
-    ArtifactRegistry, KIND_ASM, KIND_CODE_MAP, KIND_CPP_HEURISTIC, KIND_CPP_STRICT,
+    ArtifactRegistry, KIND_ASM, KIND_C_SKELETON, KIND_CODE_MAP, KIND_CPP_HEURISTIC,
+    KIND_CPP_STRICT,
     KIND_DREAD_REPORT, KIND_EVIDENCE, KIND_IR, KIND_MERGED_CPP,
     KIND_PSEUDO_C, KIND_SKETCH, KIND_SKETCH_READY, KIND_SMT_REPORT,
     KIND_SKETCH_NATIVE, KIND_REPORT, KIND_ARDUINO_HEX,
@@ -49,6 +52,20 @@ from core.verification.sketch_ready import LABEL_NOT_READY, LABEL_VERIFIED, buil
 
 PIPELINE_GENERATOR = "reconstruction_pipeline"
 PIPELINE_GENERATOR_VERSION = "1"
+
+
+def _readable(text: str) -> str:
+    """Читаемая презентация C++-текста на границе записи файла.
+
+    Движки (strict/heuristic/merged) остаются сырыми для SMT/DREAD;
+    в файлы проекта пишется readable-версия (SSA свёрнуты, флаги —
+    словами, прототипы/вызовы и include выровнены). Слой идемпотентен
+    и при ошибке возвращает исходник: презентация не ломает конвейер.
+    """
+    try:
+        return readable_cpp_code(text)
+    except Exception:
+        return text
 
 STAGE_OK = "ok"
 STAGE_FAILED = "failed"
@@ -428,6 +445,7 @@ class ReconstructionPipeline:
                             "загрузчика исключены\n"
                             "// (см. code_map.json); полный лифтинг — в ASM/IR-скелете.\n"
                             + _strict_text)
+                    _strict_text = _readable(_strict_text)
                     if self.report.sketch_dir:
                         strict_path = Path(self.report.sketch_dir) / "strict.cpp"
                         strict_path.write_text(_strict_text, encoding="utf-8")
@@ -468,18 +486,42 @@ class ReconstructionPipeline:
                         if "классифик" in _p:
                             dual_detail.append(_p[:300])
                     self.report.dual_track["heuristic"] = heuristic.as_dict()
+                    _heur_text = _readable(heuristic.code)
                     if self.report.sketch_dir:
                         heur_path = Path(self.report.sketch_dir) / "heuristic.cpp"
-                        heur_path.write_text(heuristic.code, encoding="utf-8")
+                        heur_path.write_text(_heur_text, encoding="utf-8")
                         self.registry.register_file(
                             KIND_CPP_HEURISTIC, heur_path, inputs=dual_inputs,
                             generator="heuristic_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
                             board_id=opts.board_id, status="unverified")
                     else:
                         self.registry.register_text(
-                            KIND_CPP_HEURISTIC, heuristic.code, inputs=dual_inputs,
+                            KIND_CPP_HEURISTIC, _heur_text, inputs=dual_inputs,
                             generator="heuristic_cpp", mcu=self.mcu_type, f_cpu=self.f_cpu,
                             board_id=opts.board_id, status="unverified")
+                    # C-скелет: вся программа одним читаемым C-файлом
+                    # (третий скелет после asm/ir; без setup()/loop()).
+                    try:
+                        _cskel_text = build_c_skeleton(
+                            self.program, heuristic, f_cpu=self.f_cpu)
+                    except Exception:
+                        _cskel_text = ""
+                    if _cskel_text:
+                        if self.report.sketch_dir:
+                            _cskel_path = Path(self.report.sketch_dir) / "c_skeleton.c"
+                            _cskel_path.write_text(_cskel_text, encoding="utf-8")
+                            self.registry.register_file(
+                                KIND_C_SKELETON, _cskel_path, inputs=dual_inputs,
+                                generator="c_skeleton", mcu=self.mcu_type,
+                                f_cpu=self.f_cpu, board_id=opts.board_id,
+                                status="unverified")
+                        else:
+                            self.registry.register_text(
+                                KIND_C_SKELETON, _cskel_text, inputs=dual_inputs,
+                                generator="c_skeleton", mcu=self.mcu_type,
+                                f_cpu=self.f_cpu, board_id=opts.board_id,
+                                status="unverified")
+                        dual_detail.append("c_skeleton.c: есть")
                     dual_detail.append(
                         f"heuristic: догадок {len(heuristic.guesses)}, "
                         f"TODO(native) {'остались' if heuristic.has_todo() else 'отсутствуют'}")
@@ -565,14 +607,15 @@ class ReconstructionPipeline:
                     smt_timeout_ms=opts.smt_timeout_ms,
                     coverage_threshold=opts.dread_coverage_threshold,
                     max_mutants=opts.dread_max_mutants)
-                _merged_code = _dread["merged_code"]
+                _merged_text = _readable(_dread["merged_code"])
+                _merged_code = _merged_text
                 _merged_prov = dict(_dread.get("provenance") or {})
                 self.report.dread = {k: v for k, v in _dread.items() if k != "merged_code"}
-                self.report.dread["merged_code_sha256"] = sha256_text(_dread["merged_code"])
+                self.report.dread["merged_code_sha256"] = sha256_text(_merged_text)
                 dread_id = ""
                 if self.report.sketch_dir:
                     merged_path = Path(self.report.sketch_dir) / "merged.cpp"
-                    merged_path.write_text(_dread["merged_code"], encoding="utf-8")
+                    merged_path.write_text(_merged_text, encoding="utf-8")
                     self.registry.register_file(
                         KIND_MERGED_CPP, merged_path, inputs=dual_inputs,
                         generator="dread_merged", mcu=self.mcu_type, f_cpu=self.f_cpu,
@@ -587,7 +630,7 @@ class ReconstructionPipeline:
                         board_id=opts.board_id, status="unverified").id
                 else:
                     self.registry.register_text(
-                        KIND_MERGED_CPP, _dread["merged_code"], inputs=dual_inputs,
+                        KIND_MERGED_CPP, _merged_text, inputs=dual_inputs,
                         generator="dread_merged", mcu=self.mcu_type, f_cpu=self.f_cpu,
                         board_id=opts.board_id, status="unverified")
                     dread_id = self.registry.register_text(

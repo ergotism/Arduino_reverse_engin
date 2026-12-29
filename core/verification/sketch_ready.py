@@ -27,6 +27,8 @@ _DECL_RE = re.compile(
 _INF_LOOP_RE = re.compile(r"^\s*(?:for\s*\(\s*;\s*;\s*\)|while\s*\(\s*(?:1|true)\s*\))\s*\{?")
 _RETURN_RE = re.compile(r"^return\b.*;\s*$")
 _PROTO_RE = re.compile(r"^\s*static\s+[\w:\*]+\s+fn_0x([0-9A-Fa-f]+)\s*\([^)]*\)\s*;\s*$")
+# метка, на которую есть goto в теле (петля диспетчеризации main)
+_LOOP_TARGET_RE = re.compile(r"^\s*(L_[\w]+):\s*$")
 
 
 def _brace_end(code: str, open_idx: int) -> int:
@@ -138,6 +140,39 @@ def _clean_body(body: str, *, drop_calls: set[int] = frozenset()) -> str:
     return text
 
 
+def _loop_anchor_labels(body_lines: list[str], start: int) -> int | None:
+    """Индекс бесконечной петли: for(;;)/while(1)/метка с goto на себя/диспетчер.
+
+    Метка диспетчера main (`L: ... goto L;` в хвосте ветвей switch) —
+    тоже бесконечная петля: код после неё в том же теле недостижим
+    иначе как через неё; якорь такой метки даёт честный сплит
+    setup=pre-loop / loop=хвост, даже если for(;;) в теле нет.
+    """
+    depths = _depths(body_lines)
+    goto_targets = set(re.findall(r"\bgoto\s+(L_[\w]+)\s*;", "\n".join(body_lines)))
+    for j in range(start, len(body_lines)):
+        ln = body_lines[j]
+        if depths[j] != 0:
+            continue
+        if _INF_LOOP_RE.match(ln):
+            return j
+        lm = _LOOP_TARGET_RE.match(ln)
+        if lm and lm.group(1) in goto_targets:
+            k = j + 1
+            while k < len(body_lines) and (not body_lines[k].strip()
+                                           or body_lines[k].strip().startswith("//")
+                                           or body_lines[k].strip().startswith("/*")):
+                k += 1
+            if k < len(body_lines) and depths[k] == 0 \
+                    and re.fullmatch(rf"goto\s+{re.escape(lm.group(1))}\s*;",
+                                     body_lines[k].strip()):
+                return j
+            # диспетчер: метка, куда ветки возвращаются goto — петля тела
+            if ln.strip()[:-1] in goto_targets:
+                return j
+    return None
+
+
 def _split_main(body: str) -> tuple[str, str, str]:
     """(decls, pre_loop, loop_part): верхние объявления и тело по бесконечному циклу."""
     lines = body.splitlines()
@@ -157,24 +192,7 @@ def _split_main(body: str) -> tuple[str, str, str]:
             continue
         break
     rest_start = li
-    loop_idx = None
-    for j in range(rest_start, len(lines)):
-        if depths[j] == 0 and _INF_LOOP_RE.match(lines[j]):
-            loop_idx = j
-            break
-        # `L: goto L;` — бесконечная петля транслитерации (типичный хвост
-        # Arduino-main после init: `L_0x25C8: goto L_0x25C8;`)
-        lm = re.match(r"^\s*(L_[\w]+):\s*$", lines[j])
-        if lm and depths[j] == 0:
-            k = j + 1
-            while k < len(lines) and (not lines[k].strip()
-                                      or lines[k].strip().startswith("//")
-                                      or lines[k].strip().startswith("/*")):
-                k += 1
-            if k < len(lines) and depths[k] == 0 \
-                    and re.fullmatch(rf"goto\s+{re.escape(lm.group(1))}\s*;", lines[k].strip()):
-                loop_idx = j
-                break
+    loop_idx = _loop_anchor_labels(lines, rest_start)
     if loop_idx is None:
         pre = "\n".join(lines[rest_start:])
         return "\n".join(decls), pre, ""
@@ -323,6 +341,111 @@ def _strip_self_loop_tail(body: str) -> str:
     return "\n".join(lines)
 
 
+_SPLIT_DECL_RE = re.compile(
+    r"^\s*(?P<type>(?:static\s+)?(?:u?int8_t|u?int16_t|u?int32_t|int|unsigned|bool|char|long))"
+    r"\s+(?P<name>[A-Za-z_]\w*)\s*(?:=\s*[^;]+)?;\s*$")
+
+
+def _split_setup_loop(decls_text: str, pre_loop: str, loop_part: str) -> tuple[str, str, list[str]]:
+    """Разделить объявления монолита между setup() и loop().
+
+    Локальная переменная main, присваиваемая в pre-loop части и читаемая
+    в loop()-части, не может жить локальной в обеих функциях (значение
+    setup-присваивания терялось): она выносится в file-scope global.
+    Остальные объявления остаются локальными той функции, где читаются.
+    Возвращает (setup_text, loop_text, строки глобалок).
+    """
+    parsed: list[tuple[str, Optional[str], Optional[str]]] = []
+    for ln in (decls_text or "").splitlines():
+        if not ln.strip():
+            continue
+        m = _SPLIT_DECL_RE.match(ln)
+        parsed.append((ln, m.group("type"), m.group("name")) if m else (ln, None, None))
+
+    def _assigned(text: str) -> set[str]:
+        return set(re.findall(
+            r"(?m)^\s*(?:\+\+|--)?([A-Za-z_]\w*)\s*(?:\+\+|--|[+\-*/%&|^]?=(?!=))", text))
+
+    def _mentioned(text: str, name: str) -> bool:
+        return re.search(rf"\b{re.escape(name)}\b", text) is not None
+
+    assigned_pre = _assigned(pre_loop)
+    # бесконечный цикл встречается в loop_part ДО первой ветки (хвост
+    # goto-пузыря) — весь хвост целиком дублировать нельзя: loop()-часть
+    # берём как есть (включая объявления инициализации), а setup()
+    # получает только pre-loop + объявления; значения раздельных
+    # инициализаций в setup не теряются — они в loop как есть.
+    has_loop_anchor = bool(_loop_anchor_labels(loop_part.splitlines(), 0) is not None)
+    setup_decls: list[str] = []
+    loop_decls: list[str] = []
+    globals_lines: list[str] = []
+    if loop_part.strip() and not has_loop_anchor:
+        # хвоста с петлёй нет: это НЕ loop()-якорь — тело целиком pre-loop
+        # (loop_part сюда попадает только при уже разрезанном теле).
+        # Возвращаем combined как setup; вызывающий код сам решает,
+        # куда девать loop-часть (пусто) — setup_text содержит всё тело.
+        combined = "\n".join(x for x in (decls_text + "\n" + pre_loop + "\n" + loop_part).splitlines() if x.strip())
+        return combined, "", globals_lines
+    for ln, typ, name in parsed:
+        if name is None or typ is None:
+            setup_decls.append(ln)
+            continue
+        in_pre = _mentioned(pre_loop, name)
+        in_loop = _mentioned(loop_part, name)
+        if in_loop and name in assigned_pre:
+            typ_clean = typ.removeprefix("static ").strip()
+            globals_lines.append(
+                f"static {typ_clean} {name};"
+                "  /* локальная main: setup() инициализирует, loop() читает */")
+            continue
+        if in_pre:
+            setup_decls.append(ln)
+        if in_loop:
+            loop_decls.append(ln)
+        if not in_pre and not in_loop:
+            setup_decls.append(ln)
+    # Unparsed decl lines (комментарии/макросы) — только в setup; парсибельные
+    # loop-only объявления идут в loop, setup-only — в setup; ОБЩИЕ локальные
+    # темпы (перезаписываются в loop до чтения) дублировать нельзя — их
+    # предпочитаем иметь в loop (loop() исполняется бесконечно, setup — раз).
+    setup_text = "\n".join(x for x in (setup_decls + ([pre_loop] if pre_loop.strip() else [])) if x.strip())
+    loop_text = "\n".join(x for x in (loop_decls + ([loop_part] if loop_part.strip() else [])) if x.strip())
+    # Общие локалы в обеих сторонах при общем значении — дубли недопустимы:
+    # имена, уходящие в глобалку, уже исключены; остальные общие темпы
+    # присутствуют и в setup, и в loop — это РАЗНЫЕ функции, дубли внутри
+    # одного тела недопустимы только там (ниже). Здесь оставляем как есть.
+    return setup_text, loop_text, globals_lines
+
+
+def _dedup_decls_in_text(text: str) -> str:
+    """Убрать повторные объявления одного имени внутри одного тела.
+
+    Счётчик скобок — по телам функций: глобальное объявление не блокирует
+    локальное с тем же именем; объявление локальной переменной внутри
+    своей функции не даёт второго объявления той же функции.
+    """
+    seen: set[str] = set()
+    out: list[str] = []
+    depth = 0
+    in_block_fb = False
+    for ln in text.splitlines():
+        m = _SPLIT_DECL_RE.match(ln)
+        if m and depth >= 1:
+            name = m.group("name")
+            if name in seen:
+                continue
+            seen.add(name)
+        out.append(ln)
+        delta = ln.count("{") - ln.count("}")
+        if ln.strip() == "{" and depth == 0:
+            seen = set()
+        depth = max(0, depth + delta)
+        if depth == 0:
+            seen = set()
+        _ = in_block_fb
+    return "\n".join(out)
+
+
 def build_ready_sketch(program, merged_code: str, provenance: dict,
                        dread_report: Optional[dict] = None,
                        smt_blocks: Optional[list] = None, *,
@@ -357,6 +480,25 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
                  else getattr(classification, "main_addr", None))
     if "TODO(native)" in merged_code:
         reasons.append("в телах есть TODO(native)")
+
+    # Читаемая презентация тел ДО сплита setup/loop: сплит по сырым
+    # SSA-именам выносил бы в глобалки переменные вида v_0x00E0_r28.
+    # ISR-тела не трогаем: ниже для них seed/in_r-проверки по сырому виду.
+    try:
+        from core.analysis.readable_cpp import readable_body_lines
+
+        for _addr, _info in functions.items():
+            if _addr in isr_addrs:
+                continue
+            _sig, _body = readable_body_lines(
+                _info["body"].splitlines(), _info["sig"])
+            _info["sig"] = _sig
+            _info["body"] = "\n".join(_body)
+            _info["section"] = (
+                _info.get("header", "") + _sig + "\n{\n" + _info["body"] + "\n}")
+    except Exception:
+        pass  # презентация не имеет права ломать сборку скетча
+    shared_globals: list[str] = []
 
     # Код собираем всегда, когда есть тело reset: причины выше и ниже
     # только понижают метку (NOT_READY), но не опустошают скетч —
@@ -406,6 +548,16 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
                 reasons.append(f"тело ISR @0x{addr:04X} ссылается на параметры in_r* — "
                                "нельзя честно завернуть в ISR(...)")
                 continue
+            # читаемая презентация сырого ISR-тела (прежний путь оставался
+            # на транслитерации rN/_t: readable слой выключен для ISR выше)
+            try:
+                from core.analysis.readable_cpp import readable_body_lines
+
+                _rsig, _rbody = readable_body_lines(
+                    raw_body.splitlines(), functions[addr]["sig"])
+                raw_body = "\n".join(_rbody)
+            except Exception:
+                pass
             body = _clean_body(raw_body)
             vec = vector_by_handler.get(addr)
             if vec:
@@ -430,11 +582,15 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
             if cls_setup == cls_loop:
                 decls, pre_loop, loop_part = _split_main(
                     _strip_seeds(functions[cls_setup]["body"]))
-                setup_text = _clean_body(
-                    "\n".join(x for x in (decls, pre_loop) if x.strip()))
+                setup_joined, loop_joined, shared_globals = _split_setup_loop(
+                    decls, pre_loop, loop_part)
+                # _clean_body срезает return на глубине 0 — в setup-joined
+                # return из исходного тела НЕ должен съедать хвост:
+                # setup_text берём дословно (return здесь означает конец
+                # pre-loop части монолита, не функции).
+                setup_text = setup_joined
                 if loop_part.strip():
-                    loop_body = _clean_body(
-                        (decls + "\n" + loop_part) if decls.strip() else loop_part)
+                    loop_body = _clean_body(loop_joined)
                 else:
                     loop_body = _clean_body(_strip_seeds(functions[cls_setup]["body"]))
                 loop_label = (f"монолитный main @0x{cls_setup:04X} "
@@ -449,31 +605,37 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
                 setup_label = f"setup @0x{cls_setup:04X}"
         elif main_addr is not None and main_addr != reset_addr:
             # setup(): reset без хвостового вызова main + pre-loop часть main.
+            # Общие локалы reset-pre и main-decls: пересечение — глобалки;
+            # pre-loop часть main добавляется БЕЗ объявлений в обеих
+            # ветках (прежняя схема задваивала объявления в setup и loop).
             main_info = functions[main_addr]
             decls, pre_loop, loop_part = _split_main(main_info["body"])
-            setup_body = _clean_body(functions[reset_addr]["body"], drop_calls={main_addr})
-            setup_chunks = [setup_body]
-            if decls.strip() or pre_loop.strip():
-                pre_clean = _clean_body(pre_loop) if pre_loop.strip() else ""
-                chunk = "\n".join(x for x in (decls, pre_clean) if x.strip())
-                if chunk.strip():
+            reset_decls, reset_pre, _reset_loop = _split_main(functions[reset_addr]["body"])
+            _sd, _ld, shared_globals = _split_setup_loop(decls, pre_loop, loop_part)
+            setup_chunks = [_clean_body(functions[reset_addr]["body"], drop_calls={main_addr})]
+            if pre_loop.strip():
+                pre_clean = _clean_body(pre_loop)
+                if pre_clean.strip():
                     setup_chunks.append(
                         "  /* pre-loop часть main @0x{:04X} (инициализация до бесконечного цикла) */\n{}"
-                        .format(main_addr, chunk))
+                        .format(main_addr, pre_clean))
             setup_text = "\n".join(setup_chunks)
             if loop_part.strip():
-                loop_body = (decls + "\n" + loop_part) if decls.strip() else loop_part
+                loop_body = _ld
             else:
                 loop_body = main_info["body"].strip("\n")
-            loop_body = _clean_body(loop_body)
+                # хвост перед бесконечным циклом сам не несёт объявлений,
+                # loop-часть — только операторы: прибрать _clean_body
+                loop_body = _clean_body(loop_body)
             loop_label = f"main @0x{main_addr:04X}"
         else:
             # Отдельного тела main нет: хвост reset после инициализации —
             # это и есть loop() (Arduino-core инлайнит main в reset).
             decls, pre_loop, loop_part = _split_main(functions[reset_addr]["body"])
+            _sd, _ld, shared_globals = _split_setup_loop(decls, pre_loop, loop_part)
             setup_text = _clean_body(pre_loop)
             if loop_part.strip():
-                loop_body = (decls + "\n" + loop_part) if decls.strip() else loop_part
+                loop_body = _ld
             else:
                 loop_body = ""
                 reasons.append(
@@ -491,8 +653,12 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
                 "#endif\n\n")
 
         sketch_label = LABEL_READY  # уточнится ниже по верификации/хост-сборке
+        globals_block = ""
+        if shared_globals:
+            globals_block = ("// Локальные переменные main, общие для setup() и loop().\n"
+                             + "\n".join(shared_globals) + "\n")
         body_text = "\n\n".join(
-            x for x in (prologue_text, macro_block.strip("\n"),
+            x for x in (prologue_text, macro_block.strip("\n"), globals_block.strip("\n"),
                         "\n\n".join(parts), "\n\n".join(isr_blocks)) if x.strip())
         code = (
             "// Скетч собран из тел merged-трека (план v2 §5); метка готовности — ниже.\n"
@@ -577,15 +743,33 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
             f"// {label}: готовый скетч из тел merged-трека (план v2 §5).",
             second,
         ]
+        def _one_line(s: str) -> str:
+            # причины могут содержать вывод g++ с переводами строк и путями —
+            # каждая строка заголовка обязана оставаться одним комментарием
+            return " ".join(str(s).split())[:300]
+
         for r in reasons:
-            header.append(f"// НЕПОДТВЕРЖДЕНО/ОГРАНИЧЕНИЕ: {r}")
+            header.append(f"// НЕПОДТВЕРЖДЕНО/ОГРАНИЧЕНИЕ: {_one_line(r)}")
         for nt in notes:
-            header.append(f"// СРЕДА: {nt}")
+            header.append(f"// СРЕДА: {_one_line(nt)}")
         first = code.splitlines()[0] if code.splitlines() else ""
         if first.startswith("// Скетч собран"):
             code = "\n".join(header) + "\n" + "\n".join(code.splitlines()[1:]) + "\n"
         else:
             code = "\n".join(header) + "\n" + code
+
+    # финальный readable-проход по всему файлу: прототипы/вызовы/инклуды
+    # выровнять, дубли объявлений в setup/loop убрать, goto-хвосты (если
+    # остались) оставить как есть — диспетчеризацию мы не выдумываем.
+    if code:
+        try:
+            from core.analysis.readable_cpp import readable_cpp_code as _rcc
+
+            code = _dedup_decls_in_text(code)
+            code = _rcc(code)
+            code = _dedup_decls_in_text(code)
+        except Exception:
+            pass
 
     return {
         "label": label,

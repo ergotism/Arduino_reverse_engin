@@ -19,11 +19,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from core.analysis.c_skeleton import build_c_skeleton
 from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.ir_listing import render_asm_skeleton, render_ir_listing
 from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pseudo_c import build_pseudo_c
+from core.analysis.readable_cpp import readable_cpp_code
 from core.artifacts import stage_relpath
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
@@ -49,16 +51,18 @@ MAIN_TAB_GRAPH = "graph"
 MAIN_TAB_CPP_STRICT = "cpp_strict"
 MAIN_TAB_CPP_HEURISTIC = "cpp_heuristic"
 MAIN_TAB_PSEUDO_C = "pseudo_c"
+MAIN_TAB_C_SKELETON = "c_skeleton"
 MAIN_TAB_MERGED_CPP = "merged_cpp"
 MAIN_TABS_COUNT = len({MAIN_TAB_ASM, MAIN_TAB_CPP, MAIN_TAB_ARDUINO, MAIN_TAB_ASM_SKELETON,
                        MAIN_TAB_IR_SKELETON, MAIN_TAB_STRINGS, MAIN_TAB_HEX, MAIN_TAB_GRAPH,
                        MAIN_TAB_CPP_STRICT, MAIN_TAB_CPP_HEURISTIC, MAIN_TAB_PSEUDO_C,
-                       MAIN_TAB_MERGED_CPP})
+                       MAIN_TAB_C_SKELETON, MAIN_TAB_MERGED_CPP})
 # Совместимые алиасы прежних имён (ключи страниц).
 ASM_SKELETON_TAB, IR_SKELETON_TAB, CPP_TAB, ARDUINO_TAB = (
     MAIN_TAB_ASM_SKELETON, MAIN_TAB_IR_SKELETON, MAIN_TAB_CPP, MAIN_TAB_ARDUINO)
-CPP_STRICT_TAB, CPP_HEURISTIC_TAB, PSEUDO_C_TAB, MERGED_CPP_TAB = (
-    MAIN_TAB_CPP_STRICT, MAIN_TAB_CPP_HEURISTIC, MAIN_TAB_PSEUDO_C, MAIN_TAB_MERGED_CPP)
+CPP_STRICT_TAB, CPP_HEURISTIC_TAB, PSEUDO_C_TAB, C_SKELETON_TAB, MERGED_CPP_TAB = (
+    MAIN_TAB_CPP_STRICT, MAIN_TAB_CPP_HEURISTIC, MAIN_TAB_PSEUDO_C,
+    MAIN_TAB_C_SKELETON, MAIN_TAB_MERGED_CPP)
 
 
 class IrTabsMixin:
@@ -148,6 +152,8 @@ class IrTabsMixin:
         self.btn_cpp_heuristic_track.clicked.connect(lambda _=False: self.action_show_heuristic_track())
         self.btn_pseudo_c_track = QPushButton(tr("btn_pseudo_c_track"))
         self.btn_pseudo_c_track.clicked.connect(lambda _=False: self.action_show_pseudo_c_track())
+        self.btn_c_skeleton_track = QPushButton(tr("btn_c_skeleton"))
+        self.btn_c_skeleton_track.clicked.connect(lambda _=False: self.action_show_c_skeleton_track())
         self.btn_merged_track = QPushButton(tr("btn_merged_track"))
         self.btn_merged_track.clicked.connect(lambda _=False: self.action_show_merged_track())
         self._set_cpp_button_tips()
@@ -166,6 +172,7 @@ class IrTabsMixin:
         btn_regen_strict = _regen_button("cpp_strict", "btn_regen_cpp_strict")
         btn_regen_heuristic = _regen_button("cpp_heuristic", "btn_regen_cpp_heuristic")
         btn_regen_pseudo = _regen_button("pseudo_c", "btn_regen_pseudo_c")
+        btn_regen_c_skeleton = _regen_button("c_skeleton", "btn_regen_c_skeleton")
         btn_regen_merged = _regen_button("merged_cpp", "btn_regen_merged_cpp")
 
         asm_skel_page, self.asm_skeleton_editor, self.asm_skeleton_find_bar, \
@@ -176,6 +183,7 @@ class IrTabsMixin:
                 theme_name, [self.btn_build_ir_skeleton,
                              self.btn_cpp_strict_track,
                              self.btn_cpp_heuristic_track, self.btn_pseudo_c_track,
+                             self.btn_c_skeleton_track,
                              self.btn_merged_track, self.btn_regen_ir_skeleton])
         strict_page, self.cpp_strict_editor, self.cpp_strict_find_bar, \
             self.cpp_strict_highlighter, self.lbl_cpp_strict = self._make_track_page(
@@ -186,6 +194,9 @@ class IrTabsMixin:
         pseudo_page, self.pseudo_c_editor, self.pseudo_c_find_bar, \
             self.pseudo_c_highlighter, self.lbl_pseudo_c = self._make_track_page(
                 theme_name, btn_regen_pseudo)
+        c_skeleton_page, self.c_skeleton_editor, self.c_skeleton_find_bar, \
+            self.c_skeleton_highlighter, self.lbl_c_skeleton = self._make_track_page(
+                theme_name, btn_regen_c_skeleton)
         merged_page, self.merged_cpp_editor, self.merged_cpp_find_bar, \
             self.merged_cpp_highlighter, self.lbl_merged_cpp = self._make_track_page(
                 theme_name, btn_regen_merged)
@@ -219,6 +230,7 @@ class IrTabsMixin:
             "cpp_strict": (strict_page, tr("tab_cpp_strict"), ""),
             "cpp_heuristic": (heur_page, tr("tab_cpp_heuristic"), ""),
             "pseudo_c": (pseudo_page, tr("tab_pseudo_c"), tr("tip_pseudo_c_track")),
+            "c_skeleton": (c_skeleton_page, tr("tab_c_skeleton"), tr("tip_c_skeleton_track")),
             "merged_cpp": (merged_page, tr("tab_merged_cpp"), tr("tip_merged_track")),
         }
         # Виджеты пула до первого добавления во вкладки не должны висеть детьми
@@ -247,10 +259,11 @@ class IrTabsMixin:
         self._doc_editors: list = []
         self._doc_theme_name = theme_name
         self._pipeline_actions.extend([self.btn_cpp_strict_track, self.btn_cpp_heuristic_track,
-                                       self.btn_pseudo_c_track, self.btn_merged_track,
+                                       self.btn_pseudo_c_track, self.btn_c_skeleton_track,
+                                       self.btn_merged_track,
                                        self.btn_regen_asm_skeleton, self.btn_regen_ir_skeleton,
                                        btn_regen_strict, btn_regen_heuristic,
-                                       btn_regen_pseudo, btn_regen_merged])
+                                       btn_regen_pseudo, btn_regen_c_skeleton, btn_regen_merged])
         self._clear_skeletons()
         # Производные артефакты сразу пишутся файлами проекта (v2):
         # строки — strings.txt (граф файлом не является — постоянная вкладка).
@@ -301,7 +314,8 @@ class IrTabsMixin:
             "asm": "tab_asm", "asm_skeleton": "tab_asm_skeleton",
             "ir_skeleton": "tab_ir_skeleton", "sketch": "tab_arduino",
             "cpp_strict": "tab_cpp_strict", "cpp_heuristic": "tab_cpp_heuristic",
-            "pseudo_c": "tab_pseudo_c", "merged_cpp": "tab_merged_cpp",
+            "pseudo_c": "tab_pseudo_c", "c_skeleton": "tab_c_skeleton",
+            "merged_cpp": "tab_merged_cpp",
         }
         title = tr(tab_keys.get(stage, "tab_asm"))
         msg = f"{tr('status_stage_regenerated')}: {title}"
@@ -566,6 +580,7 @@ class IrTabsMixin:
         self.btn_cpp_strict_track.setToolTip(tr("tip_cpp_strict_track"))
         self.btn_cpp_heuristic_track.setToolTip(tr("tip_cpp_heuristic_track"))
         self.btn_pseudo_c_track.setToolTip(tr("tip_pseudo_c_track"))
+        self.btn_c_skeleton_track.setToolTip(tr("tip_c_skeleton_track"))
         self.btn_merged_track.setToolTip(tr("tip_merged_track"))
 
     def _show_cpp_tab(self) -> None:
@@ -588,6 +603,7 @@ class IrTabsMixin:
                      getattr(self, "btn_regen_cpp_strict", None),
                      getattr(self, "btn_regen_cpp_heuristic", None),
                      getattr(self, "btn_regen_pseudo_c", None),
+                     getattr(self, "btn_regen_c_skeleton", None),
                      getattr(self, "btn_regen_merged_cpp", None)):
             if _btn is not None:
                 _btn.setText(tr("btn_regen_stage"))
@@ -595,6 +611,7 @@ class IrTabsMixin:
         self.btn_cpp_strict_track.setText(tr("btn_cpp_strict_track"))
         self.btn_cpp_heuristic_track.setText(tr("btn_cpp_heuristic_track"))
         self.btn_pseudo_c_track.setText(tr("btn_pseudo_c_track"))
+        self.btn_c_skeleton_track.setText(tr("btn_c_skeleton"))
         self.btn_merged_track.setText(tr("btn_merged_track"))
         self._set_cpp_button_tips()
         self._update_skeleton_status()
@@ -606,6 +623,7 @@ class IrTabsMixin:
                        getattr(self, "cpp_strict_editor", None),
                        getattr(self, "cpp_heuristic_editor", None),
                        getattr(self, "pseudo_c_editor", None),
+                       getattr(self, "c_skeleton_editor", None),
                        getattr(self, "merged_cpp_editor", None),
                        *getattr(self, "_doc_editors", ())):
             if editor is not None:
@@ -615,7 +633,8 @@ class IrTabsMixin:
         self.asm_skeleton_highlighter.set_theme(theme_name)
         self.ir_skeleton_highlighter.set_theme(theme_name)
         for hl_name in ("cpp_strict_highlighter", "cpp_heuristic_highlighter",
-                        "pseudo_c_highlighter", "merged_cpp_highlighter"):
+                        "pseudo_c_highlighter", "c_skeleton_highlighter",
+                        "merged_cpp_highlighter"):
             hl = getattr(self, hl_name, None)
             if hl is not None:
                 hl.set_theme(theme_name)
@@ -630,6 +649,7 @@ class IrTabsMixin:
                 ("cpp_strict_editor", "lbl_cpp_strict"),
                 ("cpp_heuristic_editor", "lbl_cpp_heuristic"),
                 ("pseudo_c_editor", "lbl_pseudo_c"),
+                ("c_skeleton_editor", "lbl_c_skeleton"),
                 ("merged_cpp_editor", "lbl_merged_cpp")):
             editor = getattr(self, editor_name, None)
             if editor is not None:
@@ -735,6 +755,12 @@ class IrTabsMixin:
                              f"исключено тел {len(_cls.excluded_addrs)}")
         except Exception:
             pass  # классификация недоступна — показываем полный лифтинг
+        # читаемая презентация на границе показа/записи: SSA-имена движка
+        # остаются в движке (SMT), пользователю — обычные переменные
+        try:
+            strict_text = readable_cpp_code(strict_text)
+        except Exception:
+            pass
         self.cpp_strict_editor.setPlainText(strict_text)
         self._write_stage_file("cpp_strict", strict_text)
         counts = {"native_ok": 0, "native_partial": 0, "fallback_ir": 0}
@@ -766,8 +792,13 @@ class IrTabsMixin:
         if program is None:
             return False
         heur = build_heuristic_cpp(program, f_cpu=self.current_f_cpu)
-        self.cpp_heuristic_editor.setPlainText(heur.code)
-        self._write_stage_file("cpp_heuristic", heur.code)
+        heur_text = heur.code
+        try:
+            heur_text = readable_cpp_code(heur_text)
+        except Exception:
+            pass
+        self.cpp_heuristic_editor.setPlainText(heur_text)
+        self._write_stage_file("cpp_heuristic", heur_text)
         _hcls = getattr(heur, "classification", None)
         _hnote = ""
         if _hcls is not None and _hcls.user:
@@ -807,6 +838,27 @@ class IrTabsMixin:
         self.statusBar().showMessage(tr("tab_pseudo_c"))
         return True
 
+    def action_show_c_skeleton_track(self) -> bool:
+        """C-скелет: вся программа одним читаемым C-файлом (вкладка)."""
+        program = self._dual_track_program()
+        if program is None:
+            return False
+        try:
+            heur = build_heuristic_cpp(program, f_cpu=self.current_f_cpu)
+            c_skeleton_text = build_c_skeleton(program, heur, f_cpu=self.current_f_cpu)
+        except Exception as exc:
+            QMessageBox.critical(self, tr("tab_c_skeleton"), str(exc))
+            return False
+        self.c_skeleton_editor.setPlainText(c_skeleton_text)
+        self._write_stage_file("c_skeleton", c_skeleton_text)
+        self.lbl_c_skeleton.setText(
+            f"C-скелет: функций {len(getattr(heur, 'sections', None) or ())}, "
+            f"догадок {len(getattr(heur, 'guesses', None) or ())}, "
+            f"TODO(native) {'есть' if heur.has_todo() else 'отсутствуют'}")
+        self.ensure_main_page(C_SKELETON_TAB)
+        self.statusBar().showMessage(tr("tab_c_skeleton"))
+        return True
+
     def action_show_merged_track(self) -> bool:
         """Merged-трек DREAD-1/2/3 (вкладка): синхронно, кап мутантов ограничен."""
         program = self._dual_track_program()
@@ -819,8 +871,13 @@ class IrTabsMixin:
         except Exception as exc:
             QMessageBox.critical(self, tr("tab_merged_cpp"), str(exc))
             return False
-        self.merged_cpp_editor.setPlainText(report["merged_code"])
-        self._write_stage_file("merged_cpp", report["merged_code"])
+        merged_text = report["merged_code"]
+        try:
+            merged_text = readable_cpp_code(merged_text)
+        except Exception:
+            pass
+        self.merged_cpp_editor.setPlainText(merged_text)
+        self._write_stage_file("merged_cpp", merged_text)
         d2 = report.get("dread2") or {}
         d3 = report.get("dread3") or {}
         sketch_note = ""
@@ -875,12 +932,14 @@ class IrTabsMixin:
             "cpp_strict": self.action_show_strict_track,
             "cpp_heuristic": self.action_show_heuristic_track,
             "pseudo_c": self.action_show_pseudo_c_track,
+            "c_skeleton": self.action_show_c_skeleton_track,
             "merged_cpp": self.action_show_merged_track,
         }.get(stage)
         editors = {
             "cpp_strict": "cpp_strict_editor",
             "cpp_heuristic": "cpp_heuristic_editor",
             "pseudo_c": "pseudo_c_editor",
+            "c_skeleton": "c_skeleton_editor",
             "merged_cpp": "merged_cpp_editor",
         }
         if show is None or stage not in editors:
@@ -948,6 +1007,7 @@ class IrTabsMixin:
                 ("cpp_strict", self.action_show_strict_track, "cpp_strict_editor"),
                 ("cpp_heuristic", self.action_show_heuristic_track, "cpp_heuristic_editor"),
                 ("pseudo_c", self.action_show_pseudo_c_track, "pseudo_c_editor"),
+                ("c_skeleton", self.action_show_c_skeleton_track, "c_skeleton_editor"),
                 ("merged_cpp", self.action_show_merged_track, "merged_cpp_editor")):
             if show():
                 editor = getattr(self, editor_name, None)
