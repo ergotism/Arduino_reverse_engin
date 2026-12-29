@@ -89,6 +89,11 @@ def test_ready_sketch_from_merged_bodies():
     assert "OCR2A" in code.split("void setup(void)")[1].split("void loop(void)")[0]
     assert "for (;;)" in code.split("void loop(void)")[1]
     assert "PORTB" in code.split("void loop(void)")[1]
+    # seed-строки setup()/loop() (r24 = arg; из merged-трека) срезаны:
+    # void setup/loop не имеют параметров — с сидами не компилируются («222»)
+    _setup_seg = code.split("void setup(void)")[1].split("void loop(void)")[0]
+    _loop_seg = code.split("void loop(void)")[1]
+    assert "r24 = arg;" not in _setup_seg and "r24 = arg;" not in _loop_seg
     # ISR завёрнут в ISR(...) по вектору IR, тело без seed-строк in_r*
     assert "ISR(TIMER2_COMPA_vect)" in code
     assert "r24 = in_r24;" not in code.split("ISR(TIMER2_COMPA_vect)")[1]
