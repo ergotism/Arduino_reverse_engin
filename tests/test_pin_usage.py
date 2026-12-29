@@ -121,6 +121,36 @@ def test_unsupported_mcu_says_so_instead_of_listing_nothing():
     assert "не поддерживается" in block and "Выходы" not in block
 
 
+def test_runtime_peripheral_modes_are_flagged_and_known_ones_found():
+    _block, report = _build("pin_runtime_modes")
+    summaries = _summaries(report)
+    # известные режимы находятся: ШИМ из TCCR0A, SPI из sbi в SPCR, PCINT-маска PB5
+    assert summaries["D5"] == ("output", "ШИМ (выход таймера)")
+    assert summaries["D6"] == ("output", "ШИМ (выход таймера)")
+    assert summaries["D10"] == ("output", "SPI SS")
+    assert summaries["D13"] == ("output", "SPI SCK, прерывание PCINT")
+    # всё, что пишется из переменной, честно помечено, а не утеряно молча
+    joined = "\n".join(report.unresolved)
+    for needle in ("UART1: приём (RXEN)", "UART1: передача (TXEN)", "включение SPI",
+                   "режим SPI master/slave", "включение I2C", "прерывания INT0",
+                   "прерывания INT1", "ШИМ-выхода пина PB3", "ШИМ-выхода пина PD3",
+                   "номер аналогового входа", "маска прерываний по изменению пинов порта PB"):
+        assert needle in joined, needle
+
+
+def test_unrecognized_board_gets_honesty_note():
+    _block, report = build_pin_block(_asm("pin_table"), mcu_type="atmega328p",
+                                     f_cpu=16_000_000, board_id="custom_board_xyz")
+    assert any("не распознана" in note and "PB5" in note for note in report.notes)
+
+
+def test_328pb_second_serial_is_called_out():
+    _block, report = build_pin_block(_asm("pin_table"), mcu_type="atmega328pb",
+                                     f_cpu=16_000_000, board_id="nano_328pb")
+    assert report.supported
+    assert any("Второй USART" in note for note in report.notes)
+
+
 # --- GUI ----------------------------------------------------------------------
 
 @pytest.fixture

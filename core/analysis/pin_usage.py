@@ -15,7 +15,7 @@ from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pin_explorer import (
     EIMSK, M328, MEGA, PCICR, SPCR, TWCR, Explorer,
 )
-from core.mcu_profiles import get_mcu_profile
+from core.mcu_profiles import get_board_preset, get_mcu_profile
 
 PIN_BLOCK_BEGIN = "// ==== Пины прошивки: статический анализ машинного кода, без AI ===="
 PIN_BLOCK_END = "// ==== конец списка пинов ===="
@@ -130,6 +130,10 @@ class _Report:
             self.report.notes.append(
                 f"Для {self.program.mcu_type} разбираются только регистры портов: АЦП, ШИМ, UART, "
                 "SPI, I2C и прерывания по пинам не учтены.")
+        if (self.program.mcu_type or "").lower() == "atmega328pb":
+            self.report.notes.append(
+                "Второй USART и SPI1 ATmega328PB (выводы порта E) не разбираются: "
+                "учитываются только регистры портов и первый USART/SPI.")
         self._classify()
         self._unresolved(events)
         return self.report
@@ -179,7 +183,7 @@ class _Report:
             for channel in sorted(c for c in channels if c < len(chip.adc)):
                 sites = {**events.get(("adc", channel), {}), **events.get(("admux", channel), {})}
                 self.add(*chip.adc[channel], "analogRead", sites)
-            if ("admux", None) in events or (None in starts and not channels):
+            if ("admux", None) in events or None in starts:
                 self.report.unresolved.append("номер аналогового входа (analogRead) вычисляется во время работы")
         for ucsrb, rx, tx in chip.uarts:
             for bit, pin, action in ((4, rx, "UART RX"), (3, tx, "UART TX")):
@@ -202,8 +206,7 @@ class _Report:
             for bit, pin in enumerate(pins):
                 if ("pcint", group, bit) in events:
                     self.add(*pin, "прерывание PCINT", events[("pcint", group, bit)])
-            found = any(("pcint", group, bit) in events for bit in range(8))
-            if ("pcint_runtime", group) in events and not found:
+            if ("pcint_runtime", group) in events:
                 ports = "/".join(sorted({f"P{port}" for port, _ in pins}))
                 self.report.unresolved.append(
                     f"маска прерываний по изменению пинов порта {ports} задаётся во время работы")
@@ -284,8 +287,34 @@ class _Report:
         if ("unknown_port",) in events:
             out.append("биты меняются по адресу из переменной (возможно, это порт, и его пины не учтены): "
                        + places(events[("unknown_port",)]))
+        uart_numbers = {ucsrb: number for number, (ucsrb, _rx, _tx) in enumerate(self.explorer.chip.uarts, 1)}
         for key, sites in events.items():
-            if key[0] == "indirect":
+            if key[0] == "reg_runtime":
+                _, address, bit = key
+                if address == SPCR and bit == 6:
+                    text = "включение SPI задаётся во время работы: пины SPI могли не попасть в список"
+                elif address == SPCR and bit == 4 and ("reg", SPCR, 6) in events:
+                    text = ("режим SPI master/slave задаётся во время работы: "
+                            "направление SPI-пинов может быть указано неверно")
+                elif address == TWCR and bit == 2:
+                    text = "включение I2C задаётся во время работы: пины I2C могли не попасть в список"
+                elif address == EIMSK:
+                    text = f"включение прерывания INT{bit} задаётся во время работы: его пин мог не попасть в список"
+                elif address == PCICR:
+                    text = (f"группа прерываний по изменению PCINT{bit} включается во время работы: "
+                            "её пины могли не попасть в список")
+                elif address in uart_numbers:
+                    direction = "приём (RXEN)" if bit == 4 else "передача (TXEN)"
+                    text = (f"UART{uart_numbers[address]}: {direction} задаётся во время работы: "
+                            "пины UART могли не попасть в список")
+                else:
+                    continue
+                out.append(f"{text}: {places(sites)}")
+            elif key[0] == "pwm_runtime":
+                _, letter, bit = key
+                out.append(f"режим ШИМ-выхода пина P{letter}{bit} задаётся во время работы: "
+                           f"пин мог не попасть в список как ШИМ: {places(sites)}")
+            elif key[0] == "indirect":
                 out.append(f"косвенный переход {key[1]} не разрешён, код за ним не проверен: {places(sites)}")
             elif key[0] == "missing":
                 out.append(f"нет кода по адресу 0x{key[1]:04X}: {places(sites)}")
@@ -315,7 +344,12 @@ def analyze_pins(program: IRProgram, raw_asm: str, board_id: str = "",
     explorer = Explorer(insns, program.flash, hw, isr_roots, should_stop, chip=_CHIPS.get(mcu, M328),
                         return_size=3 if flash_size > 128 * 1024 else 2)
     explorer.run()
-    return _Report(explorer, program, hw, board_id).build()
+    report = _Report(explorer, program, hw, board_id).build()
+    if board_id and get_board_preset(board_id) is None:
+        report.notes.append(
+            f"Плата «{board_id}» не распознана: номера D/A даны по распиновке семейства {mcu}, "
+            "точное имя пина — регистровое (например, PB5).")
+    return report
 
 
 def build_pin_block(raw_asm: str, *, mcu_type: str, f_cpu: int, board_id: str = "",

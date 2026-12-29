@@ -312,6 +312,12 @@ class Explorer:
         self.pcint, self.pwm = chip.pcint, chip.pwm
         # регистры, установленные биты которых включают аппаратный блок
         self.enable_registers = frozenset((SPCR, TWCR, EIMSK, PCICR, *(ucsrb for ucsrb, _, _ in chip.uarts)))
+        # биты включения соответствующих блоков; неизвестный бит при записи —
+        # событие reg_runtime (блок могли включить во время работы)
+        self._enable_bits = {SPCR: (6, 4), TWCR: (2,), EIMSK: tuple(range(len(chip.extint))),
+                             PCICR: tuple(sorted({group for group, _ in chip.pcint.values()}))}
+        for ucsrb, _rx, _tx in chip.uarts:
+            self._enable_bits[ucsrb] = (4, 3)
         # MUX5 в ADCSRB остаётся 0, если программа этот регистр не пишет (только командой sts)
         self.writes_adcsrb = any(insn.mnemonic == "sts" and parse_imm(insn.operands[0]) == _ADCSRB
                                  for insn in insns.values())
@@ -628,9 +634,13 @@ class Explorer:
             if value != 0:
                 self.extended_jumps = False
         elif address in self.enable_registers:
+            zeros, same = _parts(value)[0], _parts(value)[2]
             for bit in range(8):
                 if ones >> bit & 1:
                     self._event(("reg", address, bit), pc, st)
+            for bit in self._enable_bits.get(address, ()):
+                if not (ones | zeros | same) >> bit & 1:
+                    self._event(("reg_runtime", address, bit), pc, st)
         elif address in self.pcint:
             group = self.pcint[address][0]
             zeros, ones, same = _parts(value)[:3]
@@ -640,9 +650,12 @@ class Explorer:
                 elif not (zeros | same) >> bit & 1:
                     self._event(("pcint_runtime", group), pc, st)
         elif address in self.pwm:
+            zeros, same = _parts(value)[0], _parts(value)[2]
             for bit, letter, pin in self.pwm[address]:
                 if ones >> bit & 1:
                     self._event(("pwm", letter, pin), pc, st)
+                elif not (zeros | same) >> bit & 1:
+                    self._event(("pwm_runtime", letter, pin), pc, st)
         if address >= self.sram_start:
             st.delta[address] = value
             for frame in st.stack:
@@ -1207,7 +1220,7 @@ class Explorer:
             if address in self.ports:
                 letter, kind = self.ports[address]
                 self._event(("port", letter, kind, bit, "set" if m == "sbi" else "clear", True), pc, st)
-            elif address == EIMSK and m == "sbi":
+            elif address in self.enable_registers and m == "sbi":
                 self._event(("reg", address, bit), pc, st)
         elif m in ("lpm", "elpm"):
             z_low, z_high = r[30], r[31]
