@@ -18,7 +18,7 @@ from typing import Optional
 from PySide6.QtCore import QProcess
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
+    QDockWidget, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
     QSizePolicy, QVBoxLayout, QWidget,
 )
 
@@ -45,7 +45,7 @@ def default_shell() -> tuple[str, list[str]]:
     return "/bin/sh", []
 
 
-class TerminalDockWidget(QWidget):
+class TerminalDockWidget(QDockWidget):
     """Док встроенного терминала: вывод + строка ввода + Start/Stop/Clear."""
 
     def __init__(self, parent: Optional[QWidget] = None,
@@ -54,7 +54,9 @@ class TerminalDockWidget(QWidget):
         self._process: Optional[QProcess] = None
         self._workdir: Optional[Path] = None
 
-        layout = QVBoxLayout(self)
+        content = QWidget()
+        self.setWidget(content)
+        layout = QVBoxLayout(content)
         layout.setContentsMargins(4, 2, 4, 4)
         layout.setSpacing(2)
 
