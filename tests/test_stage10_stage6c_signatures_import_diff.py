@@ -522,3 +522,36 @@ def test_firmware_diff_dialog_smoke(tmp_path: Path):
         dlg.close()
         dlg.deleteLater()
         app.processEvents()
+
+
+def test_matches_for_ir_program_with_custom_json(tmp_path):
+    from types import SimpleNamespace
+
+    from core.analysis.signatures import matches_for_ir_program
+
+    custom_json = tmp_path / "custom_sigs.json"
+    custom_json.write_text(json.dumps({
+        "signatures": [
+            {
+                "name": "my_magic_42",
+                "prototype": "uint8_t my_magic_42(void)",
+                "category": "custom",
+                "description": "Пользовательская сигнатура",
+                "mnemonic_seq": ["ldi r24, 42", "swap r24", "ret"],
+                "priority": 40,
+            }
+        ]
+    }), encoding="utf-8")
+    db = SignatureDatabase.from_json_file(custom_json, include_builtin=False)
+    fn = SimpleNamespace(addresses=[0x10, 0x12, 0x14])
+    program = SimpleNamespace(
+        functions={0x10: fn},
+        records={
+            0x10: {"mnemonic": "ldi", "operands": "r24, 42"},
+            0x12: {"mnemonic": "swap", "operands": "r24"},
+            0x14: {"mnemonic": "ret", "operands": ""},
+        },
+    )
+    matches = matches_for_ir_program(db, program)
+    assert [m.rule.name for m in matches] == ["my_magic_42"]
+    assert matches[0].func_addr == str(0x10)

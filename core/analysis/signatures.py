@@ -534,6 +534,35 @@ def get_default_signature_db() -> SignatureDatabase:
     return _DEFAULT_DB
 
 
+def matches_for_ir_program(db: SignatureDatabase, program: Any) -> List[SignatureMatch]:
+    """Совпадения сигнатур по функциям IR-программы (evidence-конвейер).
+
+    Работает по записям IR (`program.records`, операнды строкой через запятую),
+    как это раньше делал инлайн-код конвейера."""
+    from types import SimpleNamespace
+
+    def _operands(record: Any) -> Tuple[str, ...]:
+        ops = record.get("operands", ())
+        if isinstance(ops, str):  # старые записи хранили операнды одной строкой
+            return tuple(part.strip() for part in ops.split(",") if part.strip())
+        return tuple(str(o).strip() for o in ops)
+
+    matches: List[SignatureMatch] = []
+    for entry, function in sorted(program.functions.items()):
+        insns = [
+            SimpleNamespace(
+                mnemonic=str(record.get("mnemonic", "")),
+                operands=_operands(record),
+            )
+            for addr in function.addresses
+            if (record := program.records.get(int(addr))) is not None
+        ]
+        match = db.match_function(str(entry), insns)
+        if match is not None:
+            matches.append(match)
+    return matches
+
+
 def _taken_function_names(ctx: Any) -> Dict[str, set]:
     """Имена функций, уже занятые оригиналом, слоями user/imported/ai и текущим проходом."""
     taken: Dict[str, set] = {}

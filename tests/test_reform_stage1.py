@@ -423,6 +423,27 @@ def test_pipeline_sequential_report_and_artifacts(tmp_path):
     assert (tmp_path / "verification" / "reconstruction_report.json").is_file()
 
 
+def test_pipeline_uses_custom_signature_db(tmp_path):
+    from core.analysis.signatures import FunctionSignatureRule, SignatureDatabase
+
+    # pick() из фикстуры: andi/mov/ldi/subi/sbci/lpm/ret — своя сигнатура на эту последовательность
+    rule = FunctionSignatureRule(
+        name="my_pick", prototype="uint8_t my_pick(uint8_t)", category="custom",
+        description="тестовая пользовательская сигнатура",
+        mnemonic_seq=("andi r24, 0x03", "mov r30, r24", "ldi r31, 0x00",
+                      "subi r30, *", "sbci r31, *", "lpm r24, z", "ret"),
+        priority=40)
+    raw_asm = FIXTURE.read_text(encoding="utf-8")
+    opts = PipelineOptions(project_name="demo", board_id="uno_r3",
+                           wrap_sketch_without_core=True,
+                           signature_db=SignatureDatabase(rules=[rule]))
+    pipeline = ReconstructionPipeline(
+        raw_asm, mcu_type="atmega328p", f_cpu=16_000_000, project_dir=tmp_path, options=opts)
+    pipeline.run()
+    assert [m.rule.name for m in opts.signature_matches] == ["my_pick"]
+    assert any("my_pick" in note for note in pipeline.evidence.notes)
+
+
 def test_pipeline_stops_on_bad_asm(tmp_path):
     pipeline = ReconstructionPipeline(
         "это вообще не ASM", mcu_type="atmega328p", f_cpu=16_000_000, project_dir=tmp_path)

@@ -2529,6 +2529,10 @@ pgm_read_byte без pgmspace.h и SFR-имена без avr/io.h — добав
 
 ### Функция `get_default_signature_db() -> SignatureDatabase`
 
+### Функция `matches_for_ir_program(db: SignatureDatabase, program: Any) -> List[SignatureMatch]`
+
+Совпадения сигнатур по функциям IR-программы (evidence-конвейер).
+
 ### Функция `_taken_function_names(ctx: Any) -> Dict[str, set]`
 
 Имена функций, уже занятые оригиналом, слоями user/imported/ai и текущим проходом.

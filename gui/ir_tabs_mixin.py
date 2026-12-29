@@ -1306,6 +1306,7 @@ class IrTabsMixin:
             "function_names": names,
             "project_dir": str(self.current_project_dir) if self.current_project_dir else None,
             "project_manager": self.pm,
+            "signature_db": self._signature_db,
             "original_sha256": (self.pm.get_metadata().get("sha256") or "")
             if self.current_project_dir else "",
         }
