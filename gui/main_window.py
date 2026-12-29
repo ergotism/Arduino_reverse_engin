@@ -60,6 +60,7 @@ from gui.widgets.dump_mcu_dialog import DumpMcuDialog
 from gui.widgets.firmware_diff_dialog import FirmwareDiffDialog
 from gui.widgets.flash_mcu_dialog import FlashMcuDialog
 from gui.widgets.git_window import GitWindow
+from gui.widgets.problems_dock import ProblemsDockWidget
 from gui.widgets.terminal_dock import TerminalDockWidget
 from gui.widgets.debug_monitor_dock import DebugMonitorDockWidget
 from gui.widgets.graph_widget import GraphWidget
@@ -529,6 +530,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_cmd_terminal)
         self.dock_cmd_terminal.hide()
 
+        self.problems_dock = ProblemsDockWidget(self)
+        self.addDockWidget(
+            Qt.DockWidgetArea.BottomDockWidgetArea, self.problems_dock)
+        self.problems_dock.hide()
+        self.problems_dock.goto_requested.connect(self._goto_problem)
+        self._connect_problems_editor_signals()
+
         self.ai_dock = AIDockWidget(self, theme_name=theme_name)
         self.ai_dock.run_agent_requested.connect(self._on_dock_run_agent)
         self.ai_dock.stop_agent_requested.connect(self.action_stop_agent)
@@ -609,6 +617,17 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         toolbar.addWidget(self.btn_toggle_cmd_terminal)
         self.dock_cmd_terminal.visibilityChanged.connect(
             self.btn_toggle_cmd_terminal.setChecked)
+
+        self.btn_toggle_problems = QPushButton("⚠")
+        self.btn_toggle_problems.setObjectName("dockToggleBtn")
+        self.btn_toggle_problems.setToolTip(tr("dock_problems"))
+        self.btn_toggle_problems.setFixedSize(26, 26)
+        self.btn_toggle_problems.setCheckable(True)
+        self.btn_toggle_problems.setChecked(False)
+        self.btn_toggle_problems.clicked.connect(self._toggle_problems_dock)
+        toolbar.addWidget(self.btn_toggle_problems)
+        self.problems_dock.visibilityChanged.connect(
+            self.btn_toggle_problems.setChecked)
 
         self.btn_toggle_ai = QPushButton("🧠")
         self.btn_toggle_ai.setObjectName("dockToggleBtn")
@@ -1078,6 +1097,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.btn_toggle_terminal.setToolTip(tr("dock_terminal"))
         self.dock_cmd_terminal.setWindowTitle(tr("dock_cmd_terminal"))
         self.btn_toggle_cmd_terminal.setToolTip(tr("dock_cmd_terminal"))
+        self.btn_toggle_problems.setToolTip(tr("dock_problems"))
+        self.problems_dock.retranslate_ui()
         self.btn_toggle_ai.setToolTip(tr("dock_ai"))
 
         self.ai_dock.retranslate_ui()
@@ -2527,6 +2548,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.dock_cmd_terminal.raise_()
             if not self.dock_cmd_terminal.is_running():
                 self.dock_cmd_terminal.start_shell()
+
+    def _toggle_problems_dock(self):
+        if self.problems_dock.isVisible():
+            self.problems_dock.hide()
+        else:
+            self.problems_dock.show()
+            self.problems_dock.raise_()
 
     def _toggle_debugger_dock(self):
         if self.dock_debugger.isVisible():

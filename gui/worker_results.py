@@ -48,10 +48,52 @@ class WorkerResultsMixin:
         return getattr(self, attr, None) if attr else None
 
     def _apply_variant_diagnostics(self, variant: str, diagnostics) -> None:
-        """Подсветка проблем компилятора в редакторе соответствующего варианта."""
+        """Подсветка проблем компилятора в редакторе соответствующего варианта
+        + те же диагностики в док «Проблемы»."""
+        diags = list(diagnostics or [])
         editor = self._variant_editor(variant)
         if editor is not None and hasattr(editor, "set_diagnostics"):
-            editor.set_diagnostics(list(diagnostics or []))
+            editor.set_diagnostics(diags)
+        dock = getattr(self, "problems_dock", None)
+        if dock is not None and hasattr(dock, "set_variant_diagnostics"):
+            dock.set_variant_diagnostics(str(variant or ""), diags)
+            if dock.diagnostics_count() > 0 and not dock.isVisible():
+                dock.show()
+                if dock.has_errors():
+                    dock.raise_()
+
+    def _goto_problem(self, variant: str, line: int) -> None:
+        """Переход из дока «Проблемы» к строке варианта."""
+        tab = self._VARIANT_TABS.get(str(variant or ""))
+        if tab:
+            self.ensure_main_page(tab)
+        editor = self._variant_editor(str(variant or ""))
+        if editor is not None:
+            editor.goto_line(int(line))
+            editor.setFocus()
+
+    _PROBLEM_EDITOR_VARIANTS = {
+        "cpp_editor": ("cpp",),
+        "cpp_strict_editor": ("strict",),
+        "cpp_heuristic_editor": ("heuristic",),
+        "merged_cpp_editor": ("merged",),
+        "c_skeleton_editor": ("c_skeleton",),
+        "pseudo_c_editor": ("pseudo",),
+        "arduino_editor": ("sketch",),
+    }
+
+    def _connect_problems_editor_signals(self) -> None:
+        """Правка текста редактора чистит его диагностики в доке «Проблемы»."""
+        dock = getattr(self, "problems_dock", None)
+        if dock is None:
+            return
+        for attr, variants in self._PROBLEM_EDITOR_VARIANTS.items():
+            editor = getattr(self, attr, None)
+            sig = getattr(editor, "diagnostics_cleared", None) if editor is not None else None
+            if sig is None:
+                continue
+            for variant in variants:
+                sig.connect(lambda _v=variant: dock.clear_variant(_v))
 
     def _show_build_all_dialog(self, report: dict) -> None:
         dlg = QDialog(self)

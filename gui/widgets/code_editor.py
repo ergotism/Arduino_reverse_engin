@@ -332,6 +332,7 @@ class CodeEditor(QPlainTextEdit):
     goto_requested = Signal(str)             # Ctrl+Click / F12 -> token
     overlay_shortcut_requested = Signal(str) # "N", ";", ":", "X", "P", "Enter"
     bookmark_toggled = Signal(int)           # 1-based line number
+    diagnostics_cleared = Signal()           # подсветка снята (текст изменился)
 
     def __init__(self, parent=None, theme_name: str = "dark", comment_prefix: str = "//"):
         super().__init__(parent)
@@ -423,6 +424,7 @@ class CodeEditor(QPlainTextEdit):
             self._diagnostics = {}
             self._update_extra_selections()
             self.line_number_area.update()
+            self.diagnostics_cleared.emit()
 
     def _on_text_changed_clear_diags(self) -> None:
         # Диагностики относятся к прежнему тексту; после правки они врут.

@@ -278,9 +278,55 @@ def test_editor_diagnostics_highlight_and_clear() -> None:
         [{"line": 1, "severity": "warning", "message": "w"}])
     assert editor._diagnostics == {0: "warning"}
     # Правка текста сбрасывает диагностики (они относились к прежнему тексту)
+    cleared: list[int] = []
+    editor.diagnostics_cleared.connect(lambda: cleared.append(1))
+    editor.set_diagnostics([{"line": 1, "severity": "error", "message": "x"}])
     editor.setPlainText("int a;\n")
     assert editor.diagnostics_count() == 0
+    assert cleared == [1]  # док «Проблемы» чистит вариант по этому сигналу
     editor.deleteLater()
+
+
+def test_problems_dock_lifecycle_and_goto() -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    try:
+        from PySide6.QtWidgets import QApplication
+        from gui.widgets.problems_dock import ProblemsDockWidget
+    except ImportError as exc:
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    dock = ProblemsDockWidget()
+    try:
+        assert dock.diagnostics_count() == 0 and not dock.has_errors()
+        dock.set_variant_diagnostics("strict", [
+            {"line": 5, "severity": "warning", "message": "w", "column": 2},
+            {"line": 3, "severity": "error", "message": "e", "column": 1},
+        ])
+        assert dock.diagnostics_count() == 2 and dock.has_errors()
+        assert dock.table.rowCount() == 2
+        # ошибки сортируются первыми
+        assert dock._items[0]["line"] == 3
+        # замена варианта пустым списком убирает его записи
+        dock.set_variant_diagnostics("strict", [])
+        assert dock.diagnostics_count() == 0
+        # sketch_ready нормализуется в sketch
+        dock.set_variant_diagnostics("sketch_ready", [
+            {"line": 7, "severity": "error", "message": "boom"}])
+        dock.set_variant_diagnostics("heuristic", [
+            {"line": 2, "severity": "note", "message": "n"}])
+        assert dock.diagnostics_count() == 2
+        dock.clear_variant("sketch")
+        assert dock.diagnostics_count() == 1
+        # goto испускается с вариантом и строкой выбранной записи
+        seen: list[tuple] = []
+        dock.goto_requested.connect(lambda v, ln: seen.append((v, ln)))
+        dock._activate_row(0)
+        assert seen == [("heuristic", 2)]
+        dock.clear_all()
+        assert dock.diagnostics_count() == 0
+    finally:
+        dock.deleteLater()
 
 
 def test_main_window_ide_tooling_wiring(tmp_path: Path) -> None:
@@ -300,6 +346,13 @@ def test_main_window_ide_tooling_wiring(tmp_path: Path) -> None:
             assert getattr(win, attr, None) is not None, attr
         assert win.dock_cmd_terminal is not None
         assert win.btn_toggle_cmd_terminal is not None
+        assert win.problems_dock is not None
+        assert win.btn_toggle_problems is not None
+        # диагностики варианта попадают и в редактор, и в док «Проблемы»
+        win._apply_variant_diagnostics("heuristic", [
+            {"line": 1, "severity": "error", "message": "boom"}])
+        assert win.problems_dock.diagnostics_count() == 1
+        win._goto_problem("heuristic", 1)  # открывает вкладку и ставит курсор
         # Без долгоживущих вкладок текущий вариант не определён → legacy cpp
         variant, _editor = win._current_variant_editor()
         assert variant is None
