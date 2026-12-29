@@ -18,7 +18,7 @@ PROGMEM-таблицы, тела), без Arduino-обёртки setup()/loop() 
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Optional
 
 from core.analysis.heuristic_cpp import build_heuristic_cpp
 from core.analysis.readable_cpp import readable_cpp_code

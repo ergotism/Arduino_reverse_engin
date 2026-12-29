@@ -24,7 +24,7 @@ import sys
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Iterable, Optional, Sequence
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 if str(ROOT_DIR) not in sys.path:
@@ -33,7 +33,7 @@ if str(ROOT_DIR) not in sys.path:
 from core.config_manager import config
 from core.cpp_compiler import check_cpp_safety, parse_gcc_diagnostics
 from core.hex_utils import load_intel_hex
-from core.mcu_profiles import ARDUINO_BOARD_PRESETS, board_fqbn
+from core.mcu_profiles import ARDUINO_BOARD_PRESETS, MCU_PROFILES, board_fqbn, get_board_preset
 from core.toolchain_finder import ToolchainPaths, find_tool
 
 ARDUINO_BUILD_INFO_SUFFIX = ".arduino.build.json"

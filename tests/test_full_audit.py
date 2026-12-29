@@ -19,12 +19,18 @@ if hasattr(sys.stdout, "reconfigure"):
 
 import ast
 import importlib
+import inspect
+import json
+import re
 import shutil
 import stat
+import subprocess
 import tempfile
-from dataclasses import dataclass
+import unittest
+from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+from unittest.mock import patch
 
 # Поиск корня проекта
 ROOT = Path(__file__).resolve()
@@ -289,6 +295,7 @@ def audit_project_and_readonly(work_dir: Path) -> None:
         os.chmod(ro_file, stat.S_IWRITE | stat.S_IREAD)
 
     try:
+        from core.project_manager import ProjectManager
         add("PASS", "project_manager", "ProjectManager импортирован корректно")
     except Exception as e:
         add("FAIL", "project_manager", "Ошибка импорта ProjectManager", str(e))
@@ -297,7 +304,7 @@ def audit_project_and_readonly(work_dir: Path) -> None:
 def audit_emulator_and_verifier(work_dir: Path) -> None:
     section("6. Проверка эмулятора (EmulatorEngine) и BehavioralVerifier")
     try:
-        from core.emulator.emulator_engine import StimulusSequence
+        from core.emulator.emulator_engine import EmulatorEngine, ExecutionResult, StimulusSequence
         from core.behavioral_verifier import BehavioralVerifier
     except Exception as e:
         add("FAIL", "emulator", "Ошибка импорта EmulatorEngine/BehavioralVerifier", str(e))
