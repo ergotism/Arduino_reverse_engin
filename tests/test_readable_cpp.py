@@ -114,13 +114,13 @@ def test_pipeline_writes_readable_c_skeleton(tmp_path):
     pipeline.run()
     kinds = {a.kind for a in pipeline.registry.artifacts.values()}
     assert KIND_C_SKELETON in kinds
-    skel = tmp_path / "reconstructed_src" / "sketch" / "demo" / "c_skeleton.c"
+    skel = tmp_path / "reconstructed_src" / "c_skeleton.c"
     assert skel.is_file()
     text = skel.read_text(encoding="utf-8")
     assert text.splitlines()[0] == C_SKELETON_MARKER
     _assert_readable(text)
     # strict.cpp/heuristic.cpp/merged.cpp в проекте — тоже readable
     for name in ("strict.cpp", "heuristic.cpp", "merged.cpp"):
-        written = (tmp_path / "reconstructed_src" / "sketch" / "demo" / name)
+        written = (tmp_path / "reconstructed_src" / name)
         assert written.is_file(), name
         _assert_readable(written.read_text(encoding="utf-8"))

@@ -52,7 +52,7 @@ SIMULIDE_RUNNER=/path/to/managed-simulide \
 SIMULIDE_TEST_CIRCUIT=./schema.sim1 \
 SIMULIDE_TEST_ORIGINAL_HEX=./original.hex \
 SIMULIDE_TEST_CANDIDATE_HEX=./build/demo.ino.hex \
-SIMULIDE_TEST_EVIDENCE=./reconstructed_src/sketch/demo/evidence.json \
+SIMULIDE_TEST_EVIDENCE=./reconstructed_src/evidence.json \
 python -m pytest tests/test_simulide_e2e.py -v
 ```
 

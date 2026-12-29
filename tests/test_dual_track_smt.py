@@ -266,7 +266,7 @@ def _run_pipeline(tmp_path, **kwargs):
 
 
 def _sketch_dir(tmp_path):
-    return tmp_path / "reconstructed_src" / "sketch" / "demo"
+    return tmp_path / "reconstructed_src"
 
 
 def test_pipeline_mode_strict_only(tmp_path):

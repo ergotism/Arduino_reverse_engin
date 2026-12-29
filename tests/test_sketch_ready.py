@@ -153,12 +153,12 @@ def test_pipeline_sketch_ready_stage_and_artifact(tmp_path):
     assert stages["sketch_ready"].status == "ok"
     kinds = {a.kind for a in pipeline.registry.artifacts.values()}
     assert KIND_SKETCH_READY in kinds
-    sketch_file = tmp_path / "reconstructed_src" / "sketch" / "demo" / "ready_sketch.cpp"
+    sketch_file = tmp_path / "reconstructed_src" / "ready_sketch.cpp"
     assert sketch_file.is_file()
     assert sketch_file.read_text(encoding="utf-8").splitlines()[0].startswith(
         f"// {LABEL_READY}:")
     # главный .ino каталога — готовый скетч, а не evidence-заглушка
-    ino_file = tmp_path / "reconstructed_src" / "sketch" / "demo" / "demo.ino"
+    ino_file = tmp_path / "reconstructed_src" / "demo.ino"
     assert ino_file.is_file()
     ino_text = ino_file.read_text(encoding="utf-8")
     assert ino_text.splitlines()[0].startswith(f"// {LABEL_READY}:")

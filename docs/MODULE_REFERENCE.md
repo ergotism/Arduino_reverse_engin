@@ -2930,6 +2930,10 @@ Reject a sketch HEX stale against edited sources, FQBN or original.
 
 Точный argv компиляции. Сетевых подкоманд здесь нет по построению.
 
+#### Метод `_stage_flat_sketch(root: Path, staging_parent: Path) -> tuple[Path | None, str | None]`
+
+Копия плоского каталога хранения в staging_parent/<имя>/ только с нужными сборке файлами (главный .ino + native.cpp); варианты кода и прочие файлы хранения в сборку скетча не попадают.
+
 #### Метод `validate_sketch_dir(sketch_dir: str | Path) -> str | None`
 
 arduino-cli требует `<dir>/<dir>.ino`; проверяем до запуска тулчейна.
@@ -2940,7 +2944,7 @@ arduino-cli требует `<dir>/<dir>.ino`; проверяем до запус
 
 Человекочитаемая подсказка вместо сырого stderr компилятора.
 
-#### Метод `compile_sketch(self, sketch_dir: str | Path, fqbn: str, output_dir: str | Path, *, libraries: Sequence[str | Path]=(), original_sha256: str | None=None, board_id: str='', build_path: str | Path | None=None, timeout: int=_COMPILE_TIMEOUT_SEC) -> dict`
+#### Метод `compile_sketch(self, sketch_dir: str | Path, fqbn: str, output_dir: str | Path, *, libraries: Sequence[str | Path]=(), original_sha256: str | None=None, board_id: str='', build_path: str | Path | None=None, staging_parent: str | Path | None=None, timeout: int=_COMPILE_TIMEOUT_SEC) -> dict`
 
 Собирает скетч офлайн; результат — HEX/ELF + манифест. Fail-closed при ошибках.
 
@@ -4349,11 +4353,19 @@ FQBN пресета для arduino-cli; None — ядро/плата не пок
 
 Проверяет имя проекта на path traversal и недопустимые символы ОС.
 
+### Функция `migrate_legacy_sketch_dirs(src_dir: Path) -> list[Path]`
+
+Плоская структура reconstructed_src: файлы из старых вложенных каталогов sketch/<имя>/ поднимаются прямо в reconstructed_src.
+
 ### Класс `ProjectManager`
 
 #### Метод `__init__(self, workspace_dir: str | Path)`
 
 #### Метод `_bind_project_dir(self, project_dir: Path) -> None`
+
+#### Метод `ensure_temp_dir(self) -> Path`
+
+Локальный временный каталог проекта: все временные данные проекта живут в <проект>/.tmp (без проекта — <workspace>/.tmp), а не в системном %TEMP%. Каталог создаётся при необходимости.
 
 #### Метод `notes_file(self) -> Path | None`
 
@@ -4427,11 +4439,11 @@ FQBN пресета для arduino-cli; None — ядро/плата не пок
 
 #### Метод `get_sketch_dir(self, project_name: str | None=None) -> Path | None`
 
-Каталог скетча `<проект>/reconstructed_src/sketch/<имя>/` (имя = имя .ino).
+Каталог скетча — сам reconstructed_src: плоская структура, вложенных папок внутри нет (имя скетча — только имя главного .ino).
 
 #### Метод `save_sketch(self, sketch_name: str, ino_code: str, native_cpp: str | None=None, evidence: Any=None) -> Path`
 
-Сохраняет `.ino` (+native.cpp/evidence.json) в отдельный каталог скетча.
+Сохраняет `.ino` (+native.cpp/evidence.json) плоско в reconstructed_src.
 
 #### Метод `get_artifact_registry_path(self) -> Path | None`
 
@@ -5203,7 +5215,7 @@ C-скелет: вся программа одним читаемым C-файл
 
 #### Метод `_project_sketch_dir(self) -> Path | None`
 
-Каталог скетча проекта (reconstructed_src/sketch/<name>) или None.
+Каталог скетча проекта (reconstructed_src, плоско) или None.
 
 #### Метод `_current_variant_editor(self)`
 
@@ -5328,6 +5340,10 @@ HEX-файл → страница HEX: инспектор бинарника п�
 ### Класс `MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QMainWindow)`
 
 #### Метод `__init__(self, toolchain: ToolchainPaths | None=None, workspace_dir: str | Path | None=None)`
+
+#### Метод `_point_tempdir(self) -> None`
+
+Весь временный след приложения — внутри проекта (.tmp), а не в системном %TEMP%: tempfile.tempdir виден всем воркерам процесса. Без открытого проекта — <workspace>/.tmp.
 
 #### Метод `_discover_toolchain(force_refresh: bool=False) -> ToolchainPaths`
 

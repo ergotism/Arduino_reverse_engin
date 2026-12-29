@@ -157,6 +157,31 @@ def test_sketch_dir_name_must_match_ino(fake_cli, tmp_path):
     assert not result["success"] and "wrong_name.ino" in result["error"]
 
 
+def test_flat_storage_compile_stages_named_sketch_dir(fake_cli, tmp_path):
+    import json as _json
+
+    root = tmp_path / "proj" / "reconstructed_src"
+    root.mkdir(parents=True)
+    (root / "demo.ino").write_text("void setup() {}\nvoid loop() {}\n", encoding="utf-8")
+    (root / "native.cpp").write_text("// native\n", encoding="utf-8")
+    (root / "strict.cpp").write_text("// вариант, в сборку скетча не входит\n", encoding="utf-8")
+    staging = tmp_path / "proj" / ".tmp" / "sketch-build"
+    compiler = ArduinoCliCompiler(custom_arduino_cli_path=fake_cli)
+    out = tmp_path / "out"
+    result = compiler.compile_sketch(root, "arduino:avr:uno", out,
+                                     board_id="uno_r3", staging_parent=staging)
+    assert result["success"], result
+    argv = _json.loads((out / "argv.json").read_text(encoding="utf-8"))
+    staged = staging / "demo"
+    assert Path(argv[-1]) == staged
+    assert sorted(p.name for p in staged.iterdir()) == ["demo.ino", "native.cpp"]
+    assert set(result["manifest"]["source_sha256"]) == {"demo.ino", "native.cpp"}
+    # плоское хранилище против манифеста: не stale, пока не тронули native.cpp
+    assert stale_sketch_reason(result["hex_path"], root, fqbn="arduino:avr:uno") is None
+    (root / "native.cpp").write_text("// изменился\n", encoding="utf-8")
+    assert "изменились после сборки" in stale_sketch_reason(result["hex_path"], root)
+
+
 # --- реестр артефактов -----------------------------------------------------------
 
 def test_registry_stale_and_verdicts(tmp_path):
@@ -390,7 +415,7 @@ def test_pipeline_sequential_report_and_artifacts(tmp_path):
     stages = [s.stage for s in report.stages]
     assert stages[:4] == ["ir_build", "pin_analysis", "evidence", "generate_sketch"]
     assert report.verdict == VERDICT_NOT_VERIFIED  # без SimulIDE PASS не обещаем
-    sketch_dir = tmp_path / "reconstructed_src" / "sketch" / "demo"
+    sketch_dir = tmp_path / "reconstructed_src"
     assert (sketch_dir / "demo.ino").is_file()
     assert (sketch_dir / "native.cpp").is_file()
     assert (sketch_dir / "evidence.json").is_file()
@@ -554,7 +579,7 @@ def test_gui_main_tabs_native_toggle_simavr_and_files(tmp_path):
 
         # дерево файлов: native.cpp — собственная файловая вкладка, json — документом
         proj = tmp_path / "proj"
-        sketch_dir = proj / "reconstructed_src" / "sketch" / "demo"
+        sketch_dir = proj / "reconstructed_src"
         sketch_dir.mkdir(parents=True)
         (sketch_dir / "native.cpp").write_text("// from disk native\n", encoding="utf-8")
         (sketch_dir / "evidence.json").write_text('{"k": 1}\n', encoding="utf-8")
@@ -664,6 +689,30 @@ def test_project_manager_artifact_dirs_and_notes(tmp_path):
     pm2 = ProjectManager(workspace_dir=tmp_path / "ws")
     pm2.open_project(proj)
     assert pm2.notes_file.read_text(encoding="utf-8") == "# мои заметки\n"
+
+
+def test_project_manager_flat_src_migration_and_temp_dir(tmp_path):
+    from core.project_manager import ProjectManager, migrate_legacy_sketch_dirs
+
+    pm = ProjectManager(workspace_dir=tmp_path / "ws")
+    proj = pm.create_project("Demo", "atmega328p")
+    # плоская структура: скетч пишется прямо в reconstructed_src, без вложенных папок
+    assert pm.get_sketch_dir("Demo") == proj / "reconstructed_src"
+    pm.save_sketch("Demo", "void setup(){}\n", native_cpp="// native\n")
+    assert (proj / "reconstructed_src" / "Demo.ino").is_file()
+    assert (proj / "reconstructed_src" / "native.cpp").is_file()
+    # временные данные проекта — в проектном .tmp, а не в системном %TEMP%
+    assert pm.temp_dir == proj / ".tmp" and pm.temp_dir.is_dir()
+    assert pm.ensure_temp_dir() == proj / ".tmp"
+    # старая структура поднимается плоско; конфликт по имени ничего не затирает
+    legacy = proj / "reconstructed_src" / "sketch" / "oldproj"
+    legacy.mkdir(parents=True)
+    (legacy / "strict.cpp").write_text("// old strict\n", encoding="utf-8")
+    (legacy / "native.cpp").write_text("// конфликт\n", encoding="utf-8")
+    remaining = migrate_legacy_sketch_dirs(proj / "reconstructed_src")
+    assert (proj / "reconstructed_src" / "strict.cpp").read_text(encoding="utf-8") == "// old strict\n"
+    assert remaining == [legacy]
+    assert (legacy / "native.cpp").is_file()
 
 
 def test_gui_file_driven_tabs_asm_strings_notes(tmp_path):
