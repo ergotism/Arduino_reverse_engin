@@ -101,6 +101,7 @@ HEX/ASM → round-trip ASM → IR → анализ пинов → evidence (пл
 - Строгий трек не переносит `.data`-инициализацию полностью: тела, зависящие от начальных значений SRAM, честно помечаются неполными.
 - SMT и хост-дифференциал не моделируют периферию и тайминги; наблюдаемое поведение целиком подтверждается только трассовым сравнением в симуляторе схемы или на железе.
 - Отладчик — пошаговая семантика заявленного подмножества инструкций (`avr_executor`), не cycle-accurate симулятор.
+- Экспериментальный сценарий `convey15` (исходный `.ino` в репозиторий не входит; сохранилась только историческая валидация измерений) на выбранном сценарии сохраняет timing FAIL по GPIO/UART окнам — это измерение одного кандидата на одном сценарии, а не вердикт о произвольном коде; подробности — в [валидации convey15](docs/CONVEY15_VALIDATION.md).
 
 ## Документация
 
@@ -112,7 +113,7 @@ HEX/ASM → round-trip ASM → IR → анализ пинов → evidence (пл
 - [План реформы](docs/REFORM_PLAN.md), [первоначальный план офлайн-скетчей и SimulIDE](ARDUINO_OFFLINE_SIMULIDE_PLAN.md) — история постановки задачи.
 - [Автоматизация SimulIDE](docs/SIMULIDE_AUTOMATION.md), [проверка скетча в SimulIDE](docs/simulide_sketch_verification.md), [живой e2e-прогон](docs/simulide_e2e_test.md).
 - [Детекторы API по регистрам](docs/arduino_api_detectors.md), [компиляторный каталог API](docs/arduino_api_catalog.md), [native lifter](docs/native_lifter.md).
-- [статус прежних пожеланий](docs/LEGACY_REQUESTS_STATUS.md), [архитектура](docs/ARCHITECTURE.md), [редактируемая схема планов](docs/MCU_RECONSTRUCTION_IDE_PLAN.drawio).
+- [Интерпретация измерений](docs/AVR_EVIDENCE_INTERPRETATION.md), [статус прежних пожеланий](docs/LEGACY_REQUESTS_STATUS.md), [архитектура](docs/ARCHITECTURE.md), [редактируемая схема планов](docs/MCU_RECONSTRUCTION_IDE_PLAN.drawio).
 - [Правила разработки](AGENTS.md).
 
 ## Разработка и CI
