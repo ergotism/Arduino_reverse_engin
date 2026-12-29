@@ -21,6 +21,7 @@ AVR и не доказательство эквивалентности — дл
 """
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -105,8 +106,61 @@ def _run_with_rusage(argv: list[str], *, timeout_s: float):
         "".join(chunks["out"]), "".join(chunks["err"]), rss
 
 
+def _host_compiler_candidates() -> list[Path]:
+    """Стандартные места установки MinGW-w64/MSYS2/Git вне PATH.
+
+    GUI-приложение нередко стартует без оболочки и не видит PATH, в который
+    пользователь добавил компилятор только в своём профиле/терминале.
+    """
+    dirs: list[Path] = []
+    if sys.platform == "win32":
+        pf = os.environ.get("ProgramFiles", r"C:\Program Files")
+        pfx = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
+        dirs += [
+            Path("C:/mingw64/bin"),
+            Path("C:/msys64/mingw64/bin"),
+            Path("C:/msys64/usr/bin"),
+            Path(pf) / "Git" / "mingw64" / "bin",
+            Path(pf) / "Git" / "usr" / "bin",
+            Path(pfx) / "Git" / "mingw64" / "bin",
+            Path(pfx) / "Git" / "usr" / "bin",
+            Path.home() / "scoop" / "apps" / "gcc" / "current" / "bin",
+        ]
+    elif sys.platform == "darwin":
+        dirs += [Path("/opt/homebrew/bin"), Path("/usr/local/bin")]
+    else:
+        dirs += [Path("/usr/bin"), Path("/usr/local/bin")]
+    return dirs
+
+
 def find_host_compiler() -> Optional[str]:
-    return shutil.which("g++") or shutil.which("c++") or shutil.which("clang++")
+    """Хост-компилятор для запуска вариантов на этом компьютере.
+
+    Порядок: PATH → ToolchainFinder (каталог тулчейна из настроек и
+    обнаруженные toolchain-каталоги) → стандартные места MinGW/MSYS2/Git.
+    avr-g++ из Arduino IDE сознательно не используется: он собирает код
+    для AVR, а хост-запуску нужен исполняемый для этой машины.
+    """
+    for name in ("g++", "c++", "clang++"):
+        found = shutil.which(name)
+        if found:
+            return found
+    try:
+        from core.toolchain_finder import ToolchainFinder
+
+        for name in ("g++", "c++", "clang++"):
+            found = ToolchainFinder.find_tool(name)
+            if found is not None:
+                return str(found)
+    except Exception:
+        pass  # поиск по настройкам — дополнение, не условие запуска
+    suffix = ".exe" if sys.platform == "win32" else ""
+    for directory in _host_compiler_candidates():
+        for name in ("g++", "c++", "clang++"):
+            candidate = directory / f"{name}{suffix}"
+            if candidate.is_file():
+                return str(candidate)
+    return None
 
 
 def detect_mode(source_text: str) -> str:
@@ -146,7 +200,12 @@ def run_variant_host(source_text: str, *, timeout_s: float = 5.0,
         return result
     compiler = find_host_compiler()
     if compiler is None:
-        result["error"] = "Хост-компилятор g++/c++/clang++ не найден в PATH."
+        result["error"] = (
+            "Хост-компилятор g++/c++/clang++ не найден (проверены PATH, каталог "
+            "тулчейна из настроек и стандартные места MinGW/MSYS2/Git). "
+            "avr-g++ из Arduino IDE не подходит: он собирает код для AVR, "
+            "а не исполняемый для этого компьютера. Установите MinGW-w64/MSYS2 "
+            "или укажите каталог с g++ в Настройки → Тулчейн.")
         return result
     mode = detect_mode(code)
     result["mode"] = mode

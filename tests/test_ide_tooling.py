@@ -700,3 +700,86 @@ def test_pyproject_metadata_and_requirements_in_sync() -> None:
         if line and not line.startswith("#"):
             req_names.add(re.split(r"[<>=!~ ]", line)[0].lower())
     assert dep_names == req_names
+
+
+# ------------------------------------------------- плата/FQBN и хост-компилятор
+
+def test_boards_with_fqbn_and_suggest() -> None:
+    from core.mcu_profiles import boards_with_fqbn, suggest_board_id_for_mcu
+
+    presets = boards_with_fqbn()
+    assert presets and all(fqbn for _bid, _name, fqbn in presets)
+    ids = {bid for bid, _n, _f in presets}
+    assert "uno_r3" in ids and "attiny85_16mhz" not in ids
+    assert suggest_board_id_for_mcu("atmega328p") == "uno_r3"
+    assert suggest_board_id_for_mcu("attiny85") is None  # пресет есть, FQBN нет
+    assert suggest_board_id_for_mcu(None) is None
+    assert suggest_board_id_for_mcu("no-such-mcu") is None
+
+
+def test_find_host_compiler_search_order(tmp_path: Path, monkeypatch) -> None:
+    """Хост-компилятор: PATH → каталог тулчейна из настроек (ToolchainFinder)
+    → стандартные места MinGW/MSYS2/Git; avr-g++ сюда не попадает."""
+    import core.host_runner as hr
+    from core.toolchain_finder import ToolchainFinder
+
+    monkeypatch.setattr(hr.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(
+        ToolchainFinder, "find_tool",
+        classmethod(lambda cls, _n, _d=None: None))
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    suffix = ".exe" if sys.platform == "win32" else ""
+    (bindir / f"g++{suffix}").write_text("", encoding="utf-8")
+    monkeypatch.setattr(hr, "_host_compiler_candidates", lambda: [bindir])
+    found = hr.find_host_compiler()
+    assert found is not None and Path(found).name == f"g++{suffix}"
+    # PATH выигрывает у стандартных мест
+    monkeypatch.setattr(
+        hr.shutil, "which",
+        lambda name: "/from/path/g++" if name == "g++" else None)
+    assert hr.find_host_compiler() == "/from/path/g++"
+    # каталог тулчейна из настроек — второй после PATH
+    monkeypatch.setattr(hr.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(
+        ToolchainFinder, "find_tool",
+        classmethod(lambda cls, name, _d=None:
+                    Path("/settings/bin/g++") if name == "g++" else None))
+    assert hr.find_host_compiler() == str(Path("/settings/bin/g++"))
+
+
+def test_ensure_board_fqbn_offscreen(tmp_path: Path, monkeypatch) -> None:
+    """Без выбранной платы _ensure_board_fqbn: prompt=False → None; диалог
+    (подменён) применяет пресет в current_board_id, ручной FQBN — в настройки."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+        from gui.main_window import MainWindow
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    from core.config_manager import config as app_config
+
+    store: dict = {}
+    monkeypatch.setattr(
+        app_config, "get", lambda key, default=None: store.get(key, default))
+    monkeypatch.setattr(
+        app_config, "set", lambda key, value: store.__setitem__(key, value) or True)
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        win.current_board_id = None
+        assert win._ensure_board_fqbn(prompt=False) is None
+        win._pick_board_fqbn = lambda: ("uno_r3", "arduino:avr:uno")  # type: ignore[method-assign]
+        assert win._ensure_board_fqbn() == "arduino:avr:uno"
+        assert win.current_board_id == "uno_r3"
+        assert win._ensure_board_fqbn(prompt=False) == "arduino:avr:uno"
+        # Ручной FQBN: платы нет, значение — из настроек приложения
+        win.current_board_id = None
+        win._pick_board_fqbn = lambda: (None, "arduino:avr:customboard")  # type: ignore[method-assign]
+        assert win._ensure_board_fqbn() == "arduino:avr:customboard"
+        assert store.get("arduino_custom_fqbn") == "arduino:avr:customboard"
+        win._pick_board_fqbn = lambda: None  # type: ignore[method-assign]
+        assert win._ensure_board_fqbn(prompt=False) == "arduino:avr:customboard"
+    finally:
+        win.close()
+        win.deleteLater()
