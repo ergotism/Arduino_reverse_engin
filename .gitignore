@@ -4,6 +4,11 @@ settings.json
 .env
 .env.*
 
+# Настройки приложения и локально установленные инструменты живут в папке
+# приложения (config/, tools/rizin/), а не в репозитории
+/config/
+/tools/rizin/
+
 # Python
 __pycache__/
 *.py[cod]
