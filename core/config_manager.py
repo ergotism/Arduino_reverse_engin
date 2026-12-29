@@ -2,6 +2,7 @@
 import json
 import logging
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -60,8 +61,8 @@ _THEME_ALIASES = {
 }
 
 
-def get_default_config_dir() -> Path:
-    """Возвращает каталог пользовательских настроек ОС (вне папки репозитория)."""
+def _os_config_dir() -> Path:
+    """Исторический каталог настроек в профиле пользователя ОС."""
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA")
         if appdata:
@@ -75,8 +76,8 @@ def get_default_config_dir() -> Path:
     return Path.home() / ".config" / "mcu-reconstruction-ide"
 
 
-def get_default_tools_dir() -> Path:
-    """Возвращает каталог локально установленных внешних утилит (Rizin/rz-ghidra и др.)."""
+def _os_tools_dir() -> Path:
+    """Исторический каталог локальных утилит в профиле пользователя ОС."""
     if sys.platform == "win32":
         local_app = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
         if local_app:
@@ -90,6 +91,60 @@ def get_default_tools_dir() -> Path:
     return Path.home() / ".local" / "share" / "mcu-reconstruction-ide" / "tools"
 
 
+def _writable_app_dir(path: Path) -> bool:
+    """Можно ли писать в каталог внутри папки приложения (портативный режим)."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        return os.access(path, os.W_OK)
+    except OSError:
+        return False
+
+
+def get_default_config_dir() -> Path:
+    """Каталог настроек: <папка приложения>/config (портативно).
+
+    Переопределение: MCU_IDE_CONFIG_DIR. Если папка приложения недоступна
+    для записи (установка в Program Files), откат к каталогу ОС.
+    """
+    override = os.environ.get("MCU_IDE_CONFIG_DIR")
+    if override:
+        return Path(override)
+    local = ROOT_DIR / "config"
+    if _writable_app_dir(local):
+        return local
+    return _os_config_dir()
+
+
+def get_default_tools_dir() -> Path:
+    """Каталог локально установленных утилит: <папка приложения>/tools.
+
+    Переопределение: MCU_IDE_TOOLS_DIR. Ранее установленный в ОС-профиль
+    rizin при первом обращении переносится в папку приложения автоматически.
+    """
+    override = os.environ.get("MCU_IDE_TOOLS_DIR")
+    if override:
+        local = Path(override)
+    else:
+        candidate = ROOT_DIR / "tools"
+        local = candidate if _writable_app_dir(candidate) else _os_tools_dir()
+    _migrate_legacy_rizin(local)
+    return local
+
+
+def _migrate_legacy_rizin(local_tools: Path) -> None:
+    """Однократно переносит ранее установленный rizin из ОС-каталога в папку приложения."""
+    try:
+        old = _os_tools_dir() / "rizin"
+        new = local_tools / "rizin"
+        if old == new or not old.is_dir() or new.exists():
+            return
+        local_tools.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(old), str(new))
+        logger.warning("Rizin перенесён из %s в %s", old, new)
+    except (OSError, shutil.Error):
+        logger.warning("Не удалось перенести rizin из ОС-каталога.", exc_info=True)
+
+
 class ConfigManager:
     def __init__(self, config_path: Path | None = None):
         self._explicit_path = config_path is not None
@@ -101,8 +156,37 @@ class ConfigManager:
         self.settings = DEFAULT_SETTINGS.copy()
         self.load()
 
+    def _migrate_os_settings(self) -> None:
+        """Первый запуск после переноса настроек в папку приложения: файл из
+        пользовательского каталога ОС перемещается (не копируется — API-ключи
+        не должны жить в двух местах одновременно)."""
+        old = _os_config_dir() / "settings.json"
+        if old == self.config_path or not old.is_file() or self.config_path.is_file():
+            return
+        try:
+            self.config_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(old), str(self.config_path))
+            logger.warning("Настройки перенесены из %s в %s", old, self.config_path)
+        except OSError as exc:
+            logger.warning("Не удалось перенести настройки из %s: %s", old, exc)
+
+    def _rewrite_migrated_paths(self) -> None:
+        """Пути инструментов в настройках со старыми ОС-префиксами переписываются
+        на новые каталоги в папке приложения."""
+        pairs = ((str(_os_tools_dir()), str(get_default_tools_dir())),
+                 (str(_os_config_dir()), str(get_default_config_dir())))
+        for key, value in self.settings.items():
+            if not isinstance(value, str):
+                continue
+            for old_root, new_root in pairs:
+                if old_root != new_root and value.startswith(old_root):
+                    self.settings[key] = new_root + value[len(old_root):]
+                    break
+
     def load(self) -> None:
         source_path = self.config_path
+        if not self._explicit_path and not source_path.exists():
+            self._migrate_os_settings()
         if not source_path.exists() and not self._explicit_path and LEGACY_CONFIG_PATH.exists():
             source_path = LEGACY_CONFIG_PATH
             logger.warning(
@@ -134,6 +218,8 @@ class ConfigManager:
         theme = self.settings.get("theme")
         if isinstance(theme, str) and theme in _THEME_ALIASES:
             self.settings["theme"] = _THEME_ALIASES[theme]
+        if not self._explicit_path:
+            self._rewrite_migrated_paths()
 
     def save(self) -> bool:
         """Атомарно сохраняет настройки с ограниченными правами (0o600 на POSIX)."""

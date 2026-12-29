@@ -138,6 +138,51 @@ class TestConfigManagerSecurity(unittest.TestCase):
         cm4 = ConfigManager(config_path=cfg_file)
         self.assertEqual(cm4.get("theme"), "dark")
 
+    def test_default_dirs_are_portable_in_app_folder(self):
+        from core import config_manager as cm_mod
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MCU_IDE_")}
+        with patch.dict(os.environ, env, clear=True):
+            self.assertEqual(cm_mod.get_default_config_dir(), cm_mod.ROOT_DIR / "config")
+            self.assertEqual(cm_mod.get_default_tools_dir(), cm_mod.ROOT_DIR / "tools")
+
+    def test_os_settings_migrated_into_app_config(self):
+        from core import config_manager as cm_mod
+
+        old_cfg = self.tmp / "osconfig"
+        old_cfg.mkdir(parents=True)
+        old_tools = self.tmp / "ostools"
+        new_cfg = self.tmp / "newconfig"
+        new_tools = self.tmp / "newtools"
+        (old_cfg / "settings.json").write_text(json.dumps({
+            "theme": "midnight_blue",
+            "custom_rizin_path": str(old_tools / "rizin" / "bin" / "rz-bin"),
+        }), encoding="utf-8")
+        env = {"MCU_IDE_CONFIG_DIR": str(new_cfg), "MCU_IDE_TOOLS_DIR": str(new_tools)}
+        with patch.dict(os.environ, env), \
+                patch.object(cm_mod, "_os_config_dir", return_value=old_cfg), \
+                patch.object(cm_mod, "_os_tools_dir", return_value=old_tools):
+            cm = ConfigManager()
+        # файл перемещён (не скопирован) и загружен из нового места
+        self.assertFalse((old_cfg / "settings.json").exists())
+        self.assertTrue((new_cfg / "settings.json").is_file())
+        self.assertEqual(cm.get("theme"), "midnight_blue")
+        # сохранённый путь к инструменту переписан на новый каталог
+        self.assertEqual(cm.get("custom_rizin_path"), str(new_tools / "rizin" / "bin" / "rz-bin"))
+
+    def test_legacy_rizin_migrated_into_app_tools(self):
+        from core import config_manager as cm_mod
+
+        old_tools = self.tmp / "ostools"
+        (old_tools / "rizin" / "bin").mkdir(parents=True)
+        (old_tools / "rizin" / "bin" / "rz-bin").write_text("fake", encoding="utf-8")
+        new_tools = self.tmp / "newtools"
+        with patch.dict(os.environ, {"MCU_IDE_TOOLS_DIR": str(new_tools)}), \
+                patch.object(cm_mod, "_os_tools_dir", return_value=old_tools):
+            self.assertEqual(cm_mod.get_default_tools_dir(), new_tools)
+        self.assertTrue((new_tools / "rizin" / "bin" / "rz-bin").is_file())
+        self.assertFalse((old_tools / "rizin").exists())
+
 
 class TestHexAndBinaryVerifier(unittest.TestCase):
     def setUp(self):
