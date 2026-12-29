@@ -103,16 +103,23 @@ def dependency_report(sources: dict[str, str], *,
             "avr_objcopy": str(toolchain.avr_objcopy) if getattr(toolchain, "avr_objcopy", None) else None,
             "avr_objdump": str(toolchain.avr_objdump) if getattr(toolchain, "avr_objdump", None) else None,
             "arduino_cli": str(toolchain.arduino_cli) if getattr(toolchain, "arduino_cli", None) else None,
+            "arduino_ide_dir": str(toolchain.arduino_ide_dir)
+            if getattr(toolchain, "arduino_ide_dir", None) else None,
+            "arduino15_dir": str(toolchain.arduino15_dir)
+            if getattr(toolchain, "arduino15_dir", None) else None,
         }
     else:
-        from core.toolchain_finder import find_tool
+        from core.toolchain_finder import ToolchainFinder
 
+        found = ToolchainFinder.find_all_tools()
         tools = {
-            "avr_gcc": str(find_tool("avr-gcc")) if find_tool("avr-gcc") else None,
-            "avr_gpp": str(find_tool("avr-g++")) if find_tool("avr-g++") else None,
-            "avr_objcopy": str(find_tool("avr-objcopy")) if find_tool("avr-objcopy") else None,
-            "avr_objdump": str(find_tool("avr-objdump")) if find_tool("avr-objdump") else None,
-            "arduino_cli": str(find_tool("arduino-cli")) if find_tool("arduino-cli") else None,
+            "avr_gcc": str(found.avr_gcc) if found.avr_gcc else None,
+            "avr_gpp": str(found.avr_gpp) if found.avr_gpp else None,
+            "avr_objcopy": str(found.avr_objcopy) if found.avr_objcopy else None,
+            "avr_objdump": str(found.avr_objdump) if found.avr_objdump else None,
+            "arduino_cli": str(found.arduino_cli) if found.arduino_cli else None,
+            "arduino_ide_dir": str(found.arduino_ide_dir) if found.arduino_ide_dir else None,
+            "arduino15_dir": str(found.arduino15_dir) if found.arduino15_dir else None,
         }
 
     if not fqbn and board_id:
@@ -143,6 +150,9 @@ def dependency_report(sources: dict[str, str], *,
     if not tools.get("avr_gpp") and not tools.get("avr_gcc"):
         notes.append("AVR-компилятор не найден: cpp-варианты в HEX не собрать "
                      "(нужен avr-g++/avr-gcc или arduino-cli с ядром arduino:avr).")
+    if not tools.get("arduino_cli"):
+        notes.append("arduino-cli не найден: встроенный CLI ищется автоматически в установке "
+                     "Arduino IDE 2.x; если IDE нет — укажите путь в Настройках → Тулчейн.")
     if fqbn and arduino_info.get("core_installed") is False:
         notes.append(f"Ядро для {fqbn} не установлено в arduino-cli; "
                      "скетч-вариант получить нельзя до установки ядра (офлайн: из локального бандла).")

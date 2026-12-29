@@ -42,6 +42,10 @@ class DependenciesDialog(QDialog):
         details.append(tr("dep_toolchains_title"))
         for name in ("avr_gcc", "avr_gpp", "avr_objcopy", "avr_objdump", "arduino_cli"):
             details.append(f"  {name}: {tools.get(name) or tr('dep_not_found')}")
+        details.append(
+            f"  Arduino IDE: {tools.get('arduino_ide_dir') or tr('dep_not_found')}")
+        details.append(
+            f"  Arduino15: {tools.get('arduino15_dir') or tr('dep_not_found')}")
         arduino = report.get("arduino", {}) or {}
         if arduino.get("fqbn"):
             details.append(

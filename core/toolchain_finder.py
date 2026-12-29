@@ -1,17 +1,20 @@
 """
 Модуль автообнаружения кросс-компиляторов и утилит AVR Toolchain (avr-gcc, avr-as, avr-objdump, avrdude, simavr).
 Ищет утилиты в системном PATH, каталогах Arduino15 (Windows/Linux/macOS), PlatformIO, WinAVR
-и пользовательских путях. Результаты кэшируются в памяти; каталоги сканируются один раз за вызов.
+и пользовательских путях. Дополнительно находит установку Arduino IDE 2.x (реестр Windows,
+стандартные каталоги ОС, ARDUINO_IDE_DIR): встроенный arduino-cli из её ресурсов и каталог
+данных Arduino15, куда Boards Manager ставит avr-gcc/avrdude. Результаты кэшируются в памяти.
 """
 
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 _root = Path(__file__).resolve()
 while _root.parent != _root:
@@ -37,6 +40,11 @@ class ToolchainPaths:
     avrdude_conf: Optional[Path] = None
     simavr: Optional[Path] = None
     arduino_cli: Optional[Path] = None
+    # Диагностика установки Arduino IDE 2.x: корень установки, откуда взят
+    # встроенный arduino-cli (или первый найденный), и каталог данных Arduino15,
+    # откуда берутся avr-gcc/avrdude из Boards Manager.
+    arduino_ide_dir: Optional[Path] = None
+    arduino15_dir: Optional[Path] = None
 
     def is_avr_complete(self) -> bool:
         """Проверка наличия минимального набора для дизассемблирования и сборки."""
@@ -85,32 +93,228 @@ def _dedupe_dirs(dirs: List[Path]) -> List[Path]:
     return unique
 
 
+def _platform_key(platform: Optional[str] = None) -> str:
+    if platform:
+        return platform
+    if os.name == "nt":
+        return "windows"
+    if sys.platform == "darwin":
+        return "darwin"
+    return "linux"
+
+
+def _natural_key(path: Union[str, Path]) -> Tuple[object, ...]:
+    """Ключ сортировки версий: arduino10 > arduino9, а не наоборот (лексикографически)."""
+    parts = re.split(r"(\d+)", str(path).lower())
+    return tuple(int(p) if p.isdigit() else p for p in parts)
+
+
+def _ide_root_candidates(
+    platform: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+    home: Optional[Path] = None,
+) -> List[Path]:
+    """Кандидаты корней установки Arduino IDE 2.x (без проверки существования).
+
+    Порядок: явный ARDUINO_IDE_DIR в окружении, затем стандартные места ОС.
+    На Windows реестр (InstallLocation) добавляется вызывающим кодом первым.
+    """
+    plat = _platform_key(platform)
+    environ = os.environ if env is None else env
+    home_dir = Path.home() if home is None else Path(home)
+    roots: List[Path] = []
+    override = (environ.get("ARDUINO_IDE_DIR") or "").strip()
+    if override:
+        roots.append(Path(override).expanduser())
+    if plat == "windows":
+        for var in ("ProgramFiles", "ProgramFiles(x86)"):
+            base = (environ.get(var) or "").strip()
+            if base:
+                roots.append(Path(base) / "Arduino IDE")
+        local_appdata = (environ.get("LOCALAPPDATA") or "").strip()
+        if local_appdata:
+            roots.append(Path(local_appdata) / "Programs" / "Arduino IDE")
+            roots.append(Path(local_appdata) / "Arduino IDE")
+    elif plat == "darwin":
+        roots.append(Path("/Applications/Arduino IDE.app"))
+        roots.append(home_dir / "Applications" / "Arduino IDE.app")
+    else:
+        roots.append(Path("/opt/Arduino IDE"))
+        roots.append(Path("/opt/arduino-ide"))
+        roots.append(Path("/usr/share/arduino-ide"))
+        roots.append(home_dir / ".local" / "share" / "Arduino IDE")
+    return roots
+
+
+def _arduino15_candidates(
+    platform: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
+    home: Optional[Path] = None,
+) -> List[Path]:
+    """Кандидаты каталога данных Arduino15 (куда Boards Manager ставит тулчейны)."""
+    plat = _platform_key(platform)
+    environ = os.environ if env is None else env
+    home_dir = Path.home() if home is None else Path(home)
+    roots: List[Path] = []
+    data_dir = (environ.get("ARDUINO_DIRECTORIES_DATA") or "").strip()
+    if data_dir:
+        roots.append(Path(data_dir).expanduser())
+    if plat == "windows":
+        local_appdata = (environ.get("LOCALAPPDATA") or "").strip()
+        if local_appdata:
+            roots.append(Path(local_appdata) / "Arduino15")
+        user_profile = (environ.get("USERPROFILE") or "").strip()
+        if user_profile:
+            roots.append(Path(user_profile) / "AppData" / "Local" / "Arduino15")
+            roots.append(Path(user_profile) / ".arduino15")
+    elif plat == "darwin":
+        roots.append(home_dir / "Library" / "Arduino15")
+        roots.append(home_dir / ".arduino15")
+    else:
+        roots.append(home_dir / ".arduino15")
+        xdg_data = (environ.get("XDG_DATA_HOME") or "").strip()
+        if xdg_data:
+            roots.append(Path(xdg_data) / "Arduino15")
+    return roots
+
+
+def _bundled_cli_relpaths(platform: Optional[str] = None) -> List[Path]:
+    """Относительные пути встроенного arduino-cli внутри установки IDE 2.x."""
+    plat = _platform_key(platform)
+    exe = "arduino-cli.exe" if plat == "windows" else "arduino-cli"
+    rel = Path("resources") / "app" / "lib" / "backend" / "resources" / exe
+    if plat == "darwin":
+        return [
+            Path("Contents") / "Resources" / "app" / "lib" / "backend" / "resources" / exe,
+            rel,
+            Path(exe),
+        ]
+    return [rel, Path("resources") / exe, Path(exe)]
+
+
+def _find_bundled_arduino_cli(
+    roots: Sequence[Path], platform: Optional[str] = None
+) -> Optional[Path]:
+    """arduino-cli из ресурсов установки Arduino IDE (если IDE установлена)."""
+    for root in roots:
+        for rel in _bundled_cli_relpaths(platform):
+            candidate = Path(root) / rel
+            if _is_executable_file(candidate):
+                return candidate.resolve()
+    return None
+
+
+def _windows_registry_ide_roots() -> List[Path]:
+    """InstallLocation/DisplayIcon установки «Arduino IDE» из реестра Windows."""
+    if os.name != "nt":
+        return []
+    try:
+        import winreg
+    except ImportError:
+        return []
+    roots: List[Path] = []
+    subpaths = (
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+    )
+    for hive in (winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER):
+        for subpath in subpaths:
+            try:
+                key = winreg.OpenKey(hive, subpath)
+            except OSError:
+                continue
+            try:
+                index = 0
+                while True:
+                    try:
+                        sub_name = winreg.EnumKey(key, index)
+                    except OSError:
+                        break
+                    index += 1
+                    try:
+                        sub_key = winreg.OpenKey(key, sub_name)
+                    except OSError:
+                        continue
+                    try:
+                        try:
+                            display_name, _ = winreg.QueryValueEx(sub_key, "DisplayName")
+                        except OSError:
+                            continue
+                        if str(display_name).strip().lower() != "arduino ide":
+                            continue
+                        for value_name in ("InstallLocation", "DisplayIcon"):
+                            try:
+                                raw_value, _ = winreg.QueryValueEx(sub_key, value_name)
+                            except OSError:
+                                continue
+                            candidate = Path(str(raw_value).strip().strip('"'))
+                            if candidate.is_file() and candidate.suffix.lower() == ".exe":
+                                candidate = candidate.parent
+                            if str(candidate):
+                                roots.append(candidate)
+                    finally:
+                        winreg.CloseKey(sub_key)
+            finally:
+                winreg.CloseKey(key)
+    return roots
+
+
+_IDE_DISCOVERY_CACHE: Dict[str, List[Path]] = {}
+
+
+def _discover_ide_roots() -> List[Path]:
+    """Существующие корни установки Arduino IDE: реестр (Windows) + стандарты ОС."""
+    if "roots" in _IDE_DISCOVERY_CACHE:
+        return list(_IDE_DISCOVERY_CACHE["roots"])
+    candidates: List[Path] = []
+    if _platform_key() == "windows":
+        candidates.extend(_windows_registry_ide_roots())
+    candidates.extend(_ide_root_candidates())
+    existing = [p for p in _dedupe_dirs(candidates)]
+    _IDE_DISCOVERY_CACHE["roots"] = existing
+    return list(existing)
+
+
+def _discover_arduino15_roots(ide_roots: Optional[List[Path]] = None) -> List[Path]:
+    """Существующие каталоги Arduino15 + portable-каталог установки IDE."""
+    candidates = list(_arduino15_candidates())
+    for root in ide_roots if ide_roots is not None else _discover_ide_roots():
+        candidates.append(Path(root) / "portable")
+    return _dedupe_dirs(candidates)
+
+
 def _get_extra_search_dirs(custom_bin_dir: Optional[Union[str, Path]] = None) -> List[Path]:
-    """Формирует дедуплицированный список каталогов поиска (Arduino15, PlatformIO, WinAVR)."""
+    """Формирует дедуплицированный список каталогов поиска (Arduino15, PlatformIO, WinAVR).
+
+    Arduino15-тулчейны (avr-gcc/avrdude из Boards Manager) ищутся во всех
+    обнаруженных корнях данных, включая portable-режим установки IDE;
+    версии сортируются по-натуральному (arduino10 новее arduino9).
+    """
     extra_dirs: List[Path] = []
 
     if custom_bin_dir:
         extra_dirs.append(Path(custom_bin_dir).expanduser())
 
-    if os.name == "nt":
-        local_appdata = os.environ.get("LOCALAPPDATA", "")
-        if local_appdata:
-            arduino_pkg = Path(local_appdata) / "Arduino15" / "packages"
-            if arduino_pkg.is_dir():
-                for pattern in (
-                    "*/tools/avr-gcc/*/bin",
-                    "*/tools/avrdude/*/bin",
-                    "*/avr/bin",
-                ):
-                    extra_dirs.extend(sorted(arduino_pkg.glob(pattern), reverse=True))
+    for arduino15_root in _discover_arduino15_roots():
+        arduino_pkg = arduino15_root / "packages"
+        if arduino_pkg.is_dir():
+            for pattern in (
+                "*/tools/avr-gcc/*/bin",
+                "*/tools/avrdude/*/bin",
+                "*/avr/bin",
+            ):
+                extra_dirs.extend(
+                    sorted(arduino_pkg.glob(pattern), key=_natural_key, reverse=True))
 
+    home = Path.home()
+    if sys.platform == "darwin":
+        extra_dirs.extend([Path("/opt/homebrew/bin"), Path("/usr/local/bin")])
+
+    pio_candidates = [home / ".platformio" / "packages"]
+    if os.name == "nt":
         user_profile = os.environ.get("USERPROFILE", "")
         if user_profile:
-            pio_pkg = Path(user_profile) / ".platformio" / "packages"
-            if pio_pkg.is_dir():
-                for pattern in ("toolchain-atmelavr*/bin", "tool-avrdude*/bin"):
-                    extra_dirs.extend(sorted(pio_pkg.glob(pattern), reverse=True))
-
+            pio_candidates.append(Path(user_profile) / ".platformio" / "packages")
         prog_files_x86 = os.environ.get("ProgramFiles(x86)", "C:\\Program Files (x86)")
         prog_files = os.environ.get("ProgramFiles", "C:\\Program Files")
         extra_dirs.extend([
@@ -118,26 +322,11 @@ def _get_extra_search_dirs(custom_bin_dir: Optional[Union[str, Path]] = None) ->
             Path(prog_files_x86) / "Arduino" / "hardware" / "tools" / "avr" / "bin",
             Path(prog_files) / "Arduino" / "hardware" / "tools" / "avr" / "bin",
         ])
-    else:
-        home = Path.home()
-        arduino_roots = [home / ".arduino15" / "packages"]
-        if sys.platform == "darwin":
-            arduino_roots.insert(0, home / "Library" / "Arduino15" / "packages")
-            extra_dirs.extend([Path("/opt/homebrew/bin"), Path("/usr/local/bin")])
-
-        for arduino_pkg in arduino_roots:
-            if arduino_pkg.is_dir():
-                for pattern in (
-                    "*/tools/avr-gcc/*/bin",
-                    "*/tools/avrdude/*/bin",
-                    "*/avr/bin",
-                ):
-                    extra_dirs.extend(sorted(arduino_pkg.glob(pattern), reverse=True))
-
-        pio_pkg = home / ".platformio" / "packages"
+    for pio_pkg in pio_candidates:
         if pio_pkg.is_dir():
             for pattern in ("toolchain-atmelavr*/bin", "tool-avrdude*/bin"):
-                extra_dirs.extend(sorted(pio_pkg.glob(pattern), reverse=True))
+                extra_dirs.extend(
+                    sorted(pio_pkg.glob(pattern), key=_natural_key, reverse=True))
 
     return _dedupe_dirs(extra_dirs)
 
@@ -195,7 +384,11 @@ def _find_tool_in_dirs(
 
 
 def find_tool(tool_name: str, custom_bin_dir: Optional[Union[str, Path]] = None) -> Optional[Path]:
-    """Ищет конкретную утилиту по имени (например, 'avr-gcc', 'avrdude')."""
+    """Ищет конкретную утилиту по имени (например, 'avr-gcc', 'avrdude').
+
+    Для arduino-cli последним fallback идёт встроенный бинарник установки
+    Arduino IDE 2.x (он не обязан быть в PATH).
+    """
     binary_name = _binary_filename(tool_name)
 
     if custom_bin_dir:
@@ -214,6 +407,9 @@ def find_tool(tool_name: str, custom_bin_dir: Optional[Union[str, Path]] = None)
         if _is_executable_file(candidate):
             return candidate.resolve()
 
+    if tool_name.lower().startswith("arduino-cli"):
+        return _find_bundled_arduino_cli(_discover_ide_roots())
+
     return None
 
 
@@ -224,6 +420,7 @@ class ToolchainFinder:
     def clear_cache(cls) -> None:
         """Сбрасывает кэш обнаруженных утилит."""
         _TOOLS_CACHE.clear()
+        _IDE_DISCOVERY_CACHE.clear()
 
     @classmethod
     def find_tool(cls, tool_name: str, custom_bin_dir: Optional[Union[str, Path]] = None) -> Optional[Path]:
@@ -270,6 +467,25 @@ class ToolchainFinder:
             _resolve_custom_executable("arduino-cli", custom_arduino_cli_path)
             or _find_tool_in_dirs("arduino-cli", custom_bin_dir, extra_dirs)
         )
+
+        # Arduino IDE 2.x: встроенный arduino-cli в ресурсах установки +
+        # диагностика корней (IDE и Arduino15) для диалогов зависимостей.
+        ide_roots = _discover_ide_roots()
+        if paths.arduino_cli is None:
+            paths.arduino_cli = _find_bundled_arduino_cli(ide_roots)
+        if paths.arduino_cli is not None:
+            for ide_root in ide_roots:
+                try:
+                    paths.arduino_cli.resolve().relative_to(ide_root.resolve())
+                except (OSError, ValueError):
+                    continue
+                paths.arduino_ide_dir = ide_root
+                break
+        if paths.arduino_ide_dir is None and ide_roots:
+            paths.arduino_ide_dir = ide_roots[0]
+        arduino15_roots = _discover_arduino15_roots(ide_roots)
+        if arduino15_roots:
+            paths.arduino15_dir = arduino15_roots[0]
 
         if paths.avrdude:
             parent_dir = paths.avrdude.parent
