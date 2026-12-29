@@ -53,7 +53,7 @@ def test_variant_build_forwards_temp_root(tmp_path: Path) -> None:
 
     sketch = tmp_path / "sketch"
     sketch.mkdir()
-    (sketch / "strict.cpp").write_text("int main(){return 0;}\n", encoding="utf-8")
+    (sketch / "native.cpp").write_text("int main(){return 0;}\n", encoding="utf-8")
     seen: dict = {}
 
     class FakeCompiler:

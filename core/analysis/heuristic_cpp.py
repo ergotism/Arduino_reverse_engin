@@ -166,7 +166,7 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
                 program, entry, names[entry], translit_ctx, reason=reason_text)
             if block is not None:
                 # Снять флаговую бухгалтерию транслитерации в источнике:
-                # heuristic.cpp читается человеком и идёт в merged/скетч.
+                # результат читается человеком и идёт во внутренние тела представлений.
                 # У ISR push/pop не трогаем — их сворачивает _fold_isr_frame.
                 block = cleanup_translit_lines(
                     block, drop_temp_decls=False, drop_sem_stack=not is_isr)

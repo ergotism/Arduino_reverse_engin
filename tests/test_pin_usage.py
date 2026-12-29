@@ -187,7 +187,7 @@ def test_cpp_from_ir_gets_the_pin_list_without_asking_twice(window):
     window.action_generate_cpp_from_ir()
     assert not window.act_m_list_pins.isEnabled()  # анализ идёт в фоне
     _wait(window)
-    text = window.cpp_heuristic_editor.toPlainText()
+    text = window.arduino_editor.toPlainText()
     assert text.startswith(PIN_BLOCK_BEGIN) and "D13 / LED_BUILTIN (PB5)" in text
     # ISR-тело вектора 7 на месте; трековые эмиттеры именуют его
     # ISR_TIMER2_COMPA (старый генератор писал ISR(__vector_7)).
@@ -198,7 +198,7 @@ def test_cpp_from_ir_gets_the_pin_list_without_asking_twice(window):
         window.action_generate_cpp_from_ir()
         _wait(window)
     ask.assert_not_called()
-    assert window.cpp_heuristic_editor.toPlainText() == text
+    assert window.arduino_editor.toPlainText() == text
 
 
 def test_status_does_not_count_pins_for_an_unsupported_mcu(window):
@@ -206,7 +206,7 @@ def test_status_does_not_count_pins_for_an_unsupported_mcu(window):
     window._set_raw_asm(_asm("pin_table"))
     window.action_list_pins()
     _wait(window)
-    assert "не поддерживается" in window.cpp_heuristic_editor.toPlainText()
+    assert "не поддерживается" in window.arduino_editor.toPlainText()
     status = window.statusBar().currentMessage()
     assert "не поддерживается" in status and "выходов" not in status
 
@@ -218,8 +218,8 @@ def test_edits_inside_the_pin_list_are_not_lost_silently(window):
     window._set_raw_asm(_asm("pin_table"))
     window.action_generate_cpp_from_ir()
     _wait(window)
-    window.cpp_heuristic_editor.setPlainText(
-        window.cpp_heuristic_editor.toPlainText().replace("OUTPUT, пишется", "светодиод на кухне, пишется", 1))
+    window.arduino_editor.setPlainText(
+        window.arduino_editor.toPlainText().replace("OUTPUT, пишется", "светодиод на кухне, пишется", 1))
     with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes) as ask:
         window.action_generate_cpp_from_ir()
         _wait(window)
@@ -231,15 +231,15 @@ def test_edits_inside_the_pin_list_are_not_lost_silently(window):
 def test_list_pins_keeps_the_code_and_supports_undo(window):
     window._set_raw_asm(_asm("pin_table"))
     code = "// мой код\nint main() {}\n"
-    window.cpp_heuristic_editor.setPlainText(code)
+    window.arduino_editor.setPlainText(code)
     for _ in range(2):
         window.action_list_pins()
         _wait(window)
-    text = window.cpp_heuristic_editor.toPlainText()
+    text = window.arduino_editor.toPlainText()
     assert text.count(PIN_BLOCK_BEGIN) == 1 and _code_after_block(text) == code
-    window.cpp_heuristic_editor.undo()
-    window.cpp_heuristic_editor.undo()
-    assert window.cpp_heuristic_editor.toPlainText() == code
+    window.arduino_editor.undo()
+    window.arduino_editor.undo()
+    assert window.arduino_editor.toPlainText() == code
 
 
 def test_ai_code_is_saved_with_the_pin_list(window):
@@ -251,8 +251,8 @@ def test_ai_code_is_saved_with_the_pin_list(window):
                    "reconstructed_cpp": {"c_code": "int main() {}\n"}},
     })
     _wait(window)
-    saved = (window.current_project_dir / "reconstructed_src" / "reconstructed.cpp").read_text(encoding="utf-8")
-    assert saved == window.cpp_heuristic_editor.toPlainText()
+    saved = (window.current_project_dir / "reconstructed_src" / "native.cpp").read_text(encoding="utf-8")
+    assert saved == window.arduino_editor.toPlainText()
     assert saved.startswith(PIN_BLOCK_BEGIN) and saved.endswith("\n\nint main() {}\n")
 
 

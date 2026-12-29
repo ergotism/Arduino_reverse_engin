@@ -207,7 +207,7 @@ def test_avr_hardware_defs_all_profiles_and_header_parser(tmp_path):
     assert parsed_mem.get(0xC6) == "MYUDR"
 
 
-def test_static_analyzer_pipeline_and_c_skeleton():
+def test_static_analyzer_pipeline():
     db = AnalysisDB(mcu_type="atmega328p", architecture="avr")
     # Предварительно задаём user-имя — автоанализ не должен его перезаписать
     db.sync_from_disassembly({"functions": [{"name": "sub_0090", "address": 0x0090}]})

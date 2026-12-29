@@ -35,11 +35,25 @@ class PinListMixin:
         else:
             self._request_pin_list()
 
-    def _main_cpp_editor(self):
-        """Главная рабочая поверхность C++: heuristic-пул (после удаления
-        legacy-страницы reconstructed.cpp); фолбэк на cpp_editor для голых
-        экземпляров миксина в тестах."""
-        editor = getattr(self, "cpp_heuristic_editor", None)
+    def _main_cpp_editor(self, *, native_surface: bool = False):
+        """Главная рабочая поверхность C++: Arduino-редактор представлений.
+
+        По умолчанию — видимый слот редактора как есть (вставки пинов не
+        должны терять текст другого слота); ``native_surface=True`` —
+        сначала переключить слот на native (генерация представления
+        native). Фолбэки для голых экземпляров миксина в тестах —
+        pseudo-C, затем cpp_editor."""
+        editor = getattr(self, "arduino_editor", None)
+        if editor is not None:
+            if native_surface:
+                _show = getattr(self, "_show_arduino_source", None)
+                if callable(_show):
+                    try:
+                        _show("native")
+                    except Exception:
+                        pass
+            return editor
+        editor = getattr(self, "pseudo_c_editor", None)
         if editor is None:
             editor = getattr(self, "cpp_editor", None)
         return editor
@@ -50,9 +64,9 @@ class PinListMixin:
     def action_generate_cpp_from_ir(self) -> None:
         """C++ из IR в основной редактор + фоновый список пинов.
 
-        Совместимая точка входа прежнего потока «IR → основной редактор»:
-        треки strict/heuristic пишут в свои редакторы, а этот метод сохраняет
-        семантику главной рабочей поверхности (heuristic-пул) — замена
+        Точка входа потока «IR → представление native»: внутренний
+        эвристический движок строит тела, результат пишется на главную
+        рабочую поверхность C++ (слот native Arduino-страницы) — замена
         пользовательского кода только с вопросом и бэкапом
         `reconstructed_before_ir_*.cpp`; неудачная запись копии оставляет
         редактор как есть.
@@ -65,7 +79,7 @@ class PinListMixin:
 
         code = readable_cpp_code(
             build_heuristic_cpp(program, f_cpu=self.current_f_cpu).code)
-        current = self._main_cpp_editor().toPlainText()
+        current = self._main_cpp_editor(native_surface=True).toPlainText()
         if current.strip() and self._without_inserted_pins(current).strip() != code.strip():
             answer = QMessageBox.question(
                 self, tr("title_generate_cpp_ir"),
@@ -82,7 +96,7 @@ class PinListMixin:
                         self, tr("title_generate_cpp_ir"),
                         tr("msg_backup_save_failed").format(exc))
                     return
-        self._main_cpp_editor().setPlainText(code)
+        self._main_cpp_editor(native_surface=True).setPlainText(code)
         self._request_pin_list(save=True)
 
     def _request_pin_list(self, *, note: str = "", save: bool = False) -> None:
@@ -134,8 +148,15 @@ class PinListMixin:
             message = tr("status_pins_unsupported").format(mcu=self.current_mcu)
         if save and self.current_project_dir:
             try:
-                self.pm.save_reconstructed_cpp(self._main_cpp_editor().toPlainText())
+                # Канонический файл представления native — native.cpp;
+                # reconstructed.cpp остаётся только если src_dir недоступен.
+                _src_dir = getattr(self.pm, "src_dir", None)
+                if _src_dir:
+                    (_src_dir / "native.cpp").write_text(
+                        self._main_cpp_editor().toPlainText(), encoding="utf-8")
+                else:
+                    self.pm.save_reconstructed_cpp(self._main_cpp_editor().toPlainText())
                 self._auto_commit("Pin list in reconstructed C++")
             except (OSError, RuntimeError) as exc:
-                message += f" Не удалось сохранить reconstructed.cpp: {exc}"
+                message += f" Не удалось сохранить native.cpp: {exc}"
         self.statusBar().showMessage(f"{note} {message}".strip())

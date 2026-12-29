@@ -602,7 +602,7 @@ def run_signature_pass(ctx: Any, sig_db: Optional[SignatureDatabase] = None) -> 
         rule = hit.rule
         ctx.func_sig_matches[fn_addr] = hit
         # Одно правило может сработать на нескольких функциях (копии, inline-варианты):
-        # имена должны оставаться уникальными, иначе C-скелет получает переопределения.
+        # имена должны оставаться уникальными, иначе представления получат переопределения.
         previous = ctx.pending_func_names.get(fn_addr)
         if previous is not None:
             taken.get(previous[0], set()).discard(fn_addr)

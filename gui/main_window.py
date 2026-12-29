@@ -41,6 +41,7 @@ from core.emulator.emulator_engine import EmulatorEngine
 from core.git_tracker import ProjectGitTracker
 from core.hardware_manager import HardwareManager
 from core.i18n import tr
+from core.representations import normalize_representation, representation_filename
 from core.mcu_profiles import MCU_PROFILES, get_mcu_profile
 from core.project_manager import ProjectManager
 from core.toolchain_finder import ToolchainFinder, ToolchainPaths
@@ -536,27 +537,20 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_rizin_skeleton = self.toolbar_generate.addAction(
             tr("tbtn_rizin"), self.action_rizin_import)
         self.act_t_rizin_skeleton.setToolTip(tr("tip_rizin_skeleton"))
-        # Скетч и представления C++ всех трёх треков — в нижнем ряду.
+        # Три представления объекта (core/representations.py) — в нижнем ряду:
+        # evidence/скетч-кандидат, pseudo-C, готовый скетч, нативный код.
         self.act_t_arduino_generate = self.toolbar_generate.addAction(
             tr("tbtn_arduino"), self.action_arduino_generate)
         self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
-        self.act_t_cpp_strict = self.toolbar_generate.addAction(
-            tr("btn_cpp_strict_track"), self.action_show_strict_track)
-        self.act_t_cpp_strict.setToolTip(tr("tip_cpp_strict_track"))
-        self.act_t_cpp_heuristic = self.toolbar_generate.addAction(
-            tr("btn_cpp_heuristic_track"), self.action_show_heuristic_track)
-        self.act_t_cpp_heuristic.setToolTip(tr("tip_cpp_heuristic_track"))
         self.act_t_pseudo_c = self.toolbar_generate.addAction(
             tr("btn_pseudo_c_track"), self.action_show_pseudo_c_track)
         self.act_t_pseudo_c.setToolTip(tr("tip_pseudo_c_track"))
-        self.act_t_c_skeleton = self.toolbar_generate.addAction(
-            tr("btn_c_skeleton"), self.action_show_c_skeleton_track)
-        self.act_t_c_skeleton.setToolTip(tr("tip_c_skeleton_track"))
-        # Merged-трек DREAD (лестница замен + верификация) — четвёртый
-        # C++-трек нижнего ряда; раньше жил только на странице IR-скелета.
-        self.act_t_cpp_merged = self.toolbar_generate.addAction(
-            tr("btn_merged_track"), self.action_show_merged_track)
-        self.act_t_cpp_merged.setToolTip(tr("tip_merged_track"))
+        self.act_t_sketch_rep = self.toolbar_generate.addAction(
+            tr("btn_sketch_rep"), self.action_show_sketch_representation)
+        self.act_t_sketch_rep.setToolTip(tr("tip_sketch_rep"))
+        self.act_t_native_rep = self.toolbar_generate.addAction(
+            tr("btn_native_rep"), self.action_show_native_representation)
+        self.act_t_native_rep.setToolTip(tr("tip_native_rep"))
         # Пересборка папок проекта: все стадии подряд + перезапись их файлов.
         self.act_t_rebuild_project_folders = self.toolbar_generate.addAction(
             tr("btn_rebuild_project_folders"), self.action_rebuild_project_folders)
@@ -575,11 +569,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_build_ir_skeleton,
             self.act_t_rizin_skeleton,
             self.act_t_arduino_generate,
-            self.act_t_cpp_strict,
-            self.act_t_cpp_heuristic,
             self.act_t_pseudo_c,
-            self.act_t_c_skeleton,
-            self.act_t_cpp_merged,
+            self.act_t_sketch_rep,
+            self.act_t_native_rep,
             self.act_t_rebuild_project_folders,
         ])
 
@@ -792,12 +784,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     # -- активный C++-редактор (legacy-страница reconstructed.cpp удалена) --
 
+    # Канонические файлы представлений (core/representations.py) для
+    # сохранения активного C++: вариант страницы/документа нормализуется в
+    # представление, legacy-имена старых проектов читаются тем же путём.
     _VARIANT_FILES = {
-        "strict": "strict.cpp",
-        "heuristic": "heuristic.cpp",
-        "merged": "merged.cpp",
-        "c_skeleton": "c_skeleton.c",
+        "pseudo_c": "pseudo.c",
         "pseudo": "pseudo.c",
+        "native": "native.cpp",
     }
 
     def _active_doc_editor(self):
@@ -816,7 +809,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def _active_cpp_editor(self):
         """Редактор C++ для compile/check/save/агента: текущий вариант →
-        документ-вкладка → heuristic-пул (главная рабочая поверхность C++
+        документ-вкладка → Arduino-редактор представлений (native/sketch),
+        затем pseudo-C для голых экземпляров. Главная рабочая поверхность C++
         после удаления legacy-страницы reconstructed.cpp)."""
         variant, editor = (None, None)
         current_variant = getattr(self, "_current_variant_editor", None)
@@ -830,7 +824,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         doc_editor = self._active_doc_editor()
         if doc_editor is not None:
             return None, doc_editor
-        return None, getattr(self, "cpp_heuristic_editor", None)
+        _fb = getattr(self, "arduino_editor", None) or getattr(self, "pseudo_c_editor", None)
+        return None, _fb
 
     def _active_cpp_text(self) -> str:
         _variant, editor = self._active_cpp_editor()
@@ -854,7 +849,10 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                 variant, _current = current_variant()
             except Exception:
                 variant = None
-        filename = self._VARIANT_FILES.get(variant or "")
+        _rep = normalize_representation(variant or "")
+        filename = self._VARIANT_FILES.get(variant or "") or (
+            representation_filename(_rep, Path(self.current_project_dir).name)
+            if _rep else None)
         if filename:
             return self.pm.src_dir / filename if self.pm.src_dir else None
         return self.pm.src_dir / "reconstructed.cpp" if self.pm.src_dir else None
@@ -902,10 +900,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         elif norm.endswith("reconstructed.cpp") and self.pm.src_dir:
             p = self.pm.src_dir / "reconstructed.cpp"
             if p.is_file():
-                heur = getattr(self, "cpp_heuristic_editor", None)
-                if heur is not None:
-                    heur.setPlainText(p.read_text(encoding="utf-8", errors="replace"))
-                self.ensure_main_page("cpp_heuristic")
+                _open_tab = getattr(self, "_open_file_tab", None)
+                if callable(_open_tab):
+                    _open_tab(p)
+                else:
+                    _pool = getattr(self, "pseudo_c_editor", None)
+                    if _pool is not None:
+                        _pool.setPlainText(p.read_text(encoding="utf-8", errors="replace"))
         elif norm.endswith("analysis_db.json"):
             prof = get_mcu_profile(self.current_mcu) or {}
             self.analysis_db = self.pm.load_analysis_db(
@@ -985,16 +986,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_rizin_skeleton.setText(tr("act_rizin_skeleton"))
         self.act_t_arduino_generate.setText(tr("tbtn_arduino"))
         self.act_t_arduino_generate.setToolTip(tr("menu_arduino_generate"))
-        self.act_t_cpp_strict.setText(tr("btn_cpp_strict_track"))
-        self.act_t_cpp_strict.setToolTip(tr("tip_cpp_strict_track"))
-        self.act_t_cpp_heuristic.setText(tr("btn_cpp_heuristic_track"))
-        self.act_t_cpp_heuristic.setToolTip(tr("tip_cpp_heuristic_track"))
         self.act_t_pseudo_c.setText(tr("btn_pseudo_c_track"))
         self.act_t_pseudo_c.setToolTip(tr("tip_pseudo_c_track"))
-        self.act_t_c_skeleton.setText(tr("btn_c_skeleton"))
-        self.act_t_c_skeleton.setToolTip(tr("tip_c_skeleton_track"))
-        self.act_t_cpp_merged.setText(tr("btn_merged_track"))
-        self.act_t_cpp_merged.setToolTip(tr("tip_merged_track"))
+        self.act_t_sketch_rep.setText(tr("btn_sketch_rep"))
+        self.act_t_sketch_rep.setToolTip(tr("tip_sketch_rep"))
+        self.act_t_native_rep.setText(tr("btn_native_rep"))
+        self.act_t_native_rep.setToolTip(tr("tip_native_rep"))
         self.act_t_rebuild_project_folders.setText(tr("btn_rebuild_project_folders"))
         self.act_t_rebuild_project_folders.setToolTip(tr("tip_rebuild_project_folders"))
         self.act_t_git.setText(tr("btn_open_git"))
@@ -1999,10 +1996,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         for editor, bar in (
             (self.asm_skeleton_editor, self.asm_skeleton_find_bar),
             (self.ir_skeleton_editor, self.ir_skeleton_find_bar),
-            (getattr(self, "cpp_strict_editor", None), getattr(self, "cpp_strict_find_bar", None)),
-            (getattr(self, "cpp_heuristic_editor", None), getattr(self, "cpp_heuristic_find_bar", None)),
-            (getattr(self, "merged_cpp_editor", None), getattr(self, "merged_cpp_find_bar", None)),
-            (getattr(self, "c_skeleton_editor", None), getattr(self, "c_skeleton_find_bar", None)),
             (getattr(self, "pseudo_c_editor", None), getattr(self, "pseudo_c_find_bar", None)),
         ):
             if editor is None or bar is None:
@@ -2011,10 +2004,10 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                 bar.open_bar(replace=replace)
                 return
         if replace and self.asm_editor.isReadOnly():
-            self.ensure_main_page("cpp_heuristic")
-            heur_bar = getattr(self, "cpp_heuristic_find_bar", None)
-            if heur_bar is not None:
-                heur_bar.open_bar(replace=True)
+            self.ensure_main_page("pseudo_c")
+            _pseudo_bar = getattr(self, "pseudo_c_find_bar", None)
+            if _pseudo_bar is not None:
+                _pseudo_bar.open_bar(replace=True)
         else:
             self.ensure_main_page("asm")
             self.asm_find_bar.open_bar(replace=False)
@@ -2022,8 +2015,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def _open_active_goto(self) -> None:
         fw = self.focusWidget()
         cpp_editors = {getattr(self, name, None) for name in (
-            "cpp_strict_editor", "cpp_heuristic_editor", "merged_cpp_editor",
-            "c_skeleton_editor", "pseudo_c_editor")}
+            "pseudo_c_editor", "arduino_editor")}
         cpp_editors.discard(None)
         is_cpp = fw is not None and fw in cpp_editors
         if not is_cpp and fw is not None and fw is self._active_doc_editor():
@@ -2581,7 +2573,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         source = self._active_cpp_text() if callable(getattr(self, "_active_cpp_text", None)) else ""
         if not source.strip():
             # Голые экземпляры (тесты с фейковым self): прямой фолбэк по редакторам.
-            _editor = getattr(self, "cpp_heuristic_editor", None) or getattr(self, "cpp_editor", None)
+            _editor = (getattr(self, "arduino_editor", None)
+                       or getattr(self, "pseudo_c_editor", None)
+                       or getattr(self, "cpp_editor", None))
             if _editor is not None:
                 source = _editor.toPlainText()
         if not source.strip():

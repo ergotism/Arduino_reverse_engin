@@ -370,7 +370,7 @@ def test_gui_themes_highlighters_and_live_i18n(tmp_path: Path):
         # Асинхронный compile_cpp: запускается в PipelineWorker и обновляет статус
         win.pm.create_project("async_test", "atmega328p")
         win.current_project_dir = win.pm.current_project_dir
-        win.cpp_heuristic_editor.setPlainText("int main(void) { return 0; }")
+        win.arduino_editor.setPlainText("int main(void) { return 0; }")
         with patch.object(win.compiler, "compile_cpp", return_value={"success": True, "error": ""}), \
              patch("gui.main_window.QMessageBox.information") as mock_info:
             win.action_compile_cpp()

@@ -586,13 +586,13 @@ class TestGUIOffscreen(unittest.TestCase):
                 dlg.close()
 
                 # Проверяем обработку неудачной AI-реконструкции (не затирает C++)
-                win.cpp_heuristic_editor.setPlainText("// keep me")
+                win.arduino_editor.setPlainText("// keep me")
                 with patch("gui.main_window.QMessageBox.warning"):
                     win._on_worker_finished({
                         "type": "ai_reconstruct",
                         "result": {"success": False, "error": "boom", "annotated_functions": []},
                     })
-                self.assertEqual(win.cpp_heuristic_editor.toPlainText(), "// keep me")
+                self.assertEqual(win.arduino_editor.toPlainText(), "// keep me")
 
                 # Проверяем успешную AI-реконструкцию и сохранение артефактов
                 win.current_project_dir = win.pm.create_project("gui_proj")

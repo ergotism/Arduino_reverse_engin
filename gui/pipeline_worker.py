@@ -940,16 +940,24 @@ class PipelineWorker(QThread):
                     # настоящие проблемы evidence-эмиттера.
             except Exception:
                 pass  # без готового скетча останется evidence-вариант выше
+            # Представление native — читаемое на границе показа/записи.
+            _native_code = sketch.native_code
+            try:
+                from core.analysis.readable_cpp import readable_cpp_code as _readable_cpp
+
+                _native_code = _readable_cpp(_native_code)
+            except Exception:
+                pass
             result.update({
                 "ino_code": ino_code,
-                "native_code": sketch.native_code,
+                "native_code": _native_code,
                 "status": status,
                 "problems": problems,
                 "used_api": sketch.used_api,
             })
             if pm is not None and getattr(pm, "current_project_dir", None) and ino_code:
                 try:
-                    pm.save_sketch(project_name, ino_code, sketch.native_code, evidence)
+                    pm.save_sketch(project_name, ino_code, _native_code, evidence)
                 except Exception:
                     pass
         self.result_ready.emit({"type": self.action_name, "result": result})
