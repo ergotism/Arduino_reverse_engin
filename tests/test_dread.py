@@ -21,7 +21,7 @@ from core.analysis.ir_program import build_ir_program
 from core.artifacts import KIND_DREAD_REPORT, KIND_MERGED_CPP
 from core.pipeline import PipelineOptions, ReconstructionPipeline
 from core.verification.block_smt import (
-    _segment_blocks, check_blocks, generate_cbmc_harness, run_cbmc_blocks,
+    _segment_blocks, generate_cbmc_harness, run_cbmc_blocks,
 )
 from core.verification.dread import (
     build_merged, dread2_function_differential, dread3_mutation_check, run_dread,

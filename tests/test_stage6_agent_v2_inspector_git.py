@@ -17,7 +17,6 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from gui.ir_tabs_mixin import MAIN_TAB_HEX
 from core.ai.ai_orchestrator import AIOrchestrator
 from core.ai.firmware_agent import FirmwareAgent, ProposedChange, apply_proposed_changes
 from core.ai.prompts import get_arch_cpp_guidelines
@@ -272,7 +271,6 @@ def test_project_git_tracker_lifecycle_and_backup_guard(tmp_path: Path):
 
 
 def test_gui_stage4_widgets_and_mainwindow_integration(tmp_path: Path):
-    from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
     from gui.main_window import MainWindow
     from gui.widgets.agent_review_dialog import AgentReviewDialog

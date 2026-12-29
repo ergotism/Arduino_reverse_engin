@@ -1,7 +1,7 @@
 # core/artifacts.py
 """Реестр артефактов проекта: происхождение, SHA-связки и устаревание.
 
-См. docs/REFORM_PLAN.md. Раньше результат каждой кнопки жил сам
+Раньше результат каждой кнопки жил сам
 по себе, а три генератора C++ писали в один редактор поверх друг друга.
 Теперь каждый продукт — отдельный артефакт со своим файлом, SHA-256,
 версией генератора и входными SHA. Любая правка входа делает зависимые
@@ -20,7 +20,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping
 
 REGISTRY_FILENAME = "artifacts.json"
 REGISTRY_SCHEMA = 1

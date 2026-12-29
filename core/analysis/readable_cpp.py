@@ -28,7 +28,6 @@
 from __future__ import annotations
 
 import re
-from typing import Optional
 
 from core.analysis.arduino_semantic import (
     cleanup_decompiled_lines,

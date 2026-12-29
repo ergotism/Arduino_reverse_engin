@@ -11,7 +11,7 @@ sys.path.append(str(Path(__file__).parent.parent))
 
 from core.backends.avr_backend import AVRBackend
 from core.binary_verifier import BinaryVerifier
-from core.toolchain_finder import check_avr_toolchain, find_avr_toolchain
+from core.toolchain_finder import find_avr_toolchain
 
 # Настоящий скомпилированный фрагмент прошивки ATmega328P (26 байт):
 # 0x0000: jmp 0x08          (0C 94 04 00)  <- RESET vector

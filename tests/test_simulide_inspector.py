@@ -1,4 +1,3 @@
-from pathlib import Path
 
 from core.emulator.simulide_inspector import discover_circuits, discover_example_circuits, inspect_circuit
 
