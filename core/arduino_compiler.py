@@ -40,8 +40,8 @@ ARDUINO_BUILD_INFO_SUFFIX = ".arduino.build.json"
 _COMPILE_TIMEOUT_SEC = 180
 _QUERY_TIMEOUT_SEC = 30
 
-# Закреплённые версии CI-рецепта (.github/workflows/convey15-build.yml):
-# подсказки доктора обязаны совпадать с тем, что реально собирается в CI.
+# Закреплённые версии Arduino-тулчейна:
+# подсказки доктора обязаны совпадать с поддерживаемым CI-рецептом.
 PINNED_CLI_VERSION = "1.6.1"
 PINNED_CORE = "arduino:avr@1.8.8"
 PINNED_CORE_ID = "arduino:avr"
@@ -308,7 +308,7 @@ class ArduinoCliCompiler:
         if not self.check_tools():
             return (
                 "arduino-cli не найден. Установите закреплённую версию "
-                f"{PINNED_CLI_VERSION} (см. .github/workflows/convey15-build.yml) "
+                f"{PINNED_CLI_VERSION} "
                 "или укажите путь в Настройки → Arduino. После установки ядро "
                 f"{PINNED_CORE} ставится один раз вручную командами "
                 "`arduino-cli core update-index` и "
