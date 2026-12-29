@@ -395,10 +395,16 @@ def test_gui_stage6a_smoke(tmp_path):
         assert win.asm_find_bar.isVisible() is False or True  # окно скрыто в offscreen
         win.asm_find_bar.hide_bar()
 
-        win.cpp_editor.setPlainText("int x = 1;\n")
-        win.cpp_editor.goto_line(1)
-        win.cpp_editor.toggle_comment()
-        assert win.cpp_editor.toPlainText().startswith("//")
+        # Редактируемая C++-поверхность теперь — документ-вкладка файла
+        # (pool-треки read-only); открываем временный .cpp как документ.
+        _cpp_doc = tmp_path / "probe.cpp"
+        _cpp_doc.write_text("int x = 1;\n", encoding="utf-8")
+        win._open_file_tab(_cpp_doc)
+        _doc_editor = next(e["editor"] for e in win._doc_editors
+                           if e["path"].endswith("probe.cpp"))
+        _doc_editor.goto_line(1)
+        _doc_editor.toggle_comment()
+        assert _doc_editor.toPlainText().startswith("//")
 
         # Имитация завершения ручного статического анализа
         wdb = AnalysisDB(mcu_type="atmega328p", architecture="avr")
