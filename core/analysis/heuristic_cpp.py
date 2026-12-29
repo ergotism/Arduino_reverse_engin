@@ -33,7 +33,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Optional
 
 from core.analysis.arduino_semantic import (
-    _sequence, _split_liftoff, _transliterate_function, cleanup_translit_lines)
+    _sequence, _split_liftoff, _transliterate_function, cleanup_decompiled_lines,
+    cleanup_translit_lines)
 from core.analysis.ir_native_cpp import STATUS_FALLBACK, STATUS_OK, lift_program
 
 HEURISTIC_GENERATOR = "heuristic_cpp"
@@ -200,8 +201,8 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
             sections.append(stub)
             section_by_entry[entry] = stub
             continue
-        extra_prototypes.append(block[1] + ";")
-        translit_prototype_by_entry[entry] = block[1] + ";"
+        extra_prototypes.append(_rename_proto_params(block[1] + ";"))
+        translit_prototype_by_entry[entry] = _rename_proto_params(block[1] + ";")
         replaced_translit.add(entry)
         result.guesses.append(Guess(
             entry, entry, "sem_transliteration", "medium",
@@ -328,6 +329,12 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
         section_by_entry = {e: apply_api_names(t, _classification.names)
                             for e, t in section_by_entry.items()}
         sections = [section_by_entry[e] for e in sorted(section_by_entry)]
+    # Финальная декомпиляторная чистка тел: структурированные циклы вместо
+    # goto-меток, локальные имена вместо SSA-темпов, load/modify/store ->
+    # инкременты. Применяется к обоим источникам тел (native и транслит).
+    section_by_entry = {e: _polish_section(t)
+                        for e, t in section_by_entry.items()}
+    sections = [section_by_entry[e] for e in sorted(section_by_entry)]
     result.sections = dict(section_by_entry)
     result.translit_prototypes = dict(translit_prototype_by_entry)
 
@@ -374,6 +381,8 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
             or int(m.group(1), 16) not in excluded_addrs]
     if sram_refs:
         clean_prologue = _transform_sram_decls(clean_prologue, sram_refs)
+    # параметры прототипов — теми же именами, что в отполированных телах
+    clean_prologue = [_rename_proto_params(ln) for ln in clean_prologue]
     lines += clean_prologue
     if extra_globals:
         lines += extra_globals + [""]
@@ -446,6 +455,34 @@ def _flash_byte(program: Any, address: int) -> Optional[int]:
     except Exception:
         return None
     return (int(value) & 0xFF) if value is not None else None
+
+
+def _rename_proto_params(ln: str) -> str:
+    """Имена параметров in_rN в прототипах -> arg/arg_hi/arg_rN (как в телах)."""
+    if "(" not in ln or "fn_0x" not in ln:
+        return ln
+    ln = re.sub(r"\bin_r25\b", "arg_hi", ln)
+    ln = re.sub(r"\bin_r24\b", "arg", ln)
+    return re.sub(r"\bin_r(\d+)\b", r"arg_r\1", ln)
+
+
+def _polish_section(text: str) -> str:
+    """Декомпиляторная чистка тела секции (сигнатура + тело в скобках)."""
+    lines = text.splitlines()
+    open_idx = next((i for i, ln in enumerate(lines) if ln.strip() == "{"), None)
+    close_idx = next((i for i in range(len(lines) - 1, -1, -1)
+                      if lines[i].strip() == "}"), None)
+    if open_idx is None or close_idx is None or close_idx <= open_idx:
+        return text
+    sig_idx = open_idx - 1
+    sig = lines[sig_idx] if sig_idx >= 0 else ""
+    body = lines[open_idx + 1:close_idx]
+    try:
+        new_sig, new_body = cleanup_decompiled_lines(body, sig=sig)
+    except Exception:
+        return text  # чистка не имеет права ломать трек
+    return "\n".join(lines[:sig_idx] + [new_sig, "{"] + new_body
+                    + ["}"] + lines[close_idx + 1:])
 
 
 def _fold_isr_frame(section: str) -> tuple[str, bool]:

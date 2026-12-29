@@ -246,7 +246,23 @@ def _candidate_signature(code: str, entry: int) -> Optional[tuple[str, list[int]
                   code, re.M)
     if not m:
         return None
-    params = [int(x) for x in re.findall(r"in_r(\d+)", m.group(2))]
+    # Имена параметров: legacy in_rN и пост-полировка arg/arg_hi/arg_rN.
+    _ABI = (24, 25, 22, 23, 18, 19, 20, 21)
+    params: list[int] = []
+    raw = m.group(2).strip()
+    if raw and raw != "void":
+        for pos, tok in enumerate(raw.split(",")):
+            nm = re.search(r"([A-Za-z_]\w*)\s*$", tok.strip())
+            name = nm.group(1) if nm else ""
+            mm = re.fullmatch(r"(?:in_r|arg_r)(\d+)", name)
+            if mm:
+                params.append(int(mm.group(1)))
+            elif name == "arg":
+                params.append(24)
+            elif name == "arg_hi":
+                params.append(25)
+            elif pos < len(_ABI):
+                params.append(_ABI[pos])
     return m.group(1), params
 
 

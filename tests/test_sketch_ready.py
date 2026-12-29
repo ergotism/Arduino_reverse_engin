@@ -126,8 +126,8 @@ def test_ready_sketch_not_ready_on_syntax_error():
     heur = build_heuristic_cpp(prog, f_cpu=F_CPU)
     dread = run_dread(prog, lift, heur)
     broken = dread["merged_code"].replace(
-        "return pgm_read_byte(&table[in_r24 & 0x03]);",
-        "return pgm_read_byte(&table[in_r24 & 0x03])")
+        "return pgm_read_byte(&table[arg & 0x03]);",
+        "return pgm_read_byte(&table[arg & 0x03])")
     assert broken != dread["merged_code"]
     sk = build_ready_sketch(prog, broken, dread["provenance"], dread,
                             classification=heur.classification)

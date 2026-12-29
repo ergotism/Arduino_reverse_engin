@@ -401,7 +401,7 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
             raw_body = functions[addr]["body"]
             # транслитерация ISR сеет локальные регистры из in_rXX-параметров;
             # у настоящего ISR аргументов нет — seed-присваивания убираем.
-            raw_body = re.sub(r"^\s*(r\d+)\s*=\s*in_\1\s*;\s*$", "", raw_body, flags=re.M)
+            raw_body = re.sub(r"^\s*(r\d+)\s*=\s*(in_\1|arg\w*)\s*;\s*$", "", raw_body, flags=re.M)
             if re.search(r"\bin_r\d+\b", raw_body):
                 reasons.append(f"тело ISR @0x{addr:04X} ссылается на параметры in_r* — "
                                "нельзя честно завернуть в ISR(...)")

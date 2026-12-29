@@ -6,7 +6,8 @@
 нужный snapshot-_C, но не _Z/_N/_S; (в) push/pop __sem_stack и фейковые
 `rN = 0` указательных операций не попадают в вывод.
 """
-from core.analysis.arduino_semantic import cleanup_translit_lines
+from core.analysis.arduino_semantic import (
+    cleanup_decompiled_lines, cleanup_translit_lines)
 
 
 def _joined(lines):
@@ -86,6 +87,43 @@ def test_sem_stack_and_pointer_placeholders_removed():
     # честные пометки о непокрытых доступах сохраняются
     assert "UNVERIFIED sem_transliteration: ld r26 X" in text
     assert "UNVERIFIED sem_transliteration: lpm" in text
+
+
+def test_decompiled_folds_load_modify_store():
+    # классический load/op/merge-store младшего байта -> инкремент глобалки;
+    # fallthrough-метки транслитерации между строками фолдингу не мешают
+    lines = [
+        "  uint8_t r24 = 0;",
+        "    r24 = ((uint8_t)ticks);",
+        "  L_0x00A4:",
+        "    r24 = ((uint8_t)(r24 - 0xFF));",
+        "  L_0x00A6:",
+        "    ticks = (uint16_t)((ticks & 0xFF00u) | (uint8_t)(r24));",
+        "    return r24;",
+    ]
+    _sig, out = cleanup_decompiled_lines(lines, sig="")
+    text = _joined(out)
+    assert "++ticks;" in text
+    assert "0xFF00" not in text
+    assert "L_0x00A4" not in text
+
+
+def test_decompiled_self_increment_and_dead_seed():
+    lines = [
+        "  uint8_t r24 = 0;",
+        "  r24 = in_r24;",
+        "    r24 = ((uint8_t)counter);",
+        "    r24 = ((uint8_t)(r24 + 1));",
+        "  uint8_t v_0x0100_r24 = 0;",
+        "    v_0x0100_r24 = (uint8_t)(r24 << 1);",
+        "    PORTB = v_0x0100_r24;",
+    ]
+    sig, out = cleanup_decompiled_lines(
+        lines, sig="static uint8_t fn_0x0100(uint8_t in_r24)")
+    text = _joined(out)
+    assert "++r24;" in text
+    assert "in_r24" not in text and "v_0x0100" not in text
+    assert "PORTB = ((uint8_t)(r24 << 1));" in text
 
 
 def test_join_label_blocks_substitution():
