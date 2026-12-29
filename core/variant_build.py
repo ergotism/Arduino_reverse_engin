@@ -144,7 +144,7 @@ def build_variant_sketch(source_dir: Path, out_dir: str | Path, *,
     result["error"] = str(res.get("error") or "")
     from core.cpp_compiler import parse_gcc_diagnostics
 
-    result["diagnostics"] = parse_gcc_diagnostics(result["error"])
+    result["diagnostics"] = res.get("diagnostics") or parse_gcc_diagnostics(result["error"])
     result["flash_used"] = res.get("flash_used")
     if res.get("hex_path"):
         result["hex_path"] = str(res["hex_path"])

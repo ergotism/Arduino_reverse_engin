@@ -30,7 +30,7 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from core.config_manager import config
-from core.cpp_compiler import check_cpp_safety
+from core.cpp_compiler import check_cpp_safety, parse_gcc_diagnostics
 from core.hex_utils import load_intel_hex
 from core.mcu_profiles import ARDUINO_BOARD_PRESETS, MCU_PROFILES, board_fqbn, get_board_preset
 from core.toolchain_finder import ToolchainPaths, find_tool
@@ -311,19 +311,19 @@ class ArduinoCliCompiler:
         root = Path(sketch_dir).resolve()
         error = self.validate_sketch_dir(root)
         if error:
-            return {"success": False, "stage": "config", "error": error}
+            return {"success": False, "stage": "config", "diagnostics": [], "error": error}
         if not fqbn or "::" in fqbn or " " in fqbn:
-            return {"success": False, "stage": "config", "error": f"Некорректный FQBN: {fqbn!r}"}
+            return {"success": False, "stage": "config", "diagnostics": [], "error": f"Некорректный FQBN: {fqbn!r}"}
         safety = self._safety_error(root)
         if safety:
-            return {"success": False, "stage": "security_check", "error": safety}
+            return {"success": False, "stage": "security_check", "diagnostics": [], "error": safety}
         all_libraries = [*self.libraries, *[Path(p) for p in libraries]]
         for library in all_libraries:
             if not library.is_dir():
-                return {"success": False, "stage": "config",
+                return {"success": False, "stage": "config", "diagnostics": [],
                         "error": f"Каталог библиотеки не найден: {library}"}
         if not self.check_tools():
-            return {"success": False, "stage": "tools", "error": self.doctor_hint(fqbn),
+            return {"success": False, "stage": "tools", "diagnostics": [], "error": self.doctor_hint(fqbn),
                     "hint": "install_arduino_cli"}
 
         out_dir = Path(output_dir).resolve()
@@ -336,10 +336,10 @@ class ArduinoCliCompiler:
         try:
             res = self._run(command, timeout=timeout)
         except subprocess.TimeoutExpired:
-            return {"success": False, "stage": "compilation",
+            return {"success": False, "stage": "compilation", "diagnostics": [],
                     "error": f"Компиляция превысила таймаут ({timeout} с).", "command": command}
         except OSError as exc:
-            return {"success": False, "stage": "tools", "error": f"Не удалось запустить arduino-cli: {exc}",
+            return {"success": False, "stage": "tools", "diagnostics": [], "error": f"Не удалось запустить arduino-cli: {exc}",
                     "command": command}
         finally:
             if owns_build_path:
@@ -350,13 +350,14 @@ class ArduinoCliCompiler:
             raw = (res.stderr or res.stdout or "").strip()
             hint = self.doctor_hint(fqbn)
             return {"success": False, "stage": "compilation",
+                    "diagnostics": parse_gcc_diagnostics(raw),
                     "error": (hint + "\n" + raw).strip() if hint else raw,
                     "hint": hint, "command": command, "output": raw}
 
         hex_path = self._find_output(out_dir, root.name, ".hex")
         elf_path = self._find_output(out_dir, root.name, ".elf")
         if hex_path is None:
-            return {"success": False, "stage": "output",
+            return {"success": False, "stage": "output", "diagnostics": [],
                     "error": "arduino-cli завершился успешно, но HEX в выходном каталоге не найден.",
                     "command": command}
         flash_used = None
@@ -390,6 +391,7 @@ class ArduinoCliCompiler:
         return {
             "success": True,
             "stage": "ok",
+            "diagnostics": parse_gcc_diagnostics(res.stderr or ""),
             "hex_path": hex_path,
             "elf_path": elf_path,
             "flash_used": flash_used,

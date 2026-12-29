@@ -113,7 +113,7 @@ ASM- и IR-скелеты — самостоятельные **обзорные 
 |---|---|---|
 | `convey15-build.yml` | Закреплённая экспериментальная Arduino-сборка и артефакт reference | Сборка исходника, **не** тождество дампу устройства |
 | `simulide-sr2-managed.yml` | Управляемый SR2 и независимые AVR-fixtures | Проверка конкретных возможностей runner |
-| `avr-host-contracts.yml` | Отдельный host-набор регрессий AVR/IR/SimulIDE без сборки SR2 | Контракты кода и тестов, **не** I/O-эквивалентность полного образа |
+| `avr-host-contracts.yml` | Полный тест-набор (`pytest tests/`, offscreen Qt, fake SimulIDE runner'ы, z3) без сборки SR2 | Контракты кода и тестов, **не** I/O-эквивалентность полного образа |
 | `terminal-draft.yml`, `simulide-line-gpio-diagnostic.yml` | Узкие терминальные и GPIO-fixtures | Результат только соответствующего теста |
 | `simulide-pair-diagnostic.yml` | Большой исследовательский two-HEX прогон, активные G26/UART и множество отдельных экспериментов | Workflow завершился, но **продуктовый timing verdict читается отдельно из JSON; он FAIL** |
 | `simulide-saved-evidence-review.yml` | Ручная независимая проверка **сохранённого** артефакта по `diagnostic_run_id`; `state_only` выбирает вид проверки | `diagnostic_only`, не новый запуск SimulIDE и не изменение verdict |

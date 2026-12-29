@@ -195,6 +195,60 @@ def test_classify_header() -> None:
     assert classify_header("something/odd.h")["category"] == "unknown"
 
 
+# ------------------------------------------------- arduino diagnostics / dread
+
+_FAIL_CLI = r'''
+import sys
+args = sys.argv[1:]
+if args[:1] == ["version"]:
+    print("arduino-cli  Version: 1.6.1 Commit: deadbeef")
+elif args[:2] == ["core", "list"]:
+    print("ID             Installed Latest Name")
+    print("arduino:avr    1.8.8     1.8.8  Arduino AVR Boards")
+elif args[:1] == ["compile"]:
+    sys.stderr.write(
+        "my_sketch.ino: In function 'void loop()':\n"
+        "my_sketch.ino:11:5: error: 'foo' was not declared in this scope\n"
+        "my_sketch.ino:12:1: warning: unused variable 'bar' [-Wunused-variable]\n"
+        "Error during build: exit status 1\n")
+    sys.exit(1)
+else:
+    print("unexpected", args, file=sys.stderr); sys.exit(9)
+'''
+
+
+def test_arduino_compile_failure_has_structured_diagnostics(tmp_path: Path) -> None:
+    from core.arduino_compiler import ArduinoCliCompiler
+
+    cli = tmp_path / "arduino-cli"
+    cli.write_text("#!/usr/bin/env python3\n" + _FAIL_CLI, encoding="utf-8")
+    cli.chmod(cli.stat().st_mode | 0o111)
+    sketch = tmp_path / "my_sketch"
+    sketch.mkdir()
+    (sketch / "my_sketch.ino").write_text(
+        "void setup(void) {}\nvoid loop(void) {}\n", encoding="utf-8")
+    compiler = ArduinoCliCompiler(custom_arduino_cli_path=cli)
+    result = compiler.compile_sketch(sketch, "arduino:avr:uno", tmp_path / "out")
+    assert result["success"] is False
+    assert result["stage"] == "compilation"
+    diags = result["diagnostics"]
+    assert [(d["line"], d["severity"]) for d in diags] == [(11, "error"), (12, "warning")]
+    assert diags[0]["file"] == "my_sketch.ino" and diags[0]["column"] == 5
+
+
+def test_dread_host_syntax_check_timeout(monkeypatch) -> None:
+    import subprocess
+
+    import core.verification.dread as dread
+
+    def _raise_timeout(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired(cmd="g++", timeout=60)
+
+    monkeypatch.setattr(dread.subprocess, "run", _raise_timeout)
+    ok, message = dread.host_syntax_check("int main(void) { return 0; }\n")
+    assert ok is False and "таймаут" in message
+
+
 # ------------------------------------------------------- editor diagnostics (Qt)
 
 def test_editor_diagnostics_highlight_and_clear() -> None:

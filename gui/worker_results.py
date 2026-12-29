@@ -838,6 +838,7 @@ class WorkerResultsMixin:
                                     "\n".join(str(p) for p in problems[:5]))
 
         elif w_type == "arduino_compile":
+            self._apply_variant_diagnostics("sketch", res.get("diagnostics") or [])
             if res.get("success"):
                 hex_path = res.get("hex_path") or ""
                 self.statusBar().showMessage(f"{tr('status_arduino_compiled')} {hex_path}")

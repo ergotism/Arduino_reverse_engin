@@ -121,6 +121,9 @@ def _stub_headers(root: Path, code: str, *, for_run: bool) -> list[str]:
     return names
 
 
+_HOST_COMPILE_TIMEOUT_S = 60
+
+
 def host_syntax_check(code: str) -> tuple[Optional[bool], str]:
     """g++ -fsyntax-only кандидата со стаб-заголовками: (True/False/None, вывод)."""
     compiler = shutil.which("g++") or shutil.which("c++")
@@ -131,9 +134,12 @@ def host_syntax_check(code: str) -> tuple[Optional[bool], str]:
         _stub_headers(root, code, for_run=False)
         src = root / "candidate.cpp"
         src.write_text(code, encoding="utf-8")
-        proc = subprocess.run(
-            [compiler, "-std=c++17", "-fsyntax-only", "-I", str(root), str(src)],
-            capture_output=True, text=True)
+        try:
+            proc = subprocess.run(
+                [compiler, "-std=c++17", "-fsyntax-only", "-I", str(root), str(src)],
+                capture_output=True, text=True, timeout=_HOST_COMPILE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return False, f"таймаут g++ -fsyntax-only ({_HOST_COMPILE_TIMEOUT_S} с)"
     output = (proc.stderr or proc.stdout or "").strip()
     return proc.returncode == 0, output[:600]
 
@@ -410,9 +416,14 @@ def dread2_function_differential(program, candidate_code: str, lift_statuses,
         harness = root / "harness.cpp"
         harness.write_text("\n".join(lines) + "\n", encoding="utf-8")
         exe = root / "harness"
-        proc = subprocess.run(
-            [compiler, "-std=c++17", "-I", str(root), str(harness), "-o", str(exe)],
-            capture_output=True, text=True)
+        try:
+            proc = subprocess.run(
+                [compiler, "-std=c++17", "-I", str(root), str(harness), "-o", str(exe)],
+                capture_output=True, text=True, timeout=_HOST_COMPILE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            report["reason"] = ("кандидат не собрался хост-g++: таймаут компиляции "
+                                f"({_HOST_COMPILE_TIMEOUT_S} с)")
+            return report
         if proc.returncode != 0:
             report["reason"] = "кандидат не собрался хост-g++: " + (proc.stderr or "")[:300]
             return report
