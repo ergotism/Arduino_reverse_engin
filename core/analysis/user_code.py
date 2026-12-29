@@ -881,6 +881,66 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
     if init_addr is not None and init_addr not in cls.names:
         cls.names[init_addr] = "init"
 
+    # --- распознаватели второго прохода (по именам callees) ----------------
+    # pulseIn(): читает PIN-таблицу (как digitalRead), но в отличие от него
+    # вызывает micros() в таймаут-цикле. delay(): вызывает только micros()
+    # в цикле ожидания (micros() - start >= 1000, --ms) — тело крошечное,
+    # SFR/портов не трогает. Оба имени — Arduino API ядра (wiring.c):
+    # без распознавателя delay() оставался fn_0x… и мог попасть в user.
+    def _has_backward_branch(entry: int) -> bool:
+        for a in (getattr(functions[entry], "addresses", ()) or ()):
+            rec = _record(program, int(a))
+            mn = str(rec.get("mnemonic", "")).lower()
+            if mn in ("rjmp", "jmp") or (mn.startswith("br") and mn != "break"):
+                t = _try_int(rec.get("target"))
+                if t is not None and t < int(a):
+                    return True
+        return False
+
+    def _only_micros_callees(entry: int) -> bool:
+        cs = direct.get(entry, set())
+        if not cs:
+            return False
+        named = [cls.names.get(c, "") for c in cs]
+        if "micros" not in named:
+            return False
+        for c, nm in zip(sorted(cs), named):
+            if nm in ("micros", "millis"):
+                continue
+            # yield() ядра — пустой колли (≤4 инструкций), не в счёт
+            if nm == "" and len(getattr(functions[c], "addresses", ()) or ()) <= 4:
+                continue
+            return False
+        return True
+
+    _root_idx = [entries.index(r) for r in user_roots if r in entries]
+    _span_lo, _span_hi = (min(_root_idx), max(_root_idx)) if _root_idx else (-1, -1)
+    _idx_of = {e: i for i, e in enumerate(entries)}
+    for entry in entries:
+        if entry in user_roots:
+            continue
+        sig = signals[entry]
+        callees = direct.get(entry, set())
+        callee_names = {cls.names.get(c, "") for c in callees}
+        n_insn = len(getattr(functions[entry], "addresses", ()) or ())
+        # pulseIn уже мог получить strong/names=digitalRead по PIN-таблице —
+        # вызов micros() отличает его от настоящего digitalRead.
+        if sig.port_table == "PIN" and callee_names & {"micros", "millis"}:
+            cls.names[entry] = "pulseIn"
+            strong[entry] = "Arduino API: pulseIn (PIN-таблица + micros-цикл)"
+            continue
+        if entry in strong:
+            continue
+        # delay(): не трогаем внутренность span корней — там пользовательские
+        # хелперы, которых вызов micros() в цикле не делает ядром.
+        if _span_lo <= _idx_of.get(entry, -1) <= _span_hi:
+            continue
+        if (_only_micros_callees(entry)
+                and not sig.port_table and not sig.groups
+                and n_insn <= 80 and _has_backward_branch(entry)):
+            cls.names[entry] = "delay"
+            strong[entry] = "Arduino API: delay (цикл ожидания по micros())"
+
     # --- кластер объекта скетча --------------------------------------------
     # span = функции между setup и loop (внутренность объекта скетча —
     # защищена всегда). expanded = расширение за span до первого якоря
@@ -987,7 +1047,8 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
                                   "скетча — библиотека/ядро")
             continue
         if signals[entry].port_table or cls.names.get(entry) in (
-                "pinMode", "digitalWrite", "digitalRead", "millis", "micros"):
+                "pinMode", "digitalWrite", "digitalRead", "millis", "micros",
+                "delay", "pulseIn"):
             cls.core[entry] = "Arduino API ядра"
             continue
         if entry in expanded:

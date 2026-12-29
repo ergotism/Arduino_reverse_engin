@@ -377,3 +377,66 @@ def test_setup_loop_plausibility_blocks_tail_and_pincore():
     assert 0x0400 in cls.core  # pinMode — ядро (DDR-таблица)
     assert 0x0900 not in cls.user
     assert 0x0500 not in cls.user  # Serial.begin не утащен интервалом
+
+
+def _add_micros_fn(prog, addr=0x0A00):
+    prog.functions[addr] = _fn(addr, [addr, addr + 2, addr + 4, addr + 6, addr + 8])
+    prog.records[addr] = _rec("cli")
+    prog.records[addr + 2] = _rec("lds", ["r24", "0x0200"])
+    prog.records[addr + 4] = _rec("in", ["r25", "0x26"])
+    prog.records[addr + 6] = _rec("lsl", ["r24", "r24"])
+    prog.records[addr + 8] = _rec("ret")
+
+
+def test_pulsein_recognized_not_digitalread():
+    # Ground truth «222»: pulseIn читает PIN-таблицу как digitalRead, но
+    # вызывает micros() в таймаут-цикле. Без второго прохода он назывался
+    # digitalRead; настоящий digitalRead (без micros) не должен переименоваться.
+    prog = _synthetic_program()
+    _add_micros_fn(prog)
+    _flash_table(prog.flash, 0x1200, [0] + _port_data_addrs("PIN")[:7])
+    # pulseIn: PIN-таблица + вызов micros
+    prog.functions[0x0B00] = _fn(
+        0x0B00, [0x0B00, 0x0B02, 0x0B04, 0x0B06, 0x0B08, 0x0B0A],
+        callees={0x0A00})
+    prog.records[0x0B00] = _rec("cli")
+    prog.records[0x0B02] = _rec("ldi", ["r30", "0x00"])
+    prog.records[0x0B04] = _rec("ldi", ["r31", "0x12"])
+    prog.records[0x0B06] = _rec("lpm", ["r24", "Z"])
+    prog.records[0x0B08] = _rec("call", ["micros"], target="0x0A00")
+    prog.records[0x0B0A] = _rec("ret")
+    # контроль: digitalRead — та же PIN-таблица, но без вызовов
+    prog.functions[0x0B20] = _fn(
+        0x0B20, [0x0B20, 0x0B22, 0x0B24, 0x0B26, 0x0B28])
+    prog.records[0x0B20] = _rec("cli")
+    prog.records[0x0B22] = _rec("ldi", ["r30", "0x00"])
+    prog.records[0x0B24] = _rec("ldi", ["r31", "0x12"])
+    prog.records[0x0B26] = _rec("lpm", ["r24", "Z"])
+    prog.records[0x0B28] = _rec("ret")
+    cls = classify_program(prog)
+    assert cls.names.get(0x0A00) == "micros"
+    assert cls.names.get(0x0B00) == "pulseIn"
+    assert cls.names.get(0x0B20) == "digitalRead"
+    assert 0x0B00 in cls.core and 0x0B00 not in cls.user
+
+
+def test_delay_recognized_core():
+    # Ground truth «222»: fn_0x0508 оказалась delay() ядра — цикл ожидания
+    # по micros() с декрементом аргумента. Без распознавателя оставалась
+    # безымянной функцией и рисковала попасть в пользовательский код.
+    prog = _synthetic_program()
+    _add_micros_fn(prog)
+    prog.functions[0x0C00] = _fn(
+        0x0C00, [0x0C00, 0x0C02, 0x0C04, 0x0C06, 0x0C08], callees={0x0A00})
+    prog.records[0x0C00] = _rec("call", ["micros"], target="0x0A00")
+    prog.records[0x0C02] = _rec("cpi", ["r24", "0xE8"])
+    prog.records[0x0C04] = _rec("subi", ["r24", "0x01"])
+    prog.records[0x0C06] = _rec("brne", ["0x0C00"], target="0x0C00")
+    prog.records[0x0C08] = _rec("ret")
+    prog.functions[0x0340].callees.add(0x0C00)
+    prog.records[0x0344] = _rec("call", ["delay"], target="0x0C00")
+    cls = classify_program(prog)
+    assert cls.names.get(0x0C00) == "delay"
+    assert 0x0C00 in cls.core and 0x0C00 not in cls.user
+    # loop() пользуется millis() в цикле, но корнем не переименовывается
+    assert cls.loop_addr == 0x0340 and 0x0340 in cls.user
