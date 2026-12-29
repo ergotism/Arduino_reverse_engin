@@ -338,12 +338,17 @@ class CodeEditor(QPlainTextEdit):
         self.comment_prefix = comment_prefix
         self.line_number_area = LineNumberArea(self)
         self._bookmarks: Set[int] = set()  # 0-based block numbers
+        self._diagnostics: dict[int, str] = {}  # 0-based block -> severity
         self._line_color = QColor("#1A202C")
         self._gutter_bg = QColor("#0C0F14")
         self._gutter_fg = QColor("#64748B")
         self._word_hl_color = QColor(56, 139, 253, 55)
         self._bracket_hl_color = QColor(227, 179, 65, 95)
         self._bookmark_color = QColor("#38BDF8")
+        self._diag_error_bg = QColor(231, 76, 60, 72)
+        self._diag_warning_bg = QColor(241, 196, 15, 62)
+        self._diag_error_color = QColor("#E74C3C")
+        self._diag_warning_color = QColor("#F1C40F")
 
         font_family = "Consolas" if sys.platform == "win32" else "Monospace"
         font = QFont(font_family, 10)
@@ -358,6 +363,7 @@ class CodeEditor(QPlainTextEdit):
         self.blockCountChanged.connect(self.update_line_number_area_width)
         self.updateRequest.connect(self.update_line_number_area)
         self.cursorPositionChanged.connect(self.highlight_current_line)
+        self.textChanged.connect(self._on_text_changed_clear_diags)
 
         self.update_line_number_area_width(0)
         self.apply_theme(theme_name)
@@ -386,6 +392,44 @@ class CodeEditor(QPlainTextEdit):
     def set_bookmarks(self, line_numbers_1based: Set[int]) -> None:
         self._bookmarks = {max(0, int(n) - 1) for n in line_numbers_1based}
         self.line_number_area.update()
+
+    def set_diagnostics(self, diagnostics) -> None:
+        """Подсветка проблем компилятора: диагностики {line(1-based), severity}.
+
+        Худшая тяжесть на строку побеждает (error > warning > note);
+        строки подсвечены фоном и маркером в поле номеров. Правка текста
+        диагностики сбрасывает (см. _on_text_changed_clear_diags).
+        """
+        rank = {"error": 3, "fatal error": 3, "warning": 2, "note": 1}
+        chosen: dict[int, str] = {}
+        for diag in diagnostics or []:
+            try:
+                line = int(diag.get("line", 0))
+            except (TypeError, ValueError, AttributeError):
+                continue
+            if line <= 0:
+                continue
+            sev = str(diag.get("severity", "")).lower()
+            block = line - 1
+            prev = chosen.get(block, "")
+            if rank.get(sev, 0) >= rank.get(prev, 0):
+                chosen[block] = sev
+        self._diagnostics = chosen
+        self._update_extra_selections()
+        self.line_number_area.update()
+
+    def clear_diagnostics(self) -> None:
+        if self._diagnostics:
+            self._diagnostics = {}
+            self._update_extra_selections()
+            self.line_number_area.update()
+
+    def _on_text_changed_clear_diags(self) -> None:
+        # Диагностики относятся к прежнему тексту; после правки они врут.
+        self.clear_diagnostics()
+
+    def diagnostics_count(self) -> int:
+        return len(self._diagnostics)
 
     def toggle_bookmark_at_line(self, line_1based: Optional[int] = None) -> None:
         blk = (int(line_1based) - 1) if line_1based is not None else self.textCursor().blockNumber()
@@ -627,6 +671,20 @@ class CodeEditor(QPlainTextEdit):
         line_sel.cursor.clearSelection()
         extra_selections.append(line_sel)
 
+        # 1b. Диагностики компилятора: фон строки по тяжести (поверх текущей)
+        for block_no, sev in self._diagnostics.items():
+            blk = self.document().findBlockByNumber(block_no)
+            if not blk.isValid():
+                continue
+            dsel = QTextEdit.ExtraSelection()
+            dsel.format.setBackground(
+                self._diag_error_bg if sev in ("error", "fatal error")
+                else self._diag_warning_bg)
+            dsel.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+            dsel.cursor = QTextCursor(blk)
+            dsel.cursor.clearSelection()
+            extra_selections.append(dsel)
+
         # 2. Подсветка парных скобок
         pair = self._find_matching_bracket(cur)
         if pair is not None:
@@ -684,6 +742,13 @@ class CodeEditor(QPlainTextEdit):
 
         while block.isValid() and top <= event.rect().bottom():
             if block.isVisible() and bottom >= event.rect().top():
+                diag_sev = self._diagnostics.get(block_number)
+                if diag_sev:
+                    painter.setBrush(
+                        self._diag_error_color if diag_sev in ("error", "fatal error")
+                        else self._diag_warning_color)
+                    painter.setPen(Qt.PenStyle.NoPen)
+                    painter.drawRect(0, int(top), 3, int(bottom - top))
                 if block_number in self._bookmarks:
                     painter.setBrush(self._bookmark_color)
                     painter.setPen(Qt.PenStyle.NoPen)

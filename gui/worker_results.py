@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 
 from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QInputDialog, QMessageBox
+from PySide6.QtWidgets import (
+    QDialog, QDialogButtonBox, QInputDialog, QLabel, QMessageBox,
+    QPlainTextEdit, QTableWidget, QTableWidgetItem, QVBoxLayout,
+)
 
 from core.ai.firmware_agent import apply_proposed_changes
 from core.analysis.analysis_db import AnalysisDB
@@ -18,6 +21,154 @@ from gui.widgets.agent_review_dialog import AgentReviewDialog
 
 class WorkerResultsMixin:
     """Обработка результатов фоновых задач PipelineWorker в MainWindow."""
+
+    _VARIANT_EDITORS = {
+        "cpp": "cpp_editor",
+        "strict": "cpp_strict_editor",
+        "heuristic": "cpp_heuristic_editor",
+        "merged": "merged_cpp_editor",
+        "c_skeleton": "c_skeleton_editor",
+        "pseudo": "pseudo_c_editor",
+        "sketch": "arduino_editor",
+        "sketch_ready": "arduino_editor",
+    }
+    _VARIANT_TABS = {
+        "cpp": "cpp",
+        "strict": "cpp_strict",
+        "heuristic": "cpp_heuristic",
+        "merged": "merged_cpp",
+        "c_skeleton": "c_skeleton",
+        "pseudo": "pseudo_c",
+        "sketch": "arduino",
+        "sketch_ready": "arduino",
+    }
+
+    def _variant_editor(self, variant: str):
+        attr = self._VARIANT_EDITORS.get(str(variant or ""))
+        return getattr(self, attr, None) if attr else None
+
+    def _apply_variant_diagnostics(self, variant: str, diagnostics) -> None:
+        """Подсветка проблем компилятора в редакторе соответствующего варианта."""
+        editor = self._variant_editor(variant)
+        if editor is not None and hasattr(editor, "set_diagnostics"):
+            editor.set_diagnostics(list(diagnostics or []))
+
+    def _show_build_all_dialog(self, report: dict) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("btn_compile_all_variants"))
+        layout = QVBoxLayout(dlg)
+        variants = report.get("variants", []) or []
+        table = QTableWidget(len(variants), 7)
+        table.setHorizontalHeaderLabels(
+            ["Вариант", "Статус", "Flash", "SRAM стат.", "Время, с", "Ошибки/Предупр.", "HEX"])
+        for row, v in enumerate(variants):
+            diags = v.get("diagnostics") or []
+            errs = sum(1 for d in diags if "error" in str(d.get("severity", "")))
+            warns = sum(1 for d in diags if d.get("severity") == "warning")
+            flash = ""
+            if v.get("flash_used") is not None:
+                flash = str(v["flash_used"]) + (f"/{v['flash_size']}" if v.get("flash_size") else "")
+            ram = ""
+            if v.get("ram_static_used") is not None:
+                ram = str(v["ram_static_used"]) + (f"/{v['ram_size']}" if v.get("ram_size") else "")
+            cells = [
+                str(v.get("name", "")),
+                "OK" if v.get("success") else f"✗ {v.get('stage', '')}",
+                flash, ram,
+                str(v.get("elapsed_s", "")),
+                f"{errs}/{warns}",
+                str(v.get("hex_path") or (v.get("error", "")[:60])),
+            ]
+            for col, text in enumerate(cells):
+                table.setItem(row, col, QTableWidgetItem(text))
+        table.resizeColumnsToContents()
+        layout.addWidget(table)
+        for note in report.get("notes", []) or []:
+            layout.addWidget(QLabel(str(note)))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        dlg.exec()
+
+    def _show_run_dialog(self, res: dict) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("btn_run_variant"))
+        layout = QVBoxLayout(dlg)
+        status = []
+        if res.get("timed_out"):
+            status.append("таймаут (не завершился)")
+        elif res.get("ran"):
+            status.append(f"код возврата {res.get('exit_code')}")
+        elif res.get("compiled"):
+            status.append("собран, не запущен")
+        else:
+            status.append("не собран")
+        summary = (
+            f"Вариант: {res.get('variant') or '—'} · режим: {res.get('mode')} · "
+            f"{'; '.join(status)} · время: {res.get('wall_s')} с · "
+            f"пик RSS: {res.get('peak_rss_kb')} KiB")
+        layout.addWidget(QLabel(summary))
+        if res.get("note"):
+            layout.addWidget(QLabel(str(res["note"])))
+        if res.get("error"):
+            layout.addWidget(QLabel(str(res["error"])))
+        out = QPlainTextEdit()
+        out.setReadOnly(True)
+        text = str(res.get("stdout") or "")
+        if res.get("stderr"):
+            text += ("\n--- stderr ---\n" if text else "") + str(res["stderr"])
+        out.setPlainText(text or "(вывода нет)")
+        layout.addWidget(out)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        dlg.exec()
+
+    def _show_profiler_dialog(self, execution: dict) -> None:
+        dlg = QDialog(self)
+        dlg.setWindowTitle(tr("btn_profiler"))
+        layout = QVBoxLayout(dlg)
+        static = getattr(self, "_pending_static_profile", None) or {}
+        lines: list[str] = []
+        if static:
+            lines.append(
+                f"Программа ({static.get('mcu_type')}): функций {static.get('functions')}, "
+                f"инструкций {static.get('instructions')}, "
+                f"оценка flash {static.get('flash_bytes_estimate')} байт, "
+                f"векторов {static.get('vectors')}, ISR-функций {static.get('isr_functions')}, "
+                f"с косвенными переходами {static.get('functions_with_indirect')}.")
+        lines.append(
+            f"Динамический прогон: статус {execution.get('status')}, "
+            f"шагов {execution.get('executed_steps')}, уникальных PC {execution.get('unique_pcs')}.")
+        if execution.get("error"):
+            lines.append(f"Останов исполнителя: {execution['error']}")
+        hot_fns = execution.get("hot_functions") or []
+        if hot_fns:
+            lines.append("Горячие функции: " + ", ".join(
+                f"{h.get('address')}({h.get('name')})×{h.get('executed')}" for h in hot_fns[:5]))
+        hot_ins = execution.get("hot_instructions") or []
+        if hot_ins:
+            lines.append("Горячие инструкции: " + ", ".join(
+                f"{h.get('address')} {h.get('mnemonic')}×{h.get('executed')}" for h in hot_ins[:5]))
+        builds = getattr(self, "_last_build_report", None) or {}
+        for v in builds.get("variants", []) or []:
+            lines.append(
+                f"Вариант {v.get('name')}: {'OK' if v.get('success') else '✗'} "
+                f"flash={v.get('flash_used')}, SRAM стат.={v.get('ram_static_used')}, "
+                f"время={v.get('elapsed_s')} с.")
+        run_res = getattr(self, "_last_run_result", None) or {}
+        if run_res:
+            lines.append(
+                f"Хост-запуск ({run_res.get('mode')}): время {run_res.get('wall_s')} с, "
+                f"пик RSS {run_res.get('peak_rss_kb')} KiB, таймаут={run_res.get('timed_out')}.")
+        text = QPlainTextEdit()
+        text.setReadOnly(True)
+        text.setPlainText("\n".join(lines))
+        layout.addWidget(text)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        dlg.exec()
 
     def _cpp_backup_hint(self, tag: str) -> str:
         """Что случится с текущим C++ при замене (для диалога подтверждения)."""
@@ -144,6 +295,8 @@ class WorkerResultsMixin:
                 QMessageBox.warning(self, "Ошибка AI-агента", run_res.error)
 
         elif w_type == "compile_cpp":
+            self._apply_variant_diagnostics(
+                str(res.get("variant") or "cpp"), res.get("diagnostics") or [])
             if res.get("success"):
                 self._auto_commit("Compile C++ to HEX")
                 self.statusBar().showMessage("C++ скомпилирован в HEX.")
@@ -390,6 +543,8 @@ class WorkerResultsMixin:
                     self._auto_commit("Static auto-analysis [auto]")
 
         elif w_type == "check_syntax":
+            _variant = str(res.get("variant") or "cpp")
+            self._apply_variant_diagnostics(_variant, res.get("diagnostics") or [])
             if res.get("success"):
                 warns = [d for d in (res.get("diagnostics") or []) if d.get("severity") == "warning"]
                 extra = f" (предупреждений: {len(warns)})" if warns else ""
@@ -400,12 +555,41 @@ class WorkerResultsMixin:
             else:
                 diags = res.get("diagnostics") or []
                 first_err = next((d for d in diags if d.get("severity") == "error" and d.get("line", 0) > 0), None)
-                if first_err:
-                    self._show_cpp_tab()
-                    self.cpp_editor.goto_line(int(first_err["line"]))
+                _editor = self._variant_editor(_variant)
+                if first_err and _editor is not None:
+                    _tab = self._VARIANT_TABS.get(_variant)
+                    if _tab:
+                        self.ensure_main_page(_tab)
+                    _editor.goto_line(int(first_err["line"]))
                 err_txt = str(res.get("error") or "Ошибки синтаксиса")
                 self.statusBar().showMessage("✗ Найдены ошибки синтаксиса C++.")
                 QMessageBox.warning(self, "Ошибки синтаксиса C++", err_txt[:3000])
+
+        elif w_type == "build_all_variants":
+            self._last_build_report = res
+            for _v in res.get("variants", []) or []:
+                self._apply_variant_diagnostics(
+                    str(_v.get("name") or ""), _v.get("diagnostics") or [])
+            _summary = res.get("summary") or {}
+            self.statusBar().showMessage(
+                f"Сборка вариантов: OK {_summary.get('ok', 0)}/{_summary.get('total', 0)}")
+            self._show_build_all_dialog(res)
+
+        elif w_type == "run_variant":
+            self._last_run_result = res
+            from core.cpp_compiler import parse_gcc_diagnostics
+
+            self._apply_variant_diagnostics(
+                str(res.get("variant") or ""),
+                parse_gcc_diagnostics(str(res.get("stderr") or "")))
+            self.statusBar().showMessage(
+                f"Хост-запуск: {'таймаут' if res.get('timed_out') else res.get('exit_code')} "
+                f"({res.get('wall_s')} с)")
+            self._show_run_dialog(res)
+
+        elif w_type == "profile_execution":
+            self._last_execution_profile = res
+            self._show_profiler_dialog(res)
 
         elif w_type == "pin_usage":
             self._apply_pin_list(res, note=str(data.get("note") or ""), save=bool(data.get("save")))

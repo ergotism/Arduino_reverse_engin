@@ -1,0 +1,255 @@
+"""IDE-инструментарий: диагностика компилятора, сборка всех вариантов,
+хост-ранер, профайлер, зависимости и подсветка проблем в редакторе."""
+from __future__ import annotations
+
+import os
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+from core.cpp_compiler import parse_gcc_diagnostics  # noqa: E402
+from core.dependencies import classify_header, dependency_report  # noqa: E402
+from core.host_runner import run_variant_host  # noqa: E402
+from core.profiler import profile_program, summarize_builds  # noqa: E402
+from core.variant_build import build_all_variants, discover_variants  # noqa: E402
+
+
+# ---------------------------------------------------------------- diagnostics
+
+def test_parse_gcc_diagnostics() -> None:
+    text = (
+        "In file included from x.cpp:1:\n"
+        "reconstructed.cpp:12:5: error: 'foo' was not declared in this scope\n"
+        "strict.cpp:3: warning: unused variable 'y' [-Wunused-variable]\n"
+        "merged.cpp:7:9: fatal error: avr/io.h: No such file or directory\n"
+        "undefined reference to `crash'\n"
+    )
+    diags = parse_gcc_diagnostics(text)
+    assert [d["severity"] for d in diags] == ["error", "warning", "fatal error"]
+    assert diags[0]["line"] == 12 and diags[0]["column"] == 5
+    assert diags[1]["file"] == "strict.cpp" and diags[1]["column"] == 0
+    assert parse_gcc_diagnostics("") == []
+
+
+# --------------------------------------------------------------- variant build
+
+class _FakeCppCompiler:
+    """compile_cpp() повторяет контракт CppCompiler при отсутствующем avr-g++."""
+
+    def compile_cpp(self, code, output_hex, **kwargs):
+        return {"success": False, "stage": "tools", "diagnostics": [],
+                "error": "avr-gcc / avr-g++ не найден в системе."}
+
+
+class _FakeArduinoCompiler:
+    def __init__(self, success: bool = True):
+        self.success = success
+        self.calls: list[tuple] = []
+
+    def compile_sketch(self, sketch_dir, fqbn, out_dir, **kwargs):
+        self.calls.append((Path(sketch_dir), fqbn, Path(out_dir)))
+        hex_path = Path(out_dir) / "sketch.hex"
+        hex_path.parent.mkdir(parents=True, exist_ok=True)
+        hex_path.write_text(":00000001FF\n", encoding="utf-8")
+        return {
+            "success": self.success,
+            "stage": "ok" if self.success else "compilation",
+            "hex_path": str(hex_path), "elf_path": "",
+            "flash_used": 1234 if self.success else None,
+            "flash_size": 32768, "error": "" if self.success else "boom",
+            "manifest": "", "command": [],
+        }
+
+
+def _sketch_dir(tmp_path: Path, *, with_sketch: bool = True) -> Path:
+    sketch = tmp_path / "sketch" / "demo"
+    sketch.mkdir(parents=True)
+    if with_sketch:
+        (sketch / "demo.ino").write_text(
+            "void setup(void) {}\nvoid loop(void) {}\n", encoding="utf-8")
+    (sketch / "strict.cpp").write_text(
+        "#include <stdint.h>\nint main(void) { return 0; }\n", encoding="utf-8")
+    (sketch / "pseudo.c").write_text("// pseudo-c: do not build\n", encoding="utf-8")
+    return sketch
+
+
+def test_discover_variants_skips_pseudo(tmp_path: Path) -> None:
+    sketch = _sketch_dir(tmp_path)
+    variants = discover_variants(sketch)
+    names = [v.name for v in variants]
+    assert "strict" in names and "sketch_ready" in names
+    assert "pseudo" not in names
+    assert all(v.path.exists() for v in variants)
+
+
+def test_build_all_variants_reports_tools_and_sketch_outcome(tmp_path: Path) -> None:
+    sketch = _sketch_dir(tmp_path)
+    fake_arduino = _FakeArduinoCompiler(success=True)
+    build_dir = tmp_path / "build"
+    report = build_all_variants(
+        sketch, build_dir, cpp_compiler=_FakeCppCompiler(),
+        arduino_compiler=fake_arduino, mcu_type="atmega328p",
+        f_cpu=16_000_000, board_id="uno", fqbn="arduino:avr:uno")
+    by_name = {v["name"]: v for v in report["variants"]}
+    assert by_name["strict"]["success"] is False
+    assert by_name["strict"]["stage"] == "tools"
+    assert by_name["sketch_ready"]["success"] is True
+    assert report["summary"]["ok"] == 1 and report["summary"]["total"] == 2
+    assert fake_arduino.calls[0][1] == "arduino:avr:uno"
+    assert any("pseudo.c не собирается" in n for n in report["notes"])
+    assert (build_dir / "sketch_ready" / "sketch.hex").is_file()
+
+
+def test_build_all_variants_no_sources(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    report = build_all_variants(empty, tmp_path / "build")
+    assert report["variants"] == []
+    assert any("нет вариантов для сборки" in n for n in report["notes"])
+
+
+# ------------------------------------------------------------------ host runner
+
+def test_host_runner_own_main() -> None:
+    res = run_variant_host(
+        '#include <cstdio>\nint main(void) { std::printf("hi\\n"); return 0; }\n')
+    assert res["compiled"] and res["ran"] and res["mode"] == "own_main"
+    assert res["exit_code"] == 0 and "hi" in res["stdout"]
+
+
+def test_host_runner_sketch_mode() -> None:
+    res = run_variant_host("void setup(void) {}\nvoid loop(void) {}\n")
+    assert res["compiled"] and res["ran"] and res["mode"] == "sketch"
+    assert res["exit_code"] == 0 and not res["timed_out"]
+
+
+def test_host_runner_timeout_and_empty() -> None:
+    res = run_variant_host(
+        "void setup(void) {}\nvoid loop(void) { for (;;) {} }\n", timeout_s=1.0)
+    assert res["timed_out"] is True
+    empty = run_variant_host("")
+    assert empty["compiled"] is False and "пуст" in empty["error"]
+
+
+# --------------------------------------------------------------------- profiler
+
+def _timer_program():
+    from core.analysis.ir_program import build_ir_program
+
+    asm = (ROOT_DIR / "tests" / "fixtures" / "ir_timer_table.asm").read_text(
+        encoding="utf-8")
+    return build_ir_program(asm, mcu_type="atmega328p", f_cpu=16_000_000)
+
+
+def test_profiler_static_program() -> None:
+    prog = _timer_program()
+    prof = profile_program(prog)
+    assert prof["functions"] == len(prog.functions) > 0
+    assert prof["instructions"] > 0
+    assert prof["flash_bytes_estimate"] > 0
+    assert prof["top_functions"]  # отсортированы по размеру
+
+
+def test_summarize_builds() -> None:
+    report = {
+        "variants": [
+            {"name": "strict", "success": True, "flash_used": 100,
+             "ram_static_used": 5, "elapsed_s": 1.5, "diagnostics": []},
+        ],
+        "summary": {"total": 1, "ok": 1, "failed": 0},
+    }
+    summary = summarize_builds(build_report=report)
+    assert summary["variants"][0]["name"] == "strict"
+    assert summary["variants"][0]["flash_used"] == 100
+
+
+# ----------------------------------------------------------------- dependencies
+
+def test_dependency_report_categories() -> None:
+    fake_tools = types.SimpleNamespace(
+        avr_gcc=None, avr_gpp=None, avr_objcopy=None, avr_objdump=None,
+        arduino_cli=None)
+    fake_arduino = types.SimpleNamespace(installed_cores=lambda: ["arduino:avr"])
+    report = dependency_report(
+        {"strict": "#include <avr/io.h>\n#include \"mylib/local.h\"\n"
+                   "#include <Arduino.h>\n"},
+        toolchain=fake_tools, arduino_compiler=fake_arduino,
+        fqbn="arduino:avr:uno")
+    cats = {e["header"]: e["category"] for e in report["includes"]}
+    assert cats["avr/io.h"] == "avr-libc"
+    assert cats["mylib/local.h"] == "unknown"
+    assert cats["Arduino.h"] == "arduino-core"
+    assert report["arduino"]["core_installed"] is True
+    assert report["missing_headers"] == ["mylib/local.h"]
+
+
+def test_classify_header() -> None:
+    assert classify_header("avr/interrupt.h")["category"] == "avr-libc"
+    assert classify_header("Wire.h")["library"] == "Wire"
+    assert classify_header("something/odd.h")["category"] == "unknown"
+
+
+# ------------------------------------------------------- editor diagnostics (Qt)
+
+def test_editor_diagnostics_highlight_and_clear() -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    try:
+        from PySide6.QtWidgets import QApplication
+        from gui.widgets.code_editor import CodeEditor
+        from gui.worker_results import WorkerResultsMixin
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    editor = CodeEditor()
+    editor.setPlainText("int a;\nint b;\nint c;\n")
+    editor.set_diagnostics([
+        {"line": 2, "severity": "error", "message": "x"},
+        {"line": 2, "severity": "warning", "message": "y"},  # error побеждает
+        {"line": 99, "severity": "error", "message": "out of range line ignored for render"},
+    ])
+    assert editor.diagnostics_count() == 2
+    assert editor._diagnostics[1] == "error"
+    # WorkerResultsMixin маршрутизирует по имени варианта в его редактор
+    fake_self = types.SimpleNamespace(cpp_heuristic_editor=editor)
+    WorkerResultsMixin._apply_variant_diagnostics(
+        fake_self, "heuristic",
+        [{"line": 1, "severity": "warning", "message": "w"}])
+    assert editor._diagnostics == {0: "warning"}
+    # Правка текста сбрасывает диагностики (они относились к прежнему тексту)
+    editor.setPlainText("int a;\n")
+    assert editor.diagnostics_count() == 0
+    editor.deleteLater()
+
+
+def test_main_window_ide_tooling_wiring(tmp_path: Path) -> None:
+    """Offscreen: новые действия/док терминала есть; карта вкладка→вариант."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+        from gui.main_window import MainWindow
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        for attr in ("act_m_compile_current", "act_m_build_all",
+                     "act_m_run_variant", "act_m_dependencies", "act_m_profiler",
+                     "act_t_compile_current", "act_t_build_all", "act_t_run_variant"):
+            assert getattr(win, attr, None) is not None, attr
+        assert win.dock_cmd_terminal is not None
+        assert win.btn_toggle_cmd_terminal is not None
+        # Без долгоживущих вкладок текущий вариант не определён → legacy cpp
+        variant, _editor = win._current_variant_editor()
+        assert variant is None
+        # Док терминала не запущен сам по себе (старт — по кнопке/тогглу)
+        assert not win.dock_cmd_terminal.is_running()
+    finally:
+        win.close()
+        win.deleteLater()

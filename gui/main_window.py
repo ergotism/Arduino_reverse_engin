@@ -60,6 +60,7 @@ from gui.widgets.dump_mcu_dialog import DumpMcuDialog
 from gui.widgets.firmware_diff_dialog import FirmwareDiffDialog
 from gui.widgets.flash_mcu_dialog import FlashMcuDialog
 from gui.widgets.git_window import GitWindow
+from gui.widgets.terminal_dock import TerminalDockWidget
 from gui.widgets.debug_monitor_dock import DebugMonitorDockWidget
 from gui.widgets.graph_widget import GraphWidget
 from gui.widgets.help_dialog import HelpDialog
@@ -245,6 +246,19 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_ai = self.tools_menu.addAction(tr("btn_ai_reconstruct"), self.action_ai_reconstruct)
         self.act_m_compile = self.tools_menu.addAction(tr("btn_compile_cpp"), self.action_compile_cpp)
         self.act_m_syntax = self.tools_menu.addAction(tr("btn_check_syntax"), self.action_check_cpp_syntax)
+        self.act_m_compile_current = self.tools_menu.addAction(
+            tr("btn_compile_current"), self.action_compile_current_variant)
+        self.act_m_compile_current.setToolTip(tr("tip_compile_current"))
+        self.act_m_build_all = self.tools_menu.addAction(
+            tr("btn_compile_all_variants"), self.action_build_all_variants)
+        self.act_m_build_all.setToolTip(tr("tip_compile_all_variants"))
+        self.act_m_run_variant = self.tools_menu.addAction(
+            tr("btn_run_variant"), self.action_run_current_variant)
+        self.act_m_run_variant.setToolTip(tr("tip_run_variant"))
+        self.act_m_dependencies = self.tools_menu.addAction(
+            tr("btn_dependencies"), self.action_show_dependencies)
+        self.act_m_profiler = self.tools_menu.addAction(
+            tr("btn_profiler"), self.action_show_profiler)
         self.act_m_verify_io = self.tools_menu.addAction(tr("btn_verify_io"), self.action_verify_io)
         self.act_m_simulide = self.tools_menu.addAction("Открыть HEX в SimulIDE…", self.action_run_simulide)
         self.act_m_simulide_inventory = self.tools_menu.addAction("Показать конфигурацию схемы SimulIDE…", self.action_show_simulide_mcus)
@@ -282,6 +296,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_m_ai,
             self.act_m_compile,
             self.act_m_syntax,
+            self.act_m_compile_current,
+            self.act_m_build_all,
+            self.act_m_run_variant,
             self.act_m_verify_io,
             self.act_m_simulide,
             self.act_m_simulide_inventory,
@@ -505,6 +522,13 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.serial_dock = self.dock_terminal
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_terminal)
 
+        self.dock_cmd_terminal = TerminalDockWidget(self, theme_name=theme_name)
+        self.dock_cmd_terminal.setWindowTitle(tr("dock_cmd_terminal"))
+        self.dock_cmd_terminal.setObjectName("dock_cmd_terminal")
+        self.addDockWidget(
+            Qt.DockWidgetArea.BottomDockWidgetArea, self.dock_cmd_terminal)
+        self.dock_cmd_terminal.hide()
+
         self.ai_dock = AIDockWidget(self, theme_name=theme_name)
         self.ai_dock.run_agent_requested.connect(self._on_dock_run_agent)
         self.ai_dock.stop_agent_requested.connect(self.action_stop_agent)
@@ -575,6 +599,17 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.btn_toggle_terminal.clicked.connect(self._toggle_terminal_dock)
         toolbar.addWidget(self.btn_toggle_terminal)
 
+        self.btn_toggle_cmd_terminal = QPushButton(">_")
+        self.btn_toggle_cmd_terminal.setObjectName("dockToggleBtn")
+        self.btn_toggle_cmd_terminal.setToolTip(tr("dock_cmd_terminal"))
+        self.btn_toggle_cmd_terminal.setFixedSize(26, 26)
+        self.btn_toggle_cmd_terminal.setCheckable(True)
+        self.btn_toggle_cmd_terminal.setChecked(False)
+        self.btn_toggle_cmd_terminal.clicked.connect(self._toggle_cmd_terminal_dock)
+        toolbar.addWidget(self.btn_toggle_cmd_terminal)
+        self.dock_cmd_terminal.visibilityChanged.connect(
+            self.btn_toggle_cmd_terminal.setChecked)
+
         self.btn_toggle_ai = QPushButton("🧠")
         self.btn_toggle_ai.setObjectName("dockToggleBtn")
         self.btn_toggle_ai.setToolTip(tr("dock_ai"))
@@ -606,6 +641,15 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_disasm.setToolTip(tr("btn_disasm_verify"))
         self.act_t_compile = toolbar_pipe.addAction(tr("tbtn_compile"), self.action_compile_cpp)
         self.act_t_compile.setToolTip(tr("btn_compile_cpp"))
+        self.act_t_compile_current = toolbar_pipe.addAction(
+            tr("tbtn_compile_current"), self.action_compile_current_variant)
+        self.act_t_compile_current.setToolTip(tr("tip_compile_current"))
+        self.act_t_build_all = toolbar_pipe.addAction(
+            tr("tbtn_compile_all"), self.action_build_all_variants)
+        self.act_t_build_all.setToolTip(tr("tip_compile_all_variants"))
+        self.act_t_run_variant = toolbar_pipe.addAction(
+            tr("tbtn_run"), self.action_run_current_variant)
+        self.act_t_run_variant.setToolTip(tr("tip_run_variant"))
         self.act_t_verify_io = toolbar_pipe.addAction(tr("tbtn_verify_io"), self.action_verify_io)
         self.act_t_verify_io.setToolTip(tr("btn_verify_io"))
         # Создание скелетов и C++ — отдельный ряд тулбара (страницы скелетов
@@ -656,6 +700,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.act_t_reasm,
             self.act_t_ai,
             self.act_t_compile,
+            self.act_t_compile_current,
+            self.act_t_build_all,
+            self.act_t_run_variant,
             self.act_t_verify_io,
             self.act_t_build_asm_skeleton,
             self.act_t_build_ir_skeleton,
@@ -948,6 +995,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_ai.setText(tr("btn_ai_reconstruct"))
         self.act_m_compile.setText(tr("btn_compile_cpp"))
         self.act_m_syntax.setText(tr("btn_check_syntax"))
+        self.act_m_compile_current.setText(tr("btn_compile_current"))
+        self.act_m_compile_current.setToolTip(tr("tip_compile_current"))
+        self.act_m_build_all.setText(tr("btn_compile_all_variants"))
+        self.act_m_run_variant.setText(tr("btn_run_variant"))
+        self.act_m_dependencies.setText(tr("btn_dependencies"))
+        self.act_m_profiler.setText(tr("btn_profiler"))
         self.act_m_verify_io.setText(tr("btn_verify_io"))
         self.act_m_import_sym.setText(tr("btn_import_symbols"))
         self.act_m_load_desc.setText(tr("btn_load_device_desc"))
@@ -965,6 +1018,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_t_reasm.setText(tr("tbtn_reasm"))
         self.act_t_ai.setText(tr("tbtn_ai"))
         self.act_t_compile.setText(tr("tbtn_compile"))
+        self.act_t_compile_current.setText(tr("tbtn_compile_current"))
+        self.act_t_compile_current.setToolTip(tr("tip_compile_current"))
+        self.act_t_build_all.setText(tr("tbtn_compile_all"))
+        self.act_t_build_all.setToolTip(tr("tip_compile_all_variants"))
+        self.act_t_run_variant.setText(tr("tbtn_run"))
+        self.act_t_run_variant.setToolTip(tr("tip_run_variant"))
         self.act_t_verify_io.setText(tr("tbtn_verify_io"))
         for _act, _tip_key in ((self.act_t_disasm, "btn_disasm_verify"),
                                (self.act_t_static, "btn_static_analyze"),
@@ -1017,6 +1076,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_list_pins.setText(tr("menu_list_pins"))
         self.dock_ai.setWindowTitle(tr("dock_ai"))
         self.btn_toggle_terminal.setToolTip(tr("dock_terminal"))
+        self.dock_cmd_terminal.setWindowTitle(tr("dock_cmd_terminal"))
+        self.btn_toggle_cmd_terminal.setToolTip(tr("dock_cmd_terminal"))
         self.btn_toggle_ai.setToolTip(tr("dock_ai"))
 
         self.ai_dock.retranslate_ui()
@@ -2458,6 +2519,15 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             self.dock_terminal.show()
             self.dock_terminal.raise_()
 
+    def _toggle_cmd_terminal_dock(self):
+        if self.dock_cmd_terminal.isVisible():
+            self.dock_cmd_terminal.hide()
+        else:
+            self.dock_cmd_terminal.show()
+            self.dock_cmd_terminal.raise_()
+            if not self.dock_cmd_terminal.is_running():
+                self.dock_cmd_terminal.start_shell()
+
     def _toggle_debugger_dock(self):
         if self.dock_debugger.isVisible():
             self.dock_debugger.hide()
@@ -2476,6 +2546,11 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         """Останавливает фоновые потоки и закрывает COM-порт до уничтожения окна."""
         try:
             self.dock_terminal.shutdown()
+        except Exception:
+            pass
+        try:
+            if getattr(self, "dock_cmd_terminal", None) is not None:
+                self.dock_cmd_terminal.stop_shell()
         except Exception:
             pass
         try:

@@ -26,6 +26,10 @@ from core.analysis.ir_native_cpp import lift_program
 from core.analysis.ir_program import IRProgram, build_ir_program
 from core.analysis.pseudo_c import build_pseudo_c
 from core.analysis.readable_cpp import readable_cpp_code
+from core.dependencies import dependency_report
+from core.mcu_profiles import get_mcu_profile
+from core.profiler import profile_program
+from gui.widgets.dependencies_dialog import DependenciesDialog
 from core.artifacts import stage_relpath
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
@@ -859,6 +863,195 @@ class IrTabsMixin:
         self.statusBar().showMessage(tr("tab_c_skeleton"))
         return True
 
+    # -- IDE-инструменты вариантов: компиляция текущего, сборка всех HEX,
+    #    хост-запуск, зависимости, профиль -----------------------------------
+
+    def _project_sketch_dir(self) -> Path | None:
+        """Каталог скетча проекта (reconstructed_src/sketch/<name>) или None."""
+        root = self._project_root()
+        if root is None:
+            return None
+        rel = stage_relpath("cpp_strict", self._arduino_project_name())
+        return (root / rel).parent if rel else None
+
+    def _current_variant_editor(self):
+        """(variant, editor) текущей открытой страницы или (None, None)."""
+        mapping = {
+            "cpp": ("cpp", "cpp_editor"),
+            "cpp_strict": ("strict", "cpp_strict_editor"),
+            "cpp_heuristic": ("heuristic", "cpp_heuristic_editor"),
+            "merged_cpp": ("merged", "merged_cpp_editor"),
+            "c_skeleton": ("c_skeleton", "c_skeleton_editor"),
+            "pseudo_c": ("pseudo", "pseudo_c_editor"),
+            "arduino": ("sketch", "arduino_editor"),
+        }
+        tabs = getattr(self, "_open_pages", None) or {}
+        idx = self.main_tabs.currentIndex() if hasattr(self, "main_tabs") else -1
+        key = next((k for k, i in tabs.items() if i == idx), None)
+        if key not in mapping:
+            return None, None
+        variant, attr = mapping[key]
+        return variant, getattr(self, attr, None)
+
+    def _variant_compile_prereqs(self, variant: str) -> Path | None:
+        """Общие проверки компиляции варианта; возвращает build-каталог или None."""
+        if not self.current_project_dir:
+            QMessageBox.warning(self, "Внимание", "Сначала создайте или откройте проект.")
+            return None
+        prof = get_mcu_profile(self.current_mcu) or {}
+        if prof.get("architecture") != "avr":
+            QMessageBox.information(
+                self, "Компиляция C++",
+                f"Встроенная компиляция C++ пока поддерживает только AVR (выбран {self.current_mcu}).")
+            return None
+        sketch_dir = self._project_sketch_dir()
+        if sketch_dir is None:
+            QMessageBox.warning(self, "Внимание", "Не определён каталог скетча проекта.")
+            return None
+        return sketch_dir / "build"
+
+    def action_compile_current_variant(self) -> None:
+        """Компиляция варианта ТЕКУЩЕЙ вкладки в HEX (legacy cpp — как раньше)."""
+        variant, editor = self._current_variant_editor()
+        if variant is None:
+            self.action_compile_cpp()
+            return
+        if variant == "cpp":
+            self.action_compile_cpp()
+            return
+        if variant in ("sketch", "sketch_ready"):
+            self.action_arduino_compile()
+            return
+        code = editor.toPlainText() if editor is not None else ""
+        if not code.strip():
+            QMessageBox.warning(self, "Внимание", "Текущий вариант пуст: сначала постройте трек.")
+            return
+        build_dir = self._variant_compile_prereqs(variant)
+        if build_dir is None:
+            return
+        self._start_worker(
+            "compile_cpp", tr("status_compile_progress"),
+            compiler=self.compiler, cpp_code=code,
+            output_hex=build_dir / f"{variant}.hex",
+            mcu_type=self.current_mcu, f_cpu=self.current_f_cpu,
+            variant=variant)
+
+    def action_check_current_syntax(self) -> None:
+        """Проверка синтаксиса варианта ТЕКУЩЕЙ вкладки."""
+        variant, editor = self._current_variant_editor()
+        if variant is None or variant == "cpp":
+            self.action_check_cpp_syntax()
+            return
+        if variant in ("sketch", "sketch_ready"):
+            self.action_arduino_compile()
+            return
+        code = editor.toPlainText() if editor is not None else ""
+        if not code.strip():
+            QMessageBox.warning(self, "Внимание", "Текущий вариант пуст: сначала постройте трек.")
+            return
+        self._start_worker(
+            "check_syntax", "Проверка синтаксиса C++ (avr-g++ -fsyntax-only)...",
+            compiler=self.compiler, cpp_code=code,
+            mcu_type=self.current_mcu, f_cpu=self.current_f_cpu,
+            variant=variant)
+
+    def action_run_current_variant(self) -> None:
+        """Хост-запуск варианта ТЕКУЩЕЙ вкладки (хост-g++ + стабы, таймаут)."""
+        variant, editor = self._current_variant_editor()
+        if variant is None or editor is None:
+            QMessageBox.information(
+                self, tr("btn_run_variant"),
+                "Откройте вкладку с C++-вариантом или скетчем и запустите её код.")
+            return
+        code = editor.toPlainText()
+        if not code.strip():
+            QMessageBox.warning(self, "Внимание", "Текущий вариант пуст: сначала постройте трек.")
+            return
+        self._start_worker(
+            "run_variant", tr("status_run_variant"),
+            source_text=code, timeout_s=5.0, loop_calls=1, variant=variant)
+
+    def action_build_all_variants(self) -> None:
+        """Собрать HEX всех вариантов каталога скетча проекта."""
+        sketch_dir = self._project_sketch_dir()
+        if sketch_dir is None or not sketch_dir.is_dir():
+            QMessageBox.warning(
+                self, "Внимание",
+                "Нет каталога скетча проекта. Сначала постройте треки/скетч конвейером или кнопками треков.")
+            return
+        from core.arduino_compiler import ArduinoCliCompiler, fqbn_for_board
+
+        fqbn = fqbn_for_board(getattr(self, "current_board_id", "") or "") or ""
+        original_sha = None
+        try:
+            from core.artifacts import sha256_file
+
+            _orig = self.pm.get_original_firmware_path() if hasattr(self, "pm") else None
+            if _orig:
+                original_sha = sha256_file(_orig)
+        except Exception:
+            original_sha = None
+        self._start_worker(
+            "build_all_variants", tr("status_build_all_variants"),
+            sketch_dir=str(sketch_dir), build_dir=str(sketch_dir / "build"),
+            cpp_compiler=self.compiler,
+            arduino_compiler=ArduinoCliCompiler.from_config(),
+            mcu_type=self.current_mcu, f_cpu=self.current_f_cpu,
+            board_id=getattr(self, "current_board_id", "") or "",
+            fqbn=fqbn, original_sha256=original_sha,
+            project_dir=str(self.current_project_dir) if self.current_project_dir else "")
+
+    def action_show_dependencies(self) -> None:
+        """Диалог зависимостей: заголовки вариантов × тулчейны × ядро Arduino."""
+        sources: dict[str, str] = {}
+        sketch_dir = self._project_sketch_dir()
+        file_map = (("strict", "strict.cpp"), ("heuristic", "heuristic.cpp"),
+                    ("merged", "merged.cpp"), ("c_skeleton", "c_skeleton.c"))
+        editor_map = {"strict": "cpp_strict_editor", "heuristic": "cpp_heuristic_editor",
+                      "merged": "merged_cpp_editor", "c_skeleton": "c_skeleton_editor",
+                      "sketch": "arduino_editor"}
+        for name, filename in file_map:
+            candidate = (sketch_dir / filename) if sketch_dir else None
+            if candidate is not None and candidate.is_file():
+                sources[name] = candidate.read_text(encoding="utf-8", errors="replace")
+            else:
+                editor = getattr(self, editor_map[name], None)
+                text = editor.toPlainText() if editor is not None else ""
+                if text.strip():
+                    sources[name] = text
+        if sketch_dir is not None and sketch_dir.is_dir():
+            for ino in sorted(sketch_dir.glob("*.ino")):
+                sources["sketch"] = ino.read_text(encoding="utf-8", errors="replace")
+                break
+        if not sources:
+            editor = getattr(self, "arduino_editor", None)
+            text = editor.toPlainText() if editor is not None else ""
+            if text.strip():
+                sources["sketch"] = text
+        if not sources:
+            QMessageBox.information(
+                self, tr("btn_dependencies"),
+                "Нет вариантов для анализа зависимостей: постройте треки или скетч.")
+            return
+        from core.arduino_compiler import ArduinoCliCompiler
+
+        report = dependency_report(
+            sources, toolchain=getattr(self, "toolchain", None),
+            arduino_compiler=ArduinoCliCompiler.from_config(),
+            board_id=getattr(self, "current_board_id", "") or "")
+        DependenciesDialog(report, self).exec()
+
+    def action_show_profiler(self) -> None:
+        """Профиль прошивки: статика IR сразу, динамический прогон — воркером."""
+        program = self._dual_track_program()
+        if program is None:
+            return
+        self._pending_static_profile = profile_program(program)
+        self._start_worker(
+            "profile_execution", tr("status_profiler"),
+            raw_asm=self._get_raw_asm(), mcu_type=self.current_mcu,
+            f_cpu=self.current_f_cpu, max_steps=20000)
+
     def action_show_merged_track(self) -> bool:
         """Merged-трек DREAD-1/2/3 (вкладка): синхронно, кап мутантов ограничен."""
         program = self._dual_track_program()
@@ -1418,6 +1611,9 @@ class IrTabsMixin:
         dock = getattr(self, "dock_files", None)
         if dock is not None and hasattr(dock, "refresh_project_files"):
             dock.refresh_project_files(getattr(self, "current_project_dir", None))
+        cmd_terminal = getattr(self, "dock_cmd_terminal", None)
+        if cmd_terminal is not None and hasattr(cmd_terminal, "set_working_directory"):
+            cmd_terminal.set_working_directory(getattr(self, "current_project_dir", None))
 
 
 def _bullet_list(reasons: list) -> str:
