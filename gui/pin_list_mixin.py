@@ -59,8 +59,7 @@ class PinListMixin:
         if current.strip() and self._without_inserted_pins(current).strip() != code.strip():
             answer = QMessageBox.question(
                 self, tr("title_generate_cpp_ir"),
-                "Текущий C++ будет заменён сгенерированным из IR.\n"
-                + self._cpp_backup_hint("ir"))
+                tr("msg_replace_cpp_ir").format(hint=self._cpp_backup_hint("ir")))
             if answer != QMessageBox.StandardButton.Yes:
                 return
             if self.current_project_dir:

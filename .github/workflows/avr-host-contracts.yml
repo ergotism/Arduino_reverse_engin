@@ -35,7 +35,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends gcc-avr binutils-avr avr-libc libgl1 libegl1 libopengl0
-          python -m pip install -r requirements.txt pytest z3-solver
+          python -m pip install -r requirements.txt pytest "z3-solver>=4.12,<6"
       - name: Run full test suite (offscreen Qt, fake SimulIDE runners)
         env:
           QT_QPA_PLATFORM: offscreen

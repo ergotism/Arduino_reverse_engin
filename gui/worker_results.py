@@ -103,7 +103,9 @@ class WorkerResultsMixin:
         variants = report.get("variants", []) or []
         table = QTableWidget(len(variants), 7)
         table.setHorizontalHeaderLabels(
-            ["Вариант", "Статус", "Flash", "SRAM стат.", "Время, с", "Ошибки/Предупр.", "HEX"])
+            [tr("problems_col_variant"), tr("build_col_status"), "Flash",
+             tr("build_col_ram"), tr("build_col_time"),
+             tr("build_col_errors"), "HEX"])
         for row, v in enumerate(variants):
             diags = v.get("diagnostics") or []
             errs = sum(1 for d in diags if "error" in str(d.get("severity", "")))
@@ -139,17 +141,17 @@ class WorkerResultsMixin:
         layout = QVBoxLayout(dlg)
         status = []
         if res.get("timed_out"):
-            status.append("таймаут (не завершился)")
+            status.append(tr("run_status_timeout"))
         elif res.get("ran"):
-            status.append(f"код возврата {res.get('exit_code')}")
+            status.append(tr("run_status_exit").format(code=res.get("exit_code")))
         elif res.get("compiled"):
-            status.append("собран, не запущен")
+            status.append(tr("run_status_compiled"))
         else:
-            status.append("не собран")
-        summary = (
-            f"Вариант: {res.get('variant') or '—'} · режим: {res.get('mode')} · "
-            f"{'; '.join(status)} · время: {res.get('wall_s')} с · "
-            f"пик RSS: {res.get('peak_rss_kb')} KiB")
+            status.append(tr("run_status_not_built"))
+        summary = tr("run_summary").format(
+            variant=res.get("variant") or "—", mode=res.get("mode"),
+            status="; ".join(status), wall=res.get("wall_s"),
+            rss=res.get("peak_rss_kb"))
         layout.addWidget(QLabel(summary))
         if res.get("note"):
             layout.addWidget(QLabel(str(res["note"])))
@@ -160,7 +162,7 @@ class WorkerResultsMixin:
         text = str(res.get("stdout") or "")
         if res.get("stderr"):
             text += ("\n--- stderr ---\n" if text else "") + str(res["stderr"])
-        out.setPlainText(text or "(вывода нет)")
+        out.setPlainText(text or tr("run_no_output"))
         layout.addWidget(out)
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         buttons.rejected.connect(dlg.reject)
@@ -174,36 +176,37 @@ class WorkerResultsMixin:
         static = getattr(self, "_pending_static_profile", None) or {}
         lines: list[str] = []
         if static:
-            lines.append(
-                f"Программа ({static.get('mcu_type')}): функций {static.get('functions')}, "
-                f"инструкций {static.get('instructions')}, "
-                f"оценка flash {static.get('flash_bytes_estimate')} байт, "
-                f"векторов {static.get('vectors')}, ISR-функций {static.get('isr_functions')}, "
-                f"с косвенными переходами {static.get('functions_with_indirect')}.")
-        lines.append(
-            f"Динамический прогон: статус {execution.get('status')}, "
-            f"шагов {execution.get('executed_steps')}, уникальных PC {execution.get('unique_pcs')}.")
+            lines.append(tr("prof_program").format(
+                mcu=static.get("mcu_type"), functions=static.get("functions"),
+                instructions=static.get("instructions"),
+                flash=static.get("flash_bytes_estimate"),
+                vectors=static.get("vectors"), isr=static.get("isr_functions"),
+                indirect=static.get("functions_with_indirect")))
+        lines.append(tr("prof_execution").format(
+            status=execution.get("status"),
+            steps=execution.get("executed_steps"),
+            pcs=execution.get("unique_pcs")))
         if execution.get("error"):
-            lines.append(f"Останов исполнителя: {execution['error']}")
+            lines.append(tr("prof_stopped").format(error=execution["error"]))
         hot_fns = execution.get("hot_functions") or []
         if hot_fns:
-            lines.append("Горячие функции: " + ", ".join(
-                f"{h.get('address')}({h.get('name')})×{h.get('executed')}" for h in hot_fns[:5]))
+            lines.append(tr("prof_hot_functions").format(items=", ".join(
+                f"{h.get('address')}({h.get('name')})×{h.get('executed')}" for h in hot_fns[:5])))
         hot_ins = execution.get("hot_instructions") or []
         if hot_ins:
-            lines.append("Горячие инструкции: " + ", ".join(
-                f"{h.get('address')} {h.get('mnemonic')}×{h.get('executed')}" for h in hot_ins[:5]))
+            lines.append(tr("prof_hot_instructions").format(items=", ".join(
+                f"{h.get('address')} {h.get('mnemonic')}×{h.get('executed')}" for h in hot_ins[:5])))
         builds = getattr(self, "_last_build_report", None) or {}
         for v in builds.get("variants", []) or []:
-            lines.append(
-                f"Вариант {v.get('name')}: {'OK' if v.get('success') else '✗'} "
-                f"flash={v.get('flash_used')}, SRAM стат.={v.get('ram_static_used')}, "
-                f"время={v.get('elapsed_s')} с.")
+            lines.append(tr("prof_variant").format(
+                name=v.get("name"), mark="OK" if v.get("success") else "✗",
+                flash=v.get("flash_used"), ram=v.get("ram_static_used"),
+                time=v.get("elapsed_s")))
         run_res = getattr(self, "_last_run_result", None) or {}
         if run_res:
-            lines.append(
-                f"Хост-запуск ({run_res.get('mode')}): время {run_res.get('wall_s')} с, "
-                f"пик RSS {run_res.get('peak_rss_kb')} KiB, таймаут={run_res.get('timed_out')}.")
+            lines.append(tr("prof_host_run").format(
+                mode=run_res.get("mode"), wall=run_res.get("wall_s"),
+                rss=run_res.get("peak_rss_kb"), timeout=run_res.get("timed_out")))
         text = QPlainTextEdit()
         text.setReadOnly(True)
         text.setPlainText("\n".join(lines))
@@ -216,8 +219,8 @@ class WorkerResultsMixin:
     def _cpp_backup_hint(self, tag: str) -> str:
         """Что случится с текущим C++ при замене (для диалога подтверждения)."""
         if not self.current_project_dir:
-            return "Проект не открыт: прежний код нигде не сохранится."
-        return f"Прежний код будет сохранён в reconstructed_src/reconstructed_before_{tag}_*.cpp."
+            return tr("msg_backup_hint_no_project")
+        return tr("msg_backup_hint_saved").format(tag=tag)
 
     def _backup_cpp_before_replace(self, new_code: str, tag: str = "ai") -> str | None:
         """Сохраняет текущий C++ перед заменой.
