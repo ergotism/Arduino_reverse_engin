@@ -1,7 +1,6 @@
 # Детекторы API по регистрам: Wire/SPI/EEPROM/Servo/tone/attachInterrupt
 
-Дата: 2026-12-28. Расширение каталога API пробами; см. исторические планы
-(`REFORM_PLAN.md`, `ARDUINO_OFFLINE_SIMULIDE_PLAN.md`; в репозиторий не включены).
+Дата: 2026-12-28. Расширение каталога API пробами.
 
 ## Принцип
 

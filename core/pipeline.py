@@ -95,7 +95,7 @@ class PipelineOptions:
     project_name: str = "sketch"
     board_id: str = ""
     fqbn: str = ""
-    # Один продуктовый путь (исторический аудит реконструкции, шаг S1):
+    # Один продуктовый путь (шаг S1):
     # единственный C++ — native.cpp рядом со скетчем (arduino_emitter +
     # ir_native_cpp) плюс двухтрековый parallel-вывод плана v2.
     generate_sketch: bool = True
