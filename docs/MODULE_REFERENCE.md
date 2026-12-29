@@ -3125,7 +3125,7 @@ arduino-cli требует `<dir>/<dir>.ino`; проверяем до запус
 
 Собирает скетч офлайн; результат — HEX/ELF + манифест. Fail-closed при ошибках.
 
-#### Метод `check_syntax(self, sketch_dir: str | Path, fqbn: str, *, libraries: Sequence[str | Path]=(), timeout: int=_COMPILE_TIMEOUT_SEC) -> dict`
+#### Метод `check_syntax(self, sketch_dir: str | Path, fqbn: str, *, libraries: Sequence[str | Path]=(), timeout: int=_COMPILE_TIMEOUT_SEC, temp_root: str | Path | None=None) -> dict`
 
 Полная офлайн-компиляция во временный каталог (`.ino` одной строкой не проверить).
 
@@ -3351,6 +3351,10 @@ SHA-256 файла в нижнем регистре (правило проект
 ### Класс `BaseBackend(ABC)`
 
 Абстрактный интерфейс платформы МК/ЭБУ для дизассемблирования и (опционально) сборки.
+
+#### Метод `_temp_dir(self, prefix: str) -> tempfile.TemporaryDirectory`
+
+Временный каталог бэкенда: под temp_root (создаётся), иначе системный.
 
 #### Метод `capabilities(self) -> Dict[str, bool]`
 
@@ -3691,6 +3695,10 @@ Repairs common non-C identifiers emitted from Rizin/Ghidra pseudocode.
 
 Убирает из stderr служебный вывод `-H`, оставляя диагностику.
 
+### Функция `_temp_parent(temp_root) -> str | None`
+
+Каталог для TemporaryDirectory: temp_root (создаётся при необходимости) или None — системный TEMP (инструменты/тесты без проектного контекста).
+
 ### Класс `CppCompiler`
 
 #### Метод `__init__(self, custom_bin_dir: str | Path | None=None, toolchain: ToolchainPaths | None=None)`
@@ -3711,15 +3719,15 @@ Repairs common non-C identifiers emitted from Rizin/Ghidra pseudocode.
 
 Первый подключённый файл вне временного каталога, тулчейна и явно разрешённых каталогов (библиотеки/`-I` проекта) — по выводу `-H`.
 
-#### Метод `compile_cpp(self, cpp_code: str, output_hex: Path, mcu_type: str='atmega328p', f_cpu: int | None=None, *, diagnostic_elf: Path | None=None, extra_include_dirs=()) -> dict`
+#### Метод `compile_cpp(self, cpp_code: str, output_hex: Path, mcu_type: str='atmega328p', f_cpu: int | None=None, *, diagnostic_elf: Path | None=None, extra_include_dirs=(), temp_root=None) -> dict`
 
 Собирает C++ в HEX; optional exact linked ELF for diagnostics only.
 
 #### Метод `_record_build(self, output_hex: Path, source: str, mcu_type: str, f_cpu: int | None, result: dict) -> None`
 
-#### Метод `_compile_cpp(self, cpp_code: str, output_hex: Path, mcu_type: str, f_cpu: int | None, diagnostic_elf: Path | None=None, extra_include_dirs=()) -> dict`
+#### Метод `_compile_cpp(self, cpp_code: str, output_hex: Path, mcu_type: str, f_cpu: int | None, diagnostic_elf: Path | None=None, extra_include_dirs=(), temp_root=None) -> dict`
 
-#### Метод `check_syntax(self, cpp_code: str, mcu_type: str='atmega328p', f_cpu: int | None=None, *, extra_include_dirs=()) -> dict`
+#### Метод `check_syntax(self, cpp_code: str, mcu_type: str='atmega328p', f_cpu: int | None=None, *, extra_include_dirs=(), temp_root=None) -> dict`
 
 Быстрая проверка синтаксиса и предупреждений через avr-g++ -fsyntax-only.
 
@@ -4957,7 +4965,7 @@ InstallLocation/DisplayIcon установки «Arduino IDE» из реестр
 
 ### Функция `_finish(result: dict[str, Any]) -> dict[str, Any]`
 
-### Функция `build_variant_cpp(source: VariantSource, out_hex: str | Path, *, cpp_compiler: Any, mcu_type: str='atmega328p', f_cpu: Optional[int]=None) -> dict[str, Any]`
+### Функция `build_variant_cpp(source: VariantSource, out_hex: str | Path, *, cpp_compiler: Any, mcu_type: str='atmega328p', f_cpu: Optional[int]=None, temp_root: Any=None) -> dict[str, Any]`
 
 Один cpp/c-вариант → HEX через CppCompiler (avr-g++ + avr-objcopy).
 
@@ -4965,7 +4973,7 @@ InstallLocation/DisplayIcon установки «Arduino IDE» из реестр
 
 Готовый .ino-скетч → HEX через arduino-cli.
 
-### Функция `build_all_variants(sketch_dir: str | Path, build_dir: str | Path, *, cpp_compiler: Any=None, arduino_compiler: Any=None, mcu_type: str='atmega328p', f_cpu: Optional[int]=None, board_id: str='', fqbn: str='', original_sha256: Optional[str]=None, variants: Optional[list[VariantSource]]=None) -> dict[str, Any]`
+### Функция `build_all_variants(sketch_dir: str | Path, build_dir: str | Path, *, cpp_compiler: Any=None, arduino_compiler: Any=None, mcu_type: str='atmega328p', f_cpu: Optional[int]=None, board_id: str='', fqbn: str='', original_sha256: Optional[str]=None, temp_root: Any=None, variants: Optional[list[VariantSource]]=None) -> dict[str, Any]`
 
 Собрать все обнаруженные варианты каталога скетча в HEX.
 
@@ -6008,7 +6016,7 @@ ASM-текст ELF-секций через objdump-бэкенд по архит�
 > gui/theme_manager.py
 > Global QSS themes and theme-aware editor/highlighter palettes.
 
-Константы модуля: `THEMES = {'dark': 'Ultra Charcoal (Тёмная)', 'light': 'Clean Light (Светлая)', 'matrix…`, `_PALETTES = {'dark': {'accent': '#0EA5E9', 'accent_strong': '#0284C7', 'accent_text': '#3…`
+Константы модуля: `THEMES = {'dark': 'Ultra Charcoal', 'light': 'Clean Light', 'matrix': 'Matrix Terminal…`, `_PALETTES = {'dark': {'accent': '#0EA5E9', 'accent_strong': '#0284C7', 'accent_text': '#3…`
 
 ### Функция `normalize_theme_name(theme_name: str='dark') -> str`
 

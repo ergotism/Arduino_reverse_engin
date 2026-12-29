@@ -1,4 +1,5 @@
 # core/backends/base_backend.py
+import tempfile
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -12,6 +13,21 @@ class BaseBackend(ABC):
     supported_architectures: Tuple[str, ...] = ()
     supports_assembly: bool = True
     supports_decompile: bool = False
+
+    # Корень для временных каталогов бэкенда. None — системный TEMP (поведение
+    # по умолчанию для инструментов/тестов). GUI-приложение выставляет
+    # проектный .tmp (ProjectManager.ensure_temp_dir), чтобы все временные
+    # данные проекта жили в папке проекта, а не в %TEMP% (политика PR #53).
+    temp_root: Optional[Path] = None
+
+    def _temp_dir(self, prefix: str) -> tempfile.TemporaryDirectory:
+        """Временный каталог бэкенда: под temp_root (создаётся), иначе системный."""
+        root: Optional[str] = None
+        if self.temp_root is not None:
+            root_path = Path(self.temp_root)
+            root_path.mkdir(parents=True, exist_ok=True)
+            root = str(root_path)
+        return tempfile.TemporaryDirectory(prefix=prefix, dir=root)
 
     def capabilities(self) -> Dict[str, bool]:
         return {

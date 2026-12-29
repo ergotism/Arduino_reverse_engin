@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 
 from core.analysis.ir_program import IRProgram
 from core.debugger import AvrDebugger
+from core.i18n import tr
 from core.system_monitor import SystemMonitor
 
 _WATCH_MEMORY = (0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A, 0x2B, 0x5D, 0x5E, 0x5F)
@@ -34,25 +35,25 @@ class DebugMonitorDockWidget(QWidget):
         lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(4)
 
-        self.lbl_status = QLabel("Отладчик: откройте ASM (нужна IR-программа) и нажмите «Сброс».")
+        self.lbl_status = QLabel(tr("dbg_status_initial"))
         self.lbl_status.setWordWrap(True)
         lay.addWidget(self.lbl_status)
 
         btn_row = QHBoxLayout()
-        self.btn_reset = QPushButton("⟲ Сброс")
-        self.btn_reset.setToolTip("Новая сессия с reset-вектора (или выбранной функции)")
+        self.btn_reset = QPushButton(tr("dbg_btn_reset"))
+        self.btn_reset.setToolTip(tr("dbg_tip_reset"))
         self.btn_reset.clicked.connect(lambda: self.bind_program(self._program))
-        self.btn_step = QPushButton("Шаг →")
-        self.btn_step.setToolTip("Выполнить одну инструкцию (step-into)")
+        self.btn_step = QPushButton(tr("dbg_btn_step"))
+        self.btn_step.setToolTip(tr("dbg_tip_step"))
         self.btn_step.clicked.connect(self._on_step)
-        self.btn_step_over = QPushButton("Шаг через")
-        self.btn_step_over.setToolTip("call/rcall выполнить до return-site")
+        self.btn_step_over = QPushButton(tr("dbg_btn_step_over"))
+        self.btn_step_over.setToolTip(tr("dbg_tip_step_over"))
         self.btn_step_over.clicked.connect(self._on_step_over)
-        self.btn_continue = QPushButton("▶ До breakpoint")
-        self.btn_continue.setToolTip("Выполнять (с лимитом шагов) до breakpoint или отказа")
+        self.btn_continue = QPushButton(tr("dbg_btn_continue"))
+        self.btn_continue.setToolTip(tr("dbg_tip_continue"))
         self.btn_continue.clicked.connect(self._on_continue)
-        self.btn_bp = QPushButton("⚑ Breakpoint на PC")
-        self.btn_bp.setToolTip("Переключить breakpoint по текущему PC")
+        self.btn_bp = QPushButton(tr("dbg_btn_bp"))
+        self.btn_bp.setToolTip(tr("dbg_tip_bp"))
         self.btn_bp.clicked.connect(self._on_toggle_breakpoint)
         for button in (self.btn_reset, self.btn_step, self.btn_step_over, self.btn_bp, self.btn_continue):
             button.setStyleSheet("padding: 2px 6px; font-size: 11px;")
@@ -76,7 +77,7 @@ class DebugMonitorDockWidget(QWidget):
         if program is None:
             self._debugger = None
             self._monitor = None
-            self.lbl_status.setText("Отладчик: IR-программа недоступна. Дизассемблируйте прошивку AVR.")
+            self.lbl_status.setText(tr("dbg_status_no_ir"))
             self.txt_state.setPlainText("")
             self._refresh_controls()
             return False
@@ -86,10 +87,10 @@ class DebugMonitorDockWidget(QWidget):
         except Exception as exc:  # сессия не должна ронять IDE
             self._debugger = None
             self._monitor = None
-            self.lbl_status.setText(f"Отладчик: не удалось создать сессию: {exc}")
+            self.lbl_status.setText(tr("dbg_status_create_failed").format(exc))
             self._refresh_controls()
             return False
-        self._refresh_view("сессия создана")
+        self._refresh_view(tr("dbg_note_created"))
         return True
 
     def apply_theme(self, theme_name: str) -> None:
@@ -101,27 +102,28 @@ class DebugMonitorDockWidget(QWidget):
             return
         stop = self._debugger.step()
         self._monitor.snapshot()
-        self._refresh_view(f"шаг: {stop.reason} {stop.detail}".strip())
+        self._refresh_view(tr("dbg_note_step").format(stop.reason, stop.detail).strip())
 
     def _on_step_over(self) -> None:
         if self._debugger is None or self._monitor is None:
             return
         stop = self._debugger.step_over()
         self._monitor.snapshot()
-        self._refresh_view(f"шаг через вызов: {stop.reason} {stop.detail}".strip())
+        self._refresh_view(tr("dbg_note_step_over").format(stop.reason, stop.detail).strip())
 
     def _on_continue(self) -> None:
         if self._debugger is None or self._monitor is None:
             return
         stop = self._debugger.continue_run()
         self._monitor.snapshot()
-        self._refresh_view(f"останов: {stop.reason} {stop.detail}".strip())
+        self._refresh_view(tr("dbg_note_stop").format(stop.reason, stop.detail).strip())
 
     def _on_toggle_breakpoint(self) -> None:
         if self._debugger is None:
             return
         bp = self._debugger.toggle_breakpoint(self._debugger.pc)
-        self._refresh_view(f"breakpoint {bp.address_hex}: {'вкл' if bp.enabled else 'выкл'}")
+        self._refresh_view(tr("dbg_bp_state").format(
+            bp.address_hex, tr("dbg_on") if bp.enabled else tr("dbg_off")))
 
     # -- отображение --------------------------------------------------------------
     def _refresh_controls(self) -> None:
@@ -137,23 +139,24 @@ class DebugMonitorDockWidget(QWidget):
         stop = self._debugger.last_stop
         reason = f"{stop.reason} ({stop.pc_hex}) {stop.detail}".strip() if stop else note
         self.lbl_status.setText(
-            f"Отладчик·монитор: {reason} · шагов {self._debugger.step_count} · "
-            f"подмножество avr_executor, периферия не моделируется."
-        )
+            tr("dbg_status_line").format(reason, self._debugger.step_count))
         snap = self._debugger.snapshot()
         text = self._monitor.render_text()
         stack = "  ".join(
             f"{frame['function']}@{frame['pc']}" for frame in reversed(snap["call_stack"]))
         bps = ", ".join(
-            f"{bp.address_hex}{'*' if bp.enabled else ' (выкл)'}×{bp.hit_count}"
+            f"{bp.address_hex}{'*' if bp.enabled else tr('dbg_bp_off_suffix')}×{bp.hit_count}"
             for bp in self._debugger.breakpoints.values()) or "—"
         coverage = self._debugger.coverage()
         text += (
-            f"Стек вызовов: {stack}\n"
-            f"Breakpoints: {bps}\n"
-            f"Покрытие функции {coverage.get('name', '?')}: "
-            f"инструкций {coverage.get('instructions_executed')}/{coverage.get('instructions_total')}, "
-            f"ветвей обеими сторонами {coverage.get('branches_both_sides')}/{coverage.get('branches_total')}\n"
-            f"Примечание: {coverage.get('note', '')}"
+            tr("dbg_call_stack").format(stack) + "\n"
+            + tr("dbg_breakpoints_line").format(bps) + "\n"
+            + tr("dbg_coverage").format(
+                coverage.get('name', '?'),
+                coverage.get('instructions_executed'),
+                coverage.get('instructions_total'),
+                coverage.get('branches_both_sides'),
+                coverage.get('branches_total')) + "\n"
+            + tr("dbg_note_line").format(coverage.get('note', ''))
         )
         self.txt_state.setPlainText(text)

@@ -175,6 +175,11 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                     extra_paths=self._extra_backend_paths(),
                 )
             )
+        try:
+            # Временные каталоги бэкенда — в проектном .tmp (см. _start_worker).
+            self.backend.temp_root = self.pm.ensure_temp_dir()
+        except Exception:
+            pass
 
     def _init_services(self) -> None:
         self._select_backend()
@@ -1020,6 +1025,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             return False
 
         self._set_pipeline_enabled(False)
+        # Единая точка TEMP-политики: все фоновые сборки/дизассемблирования
+        # кладут временные файлы в проектный .tmp, а не в системный %TEMP%.
+        kwargs.setdefault("temp_root", str(self.pm.ensure_temp_dir()))
         worker = PipelineWorker(action_name, progress_msg=progress_msg, **kwargs)
         worker.setParent(self)
         worker.progress.connect(self.statusBar().showMessage)

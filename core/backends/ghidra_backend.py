@@ -129,7 +129,7 @@ class GhidraHeadlessBackend(BaseBackend):
         segments_meta = [{"name": n, "start": s, "end": s + len(r)} for n, s, r in loaded]
         addr_bits = int(prof.get("address_bits", 32))
 
-        with tempfile.TemporaryDirectory(prefix="mcu_ghidra_") as tmp:
+        with self._temp_dir("mcu_ghidra_") as tmp:
             tmp_p = Path(tmp)
             proj_dir = tmp_p / "proj"
             proj_dir.mkdir()

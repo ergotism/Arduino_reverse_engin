@@ -84,7 +84,7 @@ def _finish(result: dict[str, Any]) -> dict[str, Any]:
 
 def build_variant_cpp(source: VariantSource, out_hex: str | Path, *,
                         cpp_compiler: Any, mcu_type: str = "atmega328p",
-                        f_cpu: Optional[int] = None) -> dict[str, Any]:
+                        f_cpu: Optional[int] = None, temp_root: Any = None) -> dict[str, Any]:
     """Один cpp/c-вариант → HEX через CppCompiler (avr-g++ + avr-objcopy)."""
     result = _base_result(source, time.monotonic())
     try:
@@ -96,7 +96,10 @@ def build_variant_cpp(source: VariantSource, out_hex: str | Path, *,
         result["error"] = f"{source.path.name} пуст."
         return _finish(result)
     try:
-        res = cpp_compiler.compile_cpp(code, Path(out_hex), mcu_type=mcu_type, f_cpu=f_cpu)
+        compile_kwargs: dict[str, Any] = {"mcu_type": mcu_type, "f_cpu": f_cpu}
+        if temp_root is not None:
+            compile_kwargs["temp_root"] = temp_root
+        res = cpp_compiler.compile_cpp(code, Path(out_hex), **compile_kwargs)
     except Exception as exc:  # сборщик варианта не должен ломать остальные
         result["stage"] = "internal"
         result["error"] = f"Исключение сборщика: {exc}"
@@ -162,6 +165,7 @@ def build_all_variants(sketch_dir: str | Path, build_dir: str | Path, *,
                          board_id: str = "",
                          fqbn: str = "",
                          original_sha256: Optional[str] = None,
+                         temp_root: Any = None,
                          variants: Optional[list[VariantSource]] = None) -> dict[str, Any]:
     """Собрать все обнаруженные варианты каталога скетча в HEX.
 
@@ -196,7 +200,8 @@ def build_all_variants(sketch_dir: str | Path, build_dir: str | Path, *,
         if source.kind == "cpp":
             results.append(build_variant_cpp(
                 source, out_root / f"{source.name}.hex",
-                cpp_compiler=cpp_compiler, mcu_type=mcu_type, f_cpu=f_cpu))
+                cpp_compiler=cpp_compiler, mcu_type=mcu_type, f_cpu=f_cpu,
+                temp_root=temp_root))
         elif source.kind == "sketch":
             results.append(build_variant_sketch(
                 source.path, out_root / SKETCH_VARIANT,

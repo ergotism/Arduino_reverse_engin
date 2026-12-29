@@ -53,8 +53,16 @@ class PipelineWorker(QThread):
             from core.backends.objdump_backend import GenericObjdumpBackend
 
             backend = GenericObjdumpBackend(search_dirs=search_dirs)
+        temp_root = getattr(self, "kwargs", {}).get("temp_root")
+        if temp_root is not None:
+            backend.temp_root = Path(temp_root)
         texts = []
-        with _tempfile.TemporaryDirectory(prefix="sig-extract-") as tmp:
+        _root_dir = None
+        if temp_root is not None:
+            _root_path = Path(temp_root)
+            _root_path.mkdir(parents=True, exist_ok=True)
+            _root_dir = str(_root_path)
+        with _tempfile.TemporaryDirectory(prefix="sig-extract-", dir=_root_dir) as tmp:
             for idx, section in enumerate(sections):
                 seg_file = Path(tmp) / f"seg_{idx}.bin"
                 seg_file.write_bytes(section.data)
@@ -157,12 +165,15 @@ class PipelineWorker(QThread):
                     mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
                     f_cpu=self.kwargs.get("f_cpu"),
                     extra_include_dirs=tuple(self.kwargs.get("include_dirs") or ()),
+                    temp_root=self.kwargs.get("temp_root"),
                 ))
                 res["variant"] = self.kwargs.get("variant", "cpp")
                 self.result_ready.emit({"type": "check_syntax", "result": res})
 
             elif self.action_name == "rizin_decompile":
                 rz = RizinBackend(custom_rizin_path=self.kwargs.get("custom_rizin_path"))
+                if self.kwargs.get("temp_root") is not None:
+                    rz.temp_root = Path(self.kwargs["temp_root"])
                 res = rz.decompile_function(
                     self.kwargs["firmware_path"],
                     int(self.kwargs["address"]),
@@ -172,6 +183,8 @@ class PipelineWorker(QThread):
 
             elif self.action_name == "rizin_import":
                 rz = RizinBackend(custom_rizin_path=self.kwargs.get("custom_rizin_path"))
+                if self.kwargs.get("temp_root") is not None:
+                    rz.temp_root = Path(self.kwargs["temp_root"])
                 res = rz.analyze_firmware(
                     self.kwargs["firmware_path"],
                     mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
@@ -193,6 +206,7 @@ class PipelineWorker(QThread):
                     mcu_type=self.kwargs.get("mcu_type", "atmega328p"),
                     f_cpu=self.kwargs.get("f_cpu"),
                     extra_include_dirs=tuple(self.kwargs.get("include_dirs") or ()),
+                    temp_root=self.kwargs.get("temp_root"),
                 ))
                 res["variant"] = self.kwargs.get("variant", "cpp")
                 self.result_ready.emit({"type": "compile_cpp", "result": res})
@@ -208,7 +222,8 @@ class PipelineWorker(QThread):
                     f_cpu=self.kwargs.get("f_cpu"),
                     board_id=self.kwargs.get("board_id", ""),
                     fqbn=self.kwargs.get("fqbn", ""),
-                    original_sha256=self.kwargs.get("original_sha256"))
+                    original_sha256=self.kwargs.get("original_sha256"),
+                    temp_root=self.kwargs.get("temp_root"))
                 project_dir = self.kwargs.get("project_dir")
                 if project_dir:
                     try:

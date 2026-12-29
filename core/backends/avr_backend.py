@@ -363,7 +363,7 @@ class AVRBackend(BaseBackend):
         profile = self._get_profile(mcu_type)
         avr_arch = self._get_avr_arch(profile)
 
-        with tempfile.TemporaryDirectory(prefix="mcu_disasm_") as tmp:
+        with self._temp_dir("mcu_disasm_") as tmp:
             tmp_path = Path(tmp)
             prepared, base_addr, segments = self._prepare_segment_binaries(
                 p, tmp_path, max_span_bytes=max_span_bytes
@@ -743,7 +743,7 @@ class AVRBackend(BaseBackend):
 
         flags = _win_creation_flags()
 
-        with tempfile.TemporaryDirectory(prefix="mcu_asm_build_") as tmp:
+        with self._temp_dir("mcu_asm_build_") as tmp:
             tmp_p = Path(tmp)
             obj_file = tmp_p / "output.o"
             elf_file = tmp_p / "output.elf"
