@@ -83,12 +83,12 @@ def test_rules_from_named_instructions_skips_non_library_names():
         "main": body,
         "setup": body,
         "sub_00B6": body,
-        "_ZN7Serial5beginEm": body,  # C++ mangled без деманглирования
+        "_ZN6Serial5beginEm": body,  # C++ mangled -> минимальным деманглером
         "real_helper": body,
     })
-    assert [r.name for r in report.rules] == ["real_helper"]
+    assert [r.name for r in report.rules] == ["Serial__begin", "real_helper"]
     skipped = dict(report.skipped)
-    assert set(skipped) == {"main", "setup", "sub_00B6", "_ZN7Serial5beginEm"}
+    assert set(skipped) == {"main", "setup", "sub_00B6"}
 
 
 def test_rules_from_ir_program_fixture_roundtrip():
@@ -246,3 +246,29 @@ def test_worker_extract_signatures_current_writes_custom_db(tmp_path):
     assert res["rule_names"] == ["my_pick"]
     db = SignatureDatabase.from_json_file(target, include_builtin=False)
     assert [r.name for r in db.rules] == ["my_pick"]
+
+
+def test_demangle_simple_for_arduino_cpp_names():
+    from core.analysis.signature_extractor import demangle_simple
+
+    assert demangle_simple("_ZN14HardwareSerial5beginEm") == "HardwareSerial::begin"
+    assert demangle_simple("_ZN5Print5printEi") == "Print::print"
+    assert demangle_simple("_ZNK6String5c_strEv") == "String::c_str"
+    assert demangle_simple("_ZN6StringC1EPKc") == "String::String"
+    assert demangle_simple("_ZN6StringD1Ev") == "String::~String"
+    assert demangle_simple("_Z5delaym") == "delay"
+    assert demangle_simple("_ZN9TemplatesI6StringE3fooEv") == "Templates::foo"
+    assert demangle_simple("_ZSt4cout") is None
+    assert demangle_simple("plain_c_func") is None
+
+
+def test_mangled_method_becomes_sanitized_rule_name():
+    body = [
+        {"mnemonic": "ldi", "operands": ["r24", "0x01"], "bytes": [0, 0xE0]},
+        {"mnemonic": "inc", "operands": ["r24"], "bytes": [0x0C, 0x95]},
+        {"mnemonic": "ret", "operands": [], "bytes": [0x08, 0x95]},
+    ]
+    report = rules_from_named_instructions(
+        {"_ZN14HardwareSerial5beginEm": body, "_ZSt4cout": body})
+    assert [r.name for r in report.rules] == ["HardwareSerial__begin"]
+    assert [name for name, _reason in report.skipped] == ["_ZSt4cout"]

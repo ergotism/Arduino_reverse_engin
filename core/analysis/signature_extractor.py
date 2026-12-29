@@ -219,7 +219,10 @@ def rule_from_instructions(
     max_pattern_insns: int = DEFAULT_MAX_PATTERN_INSNS,
 ) -> Optional[FunctionSignatureRule]:
     """Одно правило из инструкций функции или None, если учить нечего."""
-    clean = sanitize_symbol_name(name, fallback_prefix="fn")
+    # C++-методы Arduino приходят mangled (_ZN13HardwareSerial5beginEm):
+    # простым деманглером сводим к Class__method, иначе правило было бы
+    # безымянным мусором в базе (а методы Serial/SPI/Wire — половина корпуса).
+    clean = sanitize_symbol_name(demangle_simple(name) or name, fallback_prefix="fn")
     if clean is None:
         return None
     coerced_all = _coerce_insns(insns)
@@ -247,6 +250,87 @@ def rule_from_instructions(
     )
 
 
+def _parse_length_prefixed(s: str, pos: int) -> Tuple[Optional[str], int]:
+    start = pos
+    while pos < len(s) and s[pos].isdigit():
+        pos += 1
+    if start == pos:
+        return None, pos
+    length = int(s[start:pos])
+    if length <= 0 or pos + length > len(s):
+        return None, pos
+    return s[pos:pos + length], pos + length
+
+
+def _skip_template_args(s: str, pos: int) -> int:
+    """Пропуск `I...E` (аргументы шаблона) с учётом вложенности; -1 при обрыве."""
+    depth = 0
+    while pos < len(s):
+        ch = s[pos]
+        if ch.isdigit():  # имя в аргументе шаблона пропускаем целиком по длине
+            _name, pos = _parse_length_prefixed(s, pos)
+            continue
+        if ch == "I":
+            depth += 1
+        elif ch == "E":
+            depth -= 1
+            if depth == 0:
+                return pos + 1
+        pos += 1
+    return -1
+
+
+def demangle_simple(name: str) -> Optional[str]:
+    """Минимальный деманглер Itanium для учебных сигнатур Arduino/C++.
+
+    Разбирает `_ZN13HardwareSerial5beginEm` -> `HardwareSerial::begin`,
+    `_ZNK...` (const-метод), конструкторы/деструкторы (`C1`/`D1` -> имя класса),
+    свободные функции `_Z5delaym` -> `delay`; аргументы шаблона пропускаются.
+    Полным деманглером не является: неразобранное возвращает None, и вызывающий
+    пропускает символ с объяснением, а не выдумывает имя.
+    """
+    raw = (name or "").strip()
+    if not raw.startswith("_Z") or raw.startswith("_ZSt"):
+        return None
+    s = raw[2:]
+    nested = s.startswith("N")
+    if nested:
+        s = s[1:]
+        if s.startswith("K"):  # const-метод: _ZNK...
+            s = s[1:]
+    components: List[str] = []
+    pos = 0
+    while pos < len(s):
+        ch = s[pos]
+        if nested and ch == "E":
+            break
+        if ch.isdigit():
+            comp, next_pos = _parse_length_prefixed(s, pos)
+            if comp is None:
+                return None
+            components.append(comp)
+            pos = next_pos
+            if pos < len(s) and s[pos] == "I":
+                pos = _skip_template_args(s, pos)
+                if pos < 0:
+                    return None
+            if not nested:
+                break
+            continue
+        if nested and ch in ("C", "D") and components \
+                and pos + 1 < len(s) and s[pos + 1].isdigit():
+            components.append(("~" if ch == "D" else "") + components[-1])
+            pos += 2
+            continue
+        break
+    if not components:
+        return None
+    if any(not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", c.lstrip("~"))
+           for c in components):
+        return None
+    return "::".join(components)
+
+
 def _skip_reason(name: str, skip_names: frozenset) -> Optional[str]:
     raw = (name or "").strip()
     if not raw:
@@ -257,8 +341,8 @@ def _skip_reason(name: str, skip_names: frozenset) -> Optional[str]:
         return "автоматическая заглушка дизассемблера, а не настоящее имя"
     if raw.startswith((".L", "$")):
         return "локальная метка компилятора"
-    if raw.startswith("_Z") or "::" in raw:
-        return "C++ mangled-имя без деманглирования (пропущено; извлеките по demangled .sym)"
+    if raw.startswith("_Z") and demangle_simple(raw) is None:
+        return "C++ mangled-имя не разбирается минимальным деманглером (сложный шаблон/operator)"
     if sanitize_symbol_name(raw, fallback_prefix="fn") is None:
         return "имя не приводится к допустимому идентификатору"
     return None

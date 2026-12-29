@@ -921,6 +921,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.act_m_load_sigs.setText(tr("btn_load_signatures"))
         self.act_m_extract_sigs_current.setText(tr("btn_extract_signatures_current"))
         self.act_m_extract_sigs_elf.setText(tr("btn_extract_signatures_elf"))
+        self.act_m_build_sig_corpus.setText(tr("btn_build_signature_corpus"))
         self.act_m_fw_diff.setText(tr("btn_firmware_diff"))
         self.act_m_rizin_import.setText(tr("btn_rizin_import"))
         self.act_m_git.setText(tr("btn_open_git"))
@@ -1870,6 +1871,57 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             "extract_signatures_elf",
             "Извлечение сигнатур из ELF…",
             elf_path=path,
+            mcu_type=self.current_mcu,
+            f_cpu=self.current_f_cpu,
+            arch=str(prof.get("architecture", "avr")),
+            toolchain_bin_dir=str(tc_bin) if tc_bin else None,
+        )
+
+    def action_build_signature_corpus(self) -> None:
+        """Пакетно: сгенерировать каталог учебных скетчей, скомпилировать каждый
+        офлайн и выучить сигнатуры из ELF в пользовательскую базу.
+
+        Длинная операция (десятки сборок arduino-cli подряд) — поэтому только
+        по явному подтверждению и в фоне; прогресс — по именам скетчей.
+        """
+        from core.analysis.signature_corpus import ARDUINO_AVR_CORPUS
+
+        total = len(ARDUINO_AVR_CORPUS)
+        answer = QMessageBox.question(
+            self,
+            tr("title_signature_corpus"),
+            f"Собрать корпус сигнатур: сгенерировать {total} учебных скетчей "
+            "(по одному на штатную функцию Arduino/avr-libc), последовательно "
+            "скомпилировать каждый локальным arduino-cli и извлечь сигнатуры "
+            "из ELF в пользовательскую базу (config/signatures_custom.json)?\n\n"
+            "Это долгая фоновая операция: каждая сборка занимает секунды. "
+            "Сеть не используется. Продолжить?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        from core.arduino_compiler import board_for_mcu, fqbn_for_board
+
+        board_id = self.current_board_id or ""
+        if not board_id:
+            candidates = board_for_mcu(self.current_mcu)
+            board_id = candidates[0] if candidates else ""
+        fqbn = fqbn_for_board(board_id) if board_id else None
+        if not fqbn:
+            QMessageBox.warning(
+                self, tr("title_signature_corpus"),
+                f"Для платы {board_id or self.current_mcu!r} нет известного FQBN. "
+                "Пакетная сборка корпуса требует плату из пресетов IDE "
+                "(например, Uno/Mega).")
+            return
+        prof = get_mcu_profile(self.current_mcu) or {}
+        tc_bin = self.toolchain.avr_gcc.parent if self.toolchain and self.toolchain.avr_gcc else None
+        self._start_worker(
+            "build_signature_corpus",
+            "Сборка корпуса сигнатур…",
+            fqbn=fqbn,
+            board_id=board_id,
             mcu_type=self.current_mcu,
             f_cpu=self.current_f_cpu,
             arch=str(prof.get("architecture", "avr")),

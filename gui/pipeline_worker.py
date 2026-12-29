@@ -31,6 +31,22 @@ class PipelineWorker(QThread):
         self.cancel_event.set()
         self.requestInterruption()
 
+    def _disassemble_sections_objdump(self, sections, mcu_type, search_dirs=None) -> str:
+        """ASM-текст ELF-секций через GenericObjdumpBackend (временные .bin)."""
+        import tempfile as _tempfile
+
+        from core.backends.objdump_backend import GenericObjdumpBackend
+
+        backend = GenericObjdumpBackend(search_dirs=search_dirs)
+        texts = []
+        with _tempfile.TemporaryDirectory(prefix="sig-extract-") as tmp:
+            for idx, section in enumerate(sections):
+                seg_file = Path(tmp) / f"seg_{idx}.bin"
+                seg_file.write_bytes(section.data)
+                res_x = backend.disassemble(seg_file, mcu_type=mcu_type)
+                texts.append(str(res_x.get("asm_text") or ""))
+        return "\n".join(texts)
+
     def run(self):
         try:
             if self.progress_msg:
@@ -592,6 +608,109 @@ class PipelineWorker(QThread):
                         **report_x.to_dict(), **merge_x.to_dict(),
                         "rule_names": [r.name for r in report_x.rules],
                         "source": Path(self.kwargs["elf_path"]).name,
+                    },
+                })
+
+            elif self.action_name == "build_signature_corpus":
+                import shutil as _shutil
+                import tempfile as _tempfile
+
+                from core.analysis.signature_corpus import (
+                    ARDUINO_AVR_CORPUS,
+                    generate_corpus,
+                )
+                from core.analysis.signature_extractor import (
+                    extract_from_elf,
+                    get_custom_signature_db_path,
+                    merge_rules_into_file,
+                )
+                from core.arduino_compiler import ArduinoCliCompiler
+
+                fqbn_x = self.kwargs.get("fqbn") or ""
+                compiler_x = ArduinoCliCompiler.from_config()
+                if not compiler_x.check_tools():
+                    raise RuntimeError(compiler_x.doctor_hint(fqbn_x))
+                mcu_x = self.kwargs.get("mcu_type", "atmega328p")
+                f_cpu_x = int(self.kwargs.get("f_cpu") or 16_000_000)
+                arch_x = self.kwargs.get("arch") or "avr"
+                tc_bin_x = self.kwargs.get("toolchain_bin_dir")
+                search_dirs_x = [Path(tc_bin_x)] if tc_bin_x else None
+
+                def _disasm(sections, mcu_type):
+                    return self._disassemble_sections_objdump(
+                        sections, mcu_type, search_dirs=search_dirs_x)
+
+                all_rules_x = []
+                per_sketch_x = []
+                compiled_ok_x = 0
+                cancelled_x = False
+                total_x = len(ARDUINO_AVR_CORPUS)
+                with _tempfile.TemporaryDirectory(prefix="sig-corpus-") as tmp_x:
+                    root_x = Path(tmp_x) / "corpus"
+                    staging_x = Path(tmp_x) / "staging"
+                    staging_x.mkdir(parents=True, exist_ok=True)
+                    generate_corpus(root_x, ARDUINO_AVR_CORPUS)
+                    for idx_x, entry_x in enumerate(ARDUINO_AVR_CORPUS, start=1):
+                        if self.cancel_event.is_set():
+                            cancelled_x = True
+                            break
+                        self.progress.emit(
+                            f"Корпус сигнатур: [{idx_x}/{total_x}] {entry_x.entry_id} "
+                            f"({entry_x.title}) — компиляция…")
+                        build_out_x = Path(tmp_x) / "build" / entry_x.entry_id
+                        res_x = compiler_x.compile_sketch(
+                            root_x / entry_x.entry_id, fqbn_x, build_out_x,
+                            board_id=self.kwargs.get("board_id") or "",
+                            staging_parent=staging_x)
+                        item_x = {
+                            "id": entry_x.entry_id,
+                            "compiled": bool(res_x.get("success")),
+                            "extracted": [],
+                            "missing_targets": [],
+                            "error": "",
+                        }
+                        if res_x.get("success"):
+                            compiled_ok_x += 1
+                            elf_x = res_x.get("elf_path")
+                            if elf_x:
+                                try:
+                                    try:
+                                        report_x = extract_from_elf(
+                                            elf_x, mcu_type=mcu_x, f_cpu=f_cpu_x,
+                                            arch=arch_x, disassembler=_disasm)
+                                    except (RuntimeError, ValueError):
+                                        report_x = extract_from_elf(
+                                            elf_x, mcu_type=mcu_x, f_cpu=f_cpu_x,
+                                            arch=arch_x)
+                                    all_rules_x.extend(report_x.rules)
+                                    names_x = sorted({r.name for r in report_x.rules})
+                                    item_x["extracted"] = names_x
+                                    item_x["missing_targets"] = [
+                                        t for t in entry_x.targets if t not in names_x]
+                                except Exception as exc_x:  # один скетч не топит партию
+                                    item_x["error"] = f"извлечение: {exc_x}"[:300]
+                            else:
+                                item_x["error"] = "нет .elf в выходе arduino-cli"
+                        else:
+                            item_x["error"] = str(res_x.get("error") or "")[:300]
+                        per_sketch_x.append(item_x)
+                        _shutil.rmtree(build_out_x, ignore_errors=True)
+
+                target_x = Path(self.kwargs.get("target_path") or get_custom_signature_db_path())
+                merge_x = merge_rules_into_file(target_x, all_rules_x)
+                self.result_ready.emit({
+                    "type": "signature_corpus",
+                    "result": {
+                        **merge_x.to_dict(),
+                        "entries_total": total_x,
+                        "compiled": compiled_ok_x,
+                        "rules_count": len(all_rules_x),
+                        "rule_names": sorted({r.name for r in all_rules_x}),
+                        "missing_targets": sorted({
+                            t for item_x in per_sketch_x
+                            for t in item_x["missing_targets"]}),
+                        "per_sketch": per_sketch_x,
+                        "cancelled": cancelled_x,
                     },
                 })
 
