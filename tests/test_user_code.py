@@ -327,3 +327,53 @@ def test_heuristic_full_code_keeps_everything():
     heur = build_heuristic_cpp(prog, f_cpu=16_000_000, user_only=False)
     assert set(heur.sections) == {0x006C, 0x0094, 0x00B6, 0x00C4}
     assert "fn_0x006C" in heur.code
+
+
+def test_function_body_stops_at_foreign_entry():
+    # Тело функции не пересекает чужие точки входа: jmp в общий хвост —
+    # ребро вызова, а не внутренняя метка (раньше тела дублировались).
+    from types import SimpleNamespace as _NS
+    from core.analysis.ir_program import _function_body
+
+    def rec(addr, mn, target=None, size=2):
+        return {"address": f"{addr:04X}", "mnemonic": mn,
+                "target": (f"{target:04X}" if target is not None else None),
+                "size_bytes": size}
+
+    records = {
+        0x0100: rec(0x0100, "nop"),
+        0x0102: rec(0x0102, "jmp", 0x0200, size=4),
+        0x0200: rec(0x0200, "lsl"),
+        0x0202: rec(0x0202, "eijmp"),
+        0x0300: rec(0x0300, "ret"),
+    }
+    tables = _NS(sites={})
+    body, _ = _function_body(records, {}, 0x0100, tables, {0x0100, 0x0200})
+    assert body == [0x0100, 0x0102]
+    # fallthrough в чужую точку входа тоже останавливается
+    records[0x0102] = rec(0x0102, "nop")
+    body, _ = _function_body(records, {}, 0x0100, tables, {0x0100, 0x0104})
+    assert 0x0104 not in body
+
+
+def test_setup_loop_plausibility_blocks_tail_and_pincore():
+    # Регрессия 222: setup нельзя назначать в shared tail с eijmp (нет ret),
+    # loop — в pinMode (таблица портов DDR). Интервал между такими
+    # «корнями» отравлен: 84 функции попали в user.
+    prog = _synthetic_program()
+    # shared tail: Z*=2; elpm; eijmp — без ret
+    prog.functions[0x0900] = _fn(0x0900, [0x0900, 0x0902, 0x0904])
+    prog.records[0x0900] = _rec("lsl", ["r30", "r30"])
+    prog.records[0x0902] = _rec("elpm", ["r0", "Z+"])
+    prog.records[0x0904] = _rec("eijmp")
+    # main теперь «вызывает» tail как setup и pinMode как loop
+    prog.records[0x0106] = _rec("call", ["tail"], target="0x0900")
+    prog.records[0x010A] = _rec("call", ["pinMode"], target="0x0400")
+    prog.functions[0x0100].callees = {0x0200, 0x0240, 0x0900, 0x0400}
+    cls = classify_program(prog)
+    assert cls.setup_addr != 0x0900
+    assert cls.loop_addr != 0x0400
+    assert cls.setup_addr != 0x0400 and cls.loop_addr != 0x0900
+    assert 0x0400 in cls.core  # pinMode — ядро (DDR-таблица)
+    assert 0x0900 not in cls.user
+    assert 0x0500 not in cls.user  # Serial.begin не утащен интервалом
