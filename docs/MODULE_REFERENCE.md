@@ -2,7 +2,7 @@
 
 <!-- Сгенерировано tools/gen_module_docs.py. Не править вручную: после изменения кода выполните `python tools/gen_module_docs.py` и закоммитьте результат. -->
 
-Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 137. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
+Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 138. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
 
 ## `core`
 
@@ -3866,6 +3866,49 @@ Repairs common non-C identifiers emitted from Rizin/Ghidra pseudocode.
 
 Отчёт зависимостей по вариантам источников.
 
+## `core.docs_viewer`
+
+> Модуль:
+> Поиск документации приложения и рендер Markdown в HTML для справки.
+>
+> Чистый stdlib-модуль без Qt: диалог справки (`gui/widgets/help_dialog.py`)
+> берёт список документов из `docs/` через `list_manual_documents()` и рендерит
+> их `render_markdown_html()` — подписочное подмножество Markdown (заголовки,
+> списки, код, таблицы, цитаты, ссылки), достаточное для MANUAL.md и
+> MODULE_REFERENCE.md. Каталог docs ищется: переменная MCU_IDE_DOCS_DIR →
+> PyInstaller (_MEIPASS) → каталог репозитория относительно этого файла →
+> каталог исполняемого файла → текущий каталог.
+
+Константы модуля: `_PREFERRED_DOCS = ('MANUAL.md', 'MODULE_REFERENCE.md', 'ARCHITECTURE.md')`
+
+### Функция `_candidate_docs_dirs() -> List[Path]`
+
+### Функция `find_docs_dir() -> Optional[Path]`
+
+Каталог с документацией приложения (или None, если не найден).
+
+### Функция `_doc_title(path: Path) -> str`
+
+Заголовок документа: первая строка `# …`, иначе имя файла.
+
+### Функция `list_manual_documents(docs_dir: Optional[Path]=None) -> List[Tuple[str, Path]]`
+
+(название, путь) всех Markdown-документов из docs/.
+
+### Функция `_inline(text: str) -> str`
+
+Инлайн-разметка одного фрагмента: экранирование, код, ссылки, акценты.
+
+### Функция `_is_table_row(stripped: str) -> bool`
+
+### Функция `_is_table_separator(stripped: str) -> bool`
+
+### Функция `_split_row(stripped: str) -> List[str]`
+
+### Функция `render_markdown_html(text: str) -> str`
+
+Рендерит подмножество Markdown в HTML, пригодный для QTextBrowser.
+
 ## `core.emulator`
 
 ## `core.emulator.emulator_engine`
@@ -5732,7 +5775,7 @@ HEX-файл → страница HEX: инспектор бинарника п�
 
 #### Метод `open_settings(self)`
 
-#### Метод `open_help(self)`
+#### Метод `open_help(self, doc_name=None)`
 
 #### Метод `action_new_project(self)`
 
@@ -6524,11 +6567,34 @@ IR-режимы из IR-программы; пустой граф с честн�
 
 ## `gui.widgets.help_dialog`
 
+> Модуль:
+> Диалог справки: руководство и вся документация из docs/ по вкладкам.
+>
+> Первая вкладка — MANUAL.md («Руководство пользователя»), вторая — краткая
+> встроенная справка (HELP_HTML), далее — остальные документы каталога docs/
+> (MODULE_REFERENCE.md и пр.). Документы рендерятся лениво при первом открытии
+> вкладки (MODULE_REFERENCE.md велик), ссылки .md внутри текста переключают
+> вкладки, http(s) уходят во внешний браузер.
+
 Константы модуля: `HELP_HTML = '\n<h2>Руководство пользователя MCU Reconstruction IDE</h2>\n<p>Комплекс для …`
+
+### Функция `_tab_label(title: str) -> str`
 
 ### Класс `HelpDialog(QDialog)`
 
-#### Метод `__init__(self, parent=None)`
+#### Метод `__init__(self, parent=None, initial_doc: Optional[str]=None)`
+
+initial_doc — имя файла из docs/ (например, MODULE_REFERENCE.md), вкладку которого открыть сразу; по умолчанию — руководство (MANUAL.md).
+
+#### Метод `current_browser(self) -> Optional[QTextBrowser]`
+
+#### Метод `_find_in_current(self) -> None`
+
+#### Метод `_open_docs_folder(self) -> None`
+
+#### Метод `_ensure_loaded(self) -> None`
+
+#### Метод `_on_anchor_clicked(self, url: QUrl) -> None`
 
 ## `gui.widgets.hex_entropy_widget`
 
