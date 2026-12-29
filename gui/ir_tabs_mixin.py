@@ -58,7 +58,6 @@ from gui.widgets.code_overview import CodeOverview
 # Константы MAIN_TAB_* оставлены для совместимости импортов: это ключи страниц
 # вкладок (см. _page_specs/_open_pages в IrTabsMixin), а не индексы QTabWidget.
 MAIN_TAB_ASM = "asm"
-MAIN_TAB_CPP = "cpp"
 MAIN_TAB_ARDUINO = "arduino"
 MAIN_TAB_ASM_SKELETON = "asm_skeleton"
 MAIN_TAB_IR_SKELETON = "ir_skeleton"
@@ -70,13 +69,13 @@ MAIN_TAB_CPP_HEURISTIC = "cpp_heuristic"
 MAIN_TAB_PSEUDO_C = "pseudo_c"
 MAIN_TAB_C_SKELETON = "c_skeleton"
 MAIN_TAB_MERGED_CPP = "merged_cpp"
-MAIN_TABS_COUNT = len({MAIN_TAB_ASM, MAIN_TAB_CPP, MAIN_TAB_ARDUINO, MAIN_TAB_ASM_SKELETON,
+MAIN_TABS_COUNT = len({MAIN_TAB_ASM, MAIN_TAB_ARDUINO, MAIN_TAB_ASM_SKELETON,
                        MAIN_TAB_IR_SKELETON, MAIN_TAB_STRINGS, MAIN_TAB_HEX, MAIN_TAB_GRAPH,
                        MAIN_TAB_CPP_STRICT, MAIN_TAB_CPP_HEURISTIC, MAIN_TAB_PSEUDO_C,
                        MAIN_TAB_C_SKELETON, MAIN_TAB_MERGED_CPP})
 # Совместимые алиасы прежних имён (ключи страниц).
-ASM_SKELETON_TAB, IR_SKELETON_TAB, CPP_TAB, ARDUINO_TAB = (
-    MAIN_TAB_ASM_SKELETON, MAIN_TAB_IR_SKELETON, MAIN_TAB_CPP, MAIN_TAB_ARDUINO)
+ASM_SKELETON_TAB, IR_SKELETON_TAB, ARDUINO_TAB = (
+    MAIN_TAB_ASM_SKELETON, MAIN_TAB_IR_SKELETON, MAIN_TAB_ARDUINO)
 CPP_STRICT_TAB, CPP_HEURISTIC_TAB, PSEUDO_C_TAB, C_SKELETON_TAB, MERGED_CPP_TAB = (
     MAIN_TAB_CPP_STRICT, MAIN_TAB_CPP_HEURISTIC, MAIN_TAB_PSEUDO_C,
     MAIN_TAB_C_SKELETON, MAIN_TAB_MERGED_CPP)
@@ -157,8 +156,8 @@ class IrTabsMixin:
 
     def _build_main_tabs(self, asm_page: QWidget, strings_widget: QWidget,
                          hex_widget: QWidget, graph_widget: QWidget,
-                         cpp_page: QWidget, theme_name: str) -> QTabWidget:
-        """Единый центральный QTabWidget: ASM/CPP/Arduino/скелеты/строки/hex/граф."""
+                         theme_name: str) -> QTabWidget:
+        """Единый центральный QTabWidget: ASM/треки C++/Arduino/скелеты/строки/hex/граф."""
         self.btn_build_asm_skeleton = QPushButton(tr("btn_build_skeletons"))
         self.btn_build_asm_skeleton.clicked.connect(lambda _=False: self.action_build_skeletons(ASM_SKELETON_TAB))
         self.btn_build_ir_skeleton = QPushButton(tr("btn_build_skeletons"))
@@ -236,7 +235,6 @@ class IrTabsMixin:
         self._page_placeholders: list = []
         self._page_specs: dict = {
             "asm": (asm_page, tr("tab_asm"), "Ассемблерный листинг с комментариями (GNU ASM)"),
-            "cpp": (cpp_page, tr("tab_cpp"), ""),
             "arduino": (arduino_page, tr("tab_arduino"), ""),
             "asm_skeleton": (asm_skel_page, tr("tab_asm_skeleton"), ""),
             "ir_skeleton": (ir_skel_page, tr("tab_ir_skeleton"), ""),
@@ -600,9 +598,6 @@ class IrTabsMixin:
         self.btn_c_skeleton_track.setToolTip(tr("tip_c_skeleton_track"))
         self.btn_merged_track.setToolTip(tr("tip_merged_track"))
 
-    def _show_cpp_tab(self) -> None:
-        self.ensure_main_page("cpp")
-
     def _retranslate_right_tabs(self) -> None:
         for key, idx in list(getattr(self, "_open_pages", {}).items()):
             self.main_tabs.setTabText(idx, tr("tab_" + key) if key != "asm_skeleton" else tr("tab_asm_skeleton"))
@@ -902,9 +897,9 @@ class IrTabsMixin:
 
         Канонические файлы стадий в каталоге скетча (strict.cpp /
         heuristic.cpp / merged.cpp / c_skeleton.c / pseudo.c / <проект>.ino)
-        мапятся на варианты; legacy reconstructed.cpp — вариант "cpp";
-        любой другой .ino напрямую в каталоге скетча — тоже скетч.
-        Иначе None (не файл варианта).
+        мапятся на варианты; любой другой .ino напрямую в каталоге скетча —
+        тоже скетч. Иначе None (не файл варианта; reconstructed.cpp — обычный
+        документ, не трек).
         """
         root = self._project_root()
         if root is None or not doc_path:
@@ -940,8 +935,6 @@ class IrTabsMixin:
             return None
         if not same_dir:
             return None
-        if target.name == "reconstructed.cpp":
-            return "cpp"
         if target.suffix == ".ino":
             return "sketch"
         return None
@@ -955,7 +948,6 @@ class IrTabsMixin:
         стадии, а редактором служит редактор документ-вкладки.
         """
         mapping = {
-            "cpp": ("cpp", "cpp_editor"),
             "cpp_strict": ("strict", "cpp_strict_editor"),
             "cpp_heuristic": ("heuristic", "cpp_heuristic_editor"),
             "merged_cpp": ("merged", "merged_cpp_editor"),
@@ -984,20 +976,16 @@ class IrTabsMixin:
     def _adopt_doc_editor_text(self, variant: str, editor) -> None:
         """Перенести текст документ-вкладки варианта в pool-редактор.
 
-        Нужно только для cpp/sketch: их pool-действия (action_compile_cpp /
-        action_arduino_compile) читают текст pool-редактора, а пользователь
-        видит и правит документ-вкладку — без синхронизации скомпилировался
-        бы не тот текст. Прочие варианты идут в worker напрямую с текстом
-        переданного редактора. Для скетча синхронизируем лишь когда pool
-        показывает .ino (при native не трогаем pool вообще).
+        Нужно только для sketch: его pool-действие (action_arduino_compile)
+        читает текст pool-редактора, а пользователь видит и правит
+        документ-вкладку — без синхронизации скомпилировался бы не тот текст.
+        Прочие варианты идут в worker напрямую с текстом переданного редактора.
+        Синхронизируем лишь когда pool показывает .ino (при native не трогаем
+        pool вообще).
         """
         if editor is None:
             return
-        if variant == "cpp":
-            pool = getattr(self, "cpp_editor", None)
-            if pool is not None and editor is not pool:
-                pool.setPlainText(editor.toPlainText())
-        elif variant == "sketch":
+        if variant == "sketch":
             pool = getattr(self, "arduino_editor", None)
             if pool is not None and editor is not pool \
                     and getattr(self, "_arduino_source_kind", "ino") == "ino":
@@ -1025,13 +1013,9 @@ class IrTabsMixin:
         return sketch_dir / "build"
 
     def action_compile_current_variant(self) -> None:
-        """Компиляция варианта ТЕКУЩЕЙ вкладки в HEX (legacy cpp — как раньше)."""
+        """Компиляция варианта ТЕКУЩЕЙ вкладки в HEX."""
         variant, editor = self._current_variant_editor()
         if variant is None:
-            self.action_compile_cpp()
-            return
-        if variant == "cpp":
-            self._adopt_doc_editor_text(variant, editor)
             self.action_compile_cpp()
             return
         if variant in ("sketch", "sketch_ready"):
@@ -1055,9 +1039,7 @@ class IrTabsMixin:
     def action_check_current_syntax(self) -> None:
         """Проверка синтаксиса варианта ТЕКУЩЕЙ вкладки."""
         variant, editor = self._current_variant_editor()
-        if variant is None or variant == "cpp":
-            if variant == "cpp":
-                self._adopt_doc_editor_text(variant, editor)
+        if variant is None:
             self.action_check_cpp_syntax()
             return
         if variant in ("sketch", "sketch_ready"):
@@ -1687,7 +1669,7 @@ class IrTabsMixin:
         """Исходный файл проекта — собственная редактируемая вкладка с кнопкой
         «Сохранить» в свой файл. Несколько файлов одного типа (cpp, ino, asm…)
         открываются одновременно в разных вкладках и не затирают друг друга
-        и рабочие редакторы инструментов (cpp_editor/asm_editor/Arduino)."""
+        и рабочие редакторы инструментов (треки C++/asm_editor/Arduino)."""
         key = str(path.resolve())
         for idx in range(self.main_tabs.count()):
             w = self.main_tabs.widget(idx)

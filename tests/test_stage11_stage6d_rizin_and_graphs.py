@@ -535,15 +535,15 @@ def test_gui_xrefs_graph_and_mainwindow(tmp_path: Path):
                 },
             })
         assert win.ai_dock.xrefs_panel.tree.topLevelItemCount() == 1
-        assert "read_sensor" in win.cpp_editor.toPlainText()
+        assert "read_sensor" in win.cpp_heuristic_editor.toPlainText()
 
         # Проверка rizin_decompile без None в заголовке
         win._on_worker_finished({
             "type": "rizin_decompile",
             "result": {"success": True, "address_hex": "0x0040", "code": "void f40(void) {}"},
         })
-        assert "@ 0x0040" in win.cpp_editor.toPlainText()
-        assert "@ None" not in win.cpp_editor.toPlainText()
+        assert "@ 0x0040" in win.cpp_heuristic_editor.toPlainText()
+        assert "@ None" not in win.cpp_heuristic_editor.toPlainText()
 
         # Активация Xref возвращает на вкладку ASM (0)
         win.ensure_main_page(MAIN_TAB_GRAPH)

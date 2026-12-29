@@ -27,7 +27,7 @@ from core.ai.firmware_agent import FirmwareAgent
 from core.analysis.analysis_db import AnalysisDB
 from core.analysis.asm_reachability import analyze_asm_reachability
 from core.analysis.binary_inspector import BinaryInspector
-from core.analysis.code_tools import extract_cpp_outline, find_cpp_definition
+from core.analysis.code_tools import find_cpp_definition
 from core.analysis.device_desc import DeviceDescription, load_device_description
 from core.analysis.firmware_diff import FunctionDiffReport, apply_subtraction_to_db
 from core.analysis.signatures import SignatureDatabase
@@ -221,10 +221,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         # (центральная область — единая панель вкладок, собирается в _build_main_tabs)
         # Отдельные виджеты страниц создаются здесь и передаются в сборщик вкладок.
         asm_container = self._build_asm_page(theme_name)
-        cpp_container = self._build_cpp_page(theme_name)
         self.setCentralWidget(self._build_main_tabs(
             asm_container, self.strings_widget, self.hex_entropy_widget,
-            self.graph_widget, cpp_container, theme_name))
+            self.graph_widget, theme_name))
         self._build_docks(theme_name)
         self._build_toolbars(theme_name)
 
@@ -354,72 +353,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.graph_widget = GraphWidget(self, theme_name=theme_name)
         self.graph_widget.address_selected.connect(self._jump_to_asm_target)
         return asm_container
-
-    def _build_cpp_page(self, theme_name):
-        """Страница legacy reconstructed.cpp (пул вкладок; см. _build_main_tabs)."""
-        # Центральная область — единая панель вкладок сверху (см. _build_main_tabs);
-        # отдельные виджеты страниц создаются здесь и передаются в сборщик вкладок.
-        cpp_container = QWidget()
-        cpp_lay = QVBoxLayout(cpp_container)
-        cpp_lay.setContentsMargins(0, 0, 0, 0)
-        cpp_lay.setSpacing(2)
-        cpp_header1 = QHBoxLayout()
-        cpp_header1.setContentsMargins(4, 2, 6, 0)
-        cpp_header1.setSpacing(4)
-        self.lbl_tab_cpp = QLabel("reconstructed.cpp")
-        self.lbl_tab_cpp.setToolTip("Реконструированный код C/C++")
-        self.lbl_tab_cpp.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-        self.cpp_outline_combo = QComboBox()
-        self.cpp_outline_combo.setMinimumWidth(90)
-        self.cpp_outline_combo.setMaximumWidth(240)
-        self.cpp_outline_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        self.cpp_outline_combo.setMinimumContentsLength(10)
-        self.cpp_outline_combo.setToolTip("Быстрый переход к функции / ISR / структуре в C++")
-        self.cpp_outline_combo.addItem("(оглавление)", -1)
-        self.cpp_outline_combo.activated.connect(self._on_cpp_outline_selected)
-        cpp_header1.addWidget(self.lbl_tab_cpp, 1)
-        cpp_header1.addWidget(self.cpp_outline_combo, 2)
-        cpp_lay.addLayout(cpp_header1)
-
-        cpp_header2 = QHBoxLayout()
-        cpp_header2.setContentsMargins(4, 0, 6, 2)
-        cpp_header2.setSpacing(4)
-        self.btn_cpp_find = QPushButton("Найти")
-        self.btn_cpp_find.setStyleSheet("padding: 1px 6px; font-size: 11px;")
-        self.btn_cpp_find.setToolTip("Найти и заменить (Ctrl+F / Ctrl+H)")
-        self.btn_cpp_find.clicked.connect(lambda: self.cpp_find_bar.open_bar(replace=True))
-        self.btn_cpp_syntax = QPushButton(tr("btn_check_syntax"))
-        self.btn_cpp_syntax.setStyleSheet("padding: 1px 6px; font-size: 11px;")
-        self.btn_cpp_syntax.setToolTip("Быстрая проверка синтаксиса (avr-g++ -fsyntax-only)")
-        self.btn_cpp_syntax.clicked.connect(self.action_check_cpp_syntax)
-        self.btn_save_cpp = QPushButton(tr("btn_save_cpp"))
-        self.btn_save_cpp.setStyleSheet("padding: 1px 6px; font-size: 11px;")
-        self.btn_save_cpp.clicked.connect(self.action_save_cpp)
-        cpp_header2.addWidget(self.btn_cpp_find)
-        cpp_header2.addWidget(self.btn_cpp_syntax)
-        cpp_header2.addStretch()
-        cpp_header2.addWidget(self.btn_save_cpp)
-        cpp_lay.addLayout(cpp_header2)
-        self.cpp_editor = CodeEditor(theme_name=theme_name, comment_prefix="//")
-        self.cpp_find_bar = FindReplaceBar(self.cpp_editor, cpp_container)
-        cpp_lay.addWidget(self.cpp_find_bar)
-        self.cpp_editor.find_requested.connect(lambda rep: self.cpp_find_bar.open_bar(replace=rep))
-        self.cpp_editor.goto_dialog_requested.connect(lambda: self._open_goto_dialog(is_cpp=True))
-        self.cpp_editor.goto_requested.connect(self._goto_cpp_symbol)
-        self.cpp_highlighter = CppHighlighter(self.cpp_editor.document(), theme_name=theme_name)
-        cpp_body = QHBoxLayout()
-        cpp_body.setContentsMargins(0, 0, 0, 0)
-        cpp_body.setSpacing(0)
-        cpp_body.addWidget(self.cpp_editor, 1)
-        self.cpp_overview = CodeOverview(self.cpp_editor, cpp_container)
-        cpp_body.addWidget(self.cpp_overview)
-        cpp_lay.addLayout(cpp_body, 1)
-        self._cpp_outline_timer = QTimer(self)
-        self._cpp_outline_timer.setSingleShot(True)
-        self._cpp_outline_timer.setInterval(250)
-        self._cpp_outline_timer.timeout.connect(self._refresh_cpp_outline)
-        self.cpp_editor.textChanged.connect(self._cpp_outline_timer.start)
-        return cpp_container
 
     def _build_docks(self, theme_name):
         """Доки вокруг центральной области: файлы проекта, терминалы, проблемы, AI, отладчик, Git-окно."""
@@ -857,12 +790,87 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._auto_commit("Save ASM edits")
         self.statusBar().showMessage("ASM сохранён в проект.")
 
+    # -- активный C++-редактор (legacy-страница reconstructed.cpp удалена) --
+
+    _VARIANT_FILES = {
+        "strict": "strict.cpp",
+        "heuristic": "heuristic.cpp",
+        "merged": "merged.cpp",
+        "c_skeleton": "c_skeleton.c",
+        "pseudo": "pseudo.c",
+    }
+
+    def _active_doc_editor(self):
+        """Редактор текущей документ-вкладки дерева проекта или None."""
+        tabs = getattr(self, "main_tabs", None)
+        if tabs is None:
+            return None
+        widget = tabs.currentWidget()
+        doc_path = str(widget.property("doc_path") or "") if widget is not None else ""
+        if not doc_path:
+            return None
+        for entry in getattr(self, "_doc_editors", ()) or ():
+            if isinstance(entry, dict) and entry.get("path") == doc_path:
+                return entry.get("editor")
+        return None
+
+    def _active_cpp_editor(self):
+        """Редактор C++ для compile/check/save/агента: текущий вариант →
+        документ-вкладка → heuristic-пул (главная рабочая поверхность C++
+        после удаления legacy-страницы reconstructed.cpp)."""
+        variant, editor = (None, None)
+        current_variant = getattr(self, "_current_variant_editor", None)
+        if callable(current_variant):
+            try:
+                variant, editor = current_variant()
+            except Exception:
+                variant, editor = None, None
+        if editor is not None:
+            return variant, editor
+        doc_editor = self._active_doc_editor()
+        if doc_editor is not None:
+            return None, doc_editor
+        return None, getattr(self, "cpp_heuristic_editor", None)
+
+    def _active_cpp_text(self) -> str:
+        _variant, editor = self._active_cpp_editor()
+        return editor.toPlainText() if editor is not None else ""
+
+    def _save_path_for_active_cpp(self, editor) -> Path | None:
+        """Куда сохранять текст активного C++: свой файл документ-вкладки,
+        канонический файл трека или legacy reconstructed.cpp (фолбэк)."""
+        if editor is None or not self.current_project_dir:
+            return None
+        for entry in getattr(self, "_doc_editors", ()) or ():
+            if isinstance(entry, dict) and entry.get("editor") is editor:
+                doc_path = entry.get("path")
+                if doc_path:
+                    return Path(doc_path)
+                break
+        variant, _current = (None, None)
+        current_variant = getattr(self, "_current_variant_editor", None)
+        if callable(current_variant):
+            try:
+                variant, _current = current_variant()
+            except Exception:
+                variant = None
+        filename = self._VARIANT_FILES.get(variant or "")
+        if filename:
+            return self.pm.src_dir / filename if self.pm.src_dir else None
+        return self.pm.src_dir / "reconstructed.cpp" if self.pm.src_dir else None
+
     def action_save_cpp(self) -> None:
         if not self.current_project_dir:
             QMessageBox.warning(self, tr("title_attention"), tr("msg_create_or_open_project"))
             return
+        _variant, editor = self._active_cpp_editor()
+        target = self._save_path_for_active_cpp(editor)
+        if editor is None or target is None:
+            QMessageBox.warning(self, tr("title_attention"), tr("msg_cpp_editor_empty"))
+            return
         try:
-            self.pm.save_reconstructed_cpp(self.cpp_editor.toPlainText())
+            target.write_text(editor.toPlainText(), encoding="utf-8")
+            self._refresh_project_files()
         except Exception as exc:
             QMessageBox.critical(self, tr("title_cpp_save_error"), str(exc))
             return
@@ -876,7 +884,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             raw_asm = self._get_raw_asm()
             if raw_asm.strip():
                 self.pm.save_disasm(raw_asm)
-            cpp_code = self.cpp_editor.toPlainText()
+            cpp_code = self._active_cpp_text()
             if cpp_code.strip():
                 self.pm.save_reconstructed_cpp(cpp_code)
             self.pm.save_analysis_db(self.analysis_db)
@@ -894,8 +902,10 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         elif norm.endswith("reconstructed.cpp") and self.pm.src_dir:
             p = self.pm.src_dir / "reconstructed.cpp"
             if p.is_file():
-                self.cpp_editor.setPlainText(p.read_text(encoding="utf-8", errors="replace"))
-                self._show_cpp_tab()
+                heur = getattr(self, "cpp_heuristic_editor", None)
+                if heur is not None:
+                    heur.setPlainText(p.read_text(encoding="utf-8", errors="replace"))
+                self.ensure_main_page("cpp_heuristic")
         elif norm.endswith("analysis_db.json"):
             prof = get_mcu_profile(self.current_mcu) or {}
             self.analysis_db = self.pm.load_analysis_db(
@@ -999,8 +1009,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.chk_hide_auto.setText(tr("chk_hide_auto"))
         self.cmb_verbosity.setItemText(0, tr("verbosity_compact"))
         self.cmb_verbosity.setItemText(1, tr("verbosity_verbose"))
-        self.btn_cpp_syntax.setText(tr("btn_check_syntax"))
-        self.btn_save_cpp.setText(tr("btn_save_cpp"))
         self._retranslate_right_tabs()
         self.act_m_build_skeletons.setText(tr("menu_build_skeletons"))
         self.act_m_build_ir_skeleton.setText(tr("act_ir_skeleton"))
@@ -1068,9 +1076,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         theme_name = normalize_theme_name(str(config.get("theme", "dark")))
         self.setStyleSheet(get_theme_stylesheet(theme_name))
         self.asm_editor.apply_theme(theme_name)
-        self.cpp_editor.apply_theme(theme_name)
         self.asm_highlighter.set_theme(theme_name)
-        self.cpp_highlighter.set_theme(theme_name)
         self._apply_skeleton_theme(theme_name)
         self.ai_dock.apply_theme(theme_name)
         self.dock_terminal.apply_theme(theme_name)
@@ -1165,7 +1171,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._set_raw_asm("")
         self._clear_skeletons()
         self._refresh_project_files()
-        self.cpp_editor.clear()
         self.ai_dock.set_bugs([])
         self.ai_dock.set_notes("")
         self._reset_agent_session()
@@ -1216,12 +1221,6 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._set_raw_asm(asm_loaded)
         self._clear_skeletons()
         self._refresh_project_files()
-
-        self.cpp_editor.clear()
-        if self.pm.src_dir:
-            cpp_file = self.pm.src_dir / "reconstructed.cpp"
-            if cpp_file.is_file():
-                self.cpp_editor.setPlainText(cpp_file.read_text(encoding="utf-8", errors="replace"))
 
         self._reset_agent_session()
         self._reload_binary_inspector()
@@ -1471,7 +1470,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
                 ],
             }
 
-        if self.cpp_editor.toPlainText().strip():
+        if self._active_cpp_text().strip():
             answer = QMessageBox.question(
                 self,
                 tr("title_replace_cpp_code"),
@@ -1513,7 +1512,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             working_db=working_db,
             goal=goal,
             raw_asm=raw_asm,
-            cpp_code=self.cpp_editor.toPlainText(),
+            cpp_code=self._active_cpp_text(),
             mcu_type=self.current_mcu,
             read_only=read_only,
             inspector=self.binary_inspector,
@@ -2000,22 +1999,39 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         for editor, bar in (
             (self.asm_skeleton_editor, self.asm_skeleton_find_bar),
             (self.ir_skeleton_editor, self.ir_skeleton_find_bar),
+            (getattr(self, "cpp_strict_editor", None), getattr(self, "cpp_strict_find_bar", None)),
+            (getattr(self, "cpp_heuristic_editor", None), getattr(self, "cpp_heuristic_find_bar", None)),
+            (getattr(self, "merged_cpp_editor", None), getattr(self, "merged_cpp_find_bar", None)),
+            (getattr(self, "c_skeleton_editor", None), getattr(self, "c_skeleton_find_bar", None)),
+            (getattr(self, "pseudo_c_editor", None), getattr(self, "pseudo_c_find_bar", None)),
         ):
+            if editor is None or bar is None:
+                continue
             if fw is editor or (fw is not None and bar.isAncestorOf(fw)):
-                bar.open_bar(replace=False)
+                bar.open_bar(replace=replace)
                 return
-        if fw is self.cpp_editor or (fw is not None and self.cpp_find_bar.isAncestorOf(fw)):
-            self.cpp_find_bar.open_bar(replace=replace)
-        elif replace and self.asm_editor.isReadOnly():
-            self._show_cpp_tab()
-            self.cpp_find_bar.open_bar(replace=True)
+        if replace and self.asm_editor.isReadOnly():
+            self.ensure_main_page("cpp_heuristic")
+            heur_bar = getattr(self, "cpp_heuristic_find_bar", None)
+            if heur_bar is not None:
+                heur_bar.open_bar(replace=True)
         else:
             self.ensure_main_page("asm")
             self.asm_find_bar.open_bar(replace=False)
 
     def _open_active_goto(self) -> None:
         fw = self.focusWidget()
-        is_cpp = fw is self.cpp_editor
+        cpp_editors = {getattr(self, name, None) for name in (
+            "cpp_strict_editor", "cpp_heuristic_editor", "merged_cpp_editor",
+            "c_skeleton_editor", "pseudo_c_editor")}
+        cpp_editors.discard(None)
+        is_cpp = fw is not None and fw in cpp_editors
+        if not is_cpp and fw is not None and fw is self._active_doc_editor():
+            tabs = getattr(self, "main_tabs", None)
+            doc_path = ""
+            if tabs is not None and tabs.currentWidget() is not None:
+                doc_path = str(tabs.currentWidget().property("doc_path") or "")
+            is_cpp = doc_path.lower().endswith((".cpp", ".c", ".h", ".hpp", ".ino"))
         self._open_goto_dialog(is_cpp=is_cpp)
 
     def _open_goto_dialog(self, is_cpp: bool = False) -> None:
@@ -2025,7 +2041,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             return
         target = text.strip()
         if target.isdigit():
-            editor = self.cpp_editor if is_cpp else self.asm_editor
+            editor = self._active_cpp_editor()[1] if is_cpp else self.asm_editor
+            if editor is None:
+                editor = self.asm_editor
             if not is_cpp:
                 self._push_asm_nav(self.asm_editor.textCursor().blockNumber() + 1)
                 self.ensure_main_page("asm")
@@ -2061,32 +2079,23 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             custom_rizin_path=config.get("custom_rizin_path") or None,
         )
 
-    def _refresh_cpp_outline(self) -> None:
-        items = extract_cpp_outline(self.cpp_editor.toPlainText())
-        self.cpp_outline_combo.blockSignals(True)
-        self.cpp_outline_combo.clear()
-        if not items:
-            self.cpp_outline_combo.addItem("(оглавление)", -1)
-        else:
-            for item in items:
-                self.cpp_outline_combo.addItem(f"{item['name']}  :{item['line']}", int(item["line"]))
-        self.cpp_outline_combo.blockSignals(False)
-
-    def _on_cpp_outline_selected(self, index: int) -> None:
-        line_no = self.cpp_outline_combo.itemData(index)
-        if isinstance(line_no, int) and line_no > 0:
-            self.cpp_editor.goto_line(line_no)
-
     def _goto_cpp_symbol(self, token: str) -> None:
-        line_no = find_cpp_definition(self.cpp_editor.toPlainText(), token)
+        _variant, editor = self._active_cpp_editor()
+        if editor is None:
+            return
+        line_no = find_cpp_definition(editor.toPlainText(), token)
         if line_no is None:
             self.statusBar().showMessage(f"Определение «{token}» в C++ не найдено.")
             return
-        self.cpp_editor.goto_line(line_no)
+        editor.goto_line(line_no)
         self.statusBar().showMessage(f"C++: {token} → строка {line_no}")
 
     def action_check_cpp_syntax(self) -> None:
-        code = self.cpp_editor.toPlainText()
+        variant, editor = self._active_cpp_editor()
+        if variant is not None:
+            self.action_check_current_syntax()
+            return
+        code = editor.toPlainText() if editor is not None else ""
         if not code.strip():
             QMessageBox.warning(self, tr("title_attention"), tr("msg_cpp_editor_empty"))
             return
@@ -2103,10 +2112,16 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             mcu_type=self.current_mcu,
             f_cpu=self.current_f_cpu,
             include_dirs=sketch_include,
+            variant="cpp",
         )
 
     def action_compile_cpp(self):
-        code = self.cpp_editor.toPlainText()
+        variant, editor = self._active_cpp_editor()
+        if variant is not None:
+            # Трековый вариант открытой вкладки — общий путь (build/<variant>.hex).
+            self.action_compile_current_variant()
+            return
+        code = editor.toPlainText() if editor is not None else ""
         if not code.strip():
             return
 
@@ -2148,6 +2163,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
             output_hex=out_hex,
             mcu_type=self.current_mcu,
             f_cpu=self.current_f_cpu,
+            variant="cpp",
             include_dirs=(str(out_hex.parent),),
         )
 
@@ -2562,7 +2578,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def _reconstructed_build_state(self) -> tuple[Path, str | None]:
         """Путь к reconstructed.hex и причина, по которой он не соответствует коду C++."""
         hex_path = self.current_project_dir / "reconstructed_src" / "reconstructed.hex"
-        source = self.cpp_editor.toPlainText()
+        source = self._active_cpp_text() if callable(getattr(self, "_active_cpp_text", None)) else ""
+        if not source.strip():
+            # Голые экземпляры (тесты с фейковым self): прямой фолбэк по редакторам.
+            _editor = getattr(self, "cpp_heuristic_editor", None) or getattr(self, "cpp_editor", None)
+            if _editor is not None:
+                source = _editor.toPlainText()
         if not source.strip():
             return hex_path, "Редактор C++ пуст: нельзя подтвердить актуальность HEX. Создайте и скомпилируйте C++."
         return hex_path, stale_build_reason(hex_path, source,

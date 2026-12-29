@@ -538,7 +538,7 @@ def test_gui_arduino_tab_and_debug_dock(tmp_path):
             assert not hasattr(win, removed), removed
         # виджеты пула скрыты до первого открытия: иначе Strings/Hex висят
         # в (0,0) поверх menu bar и перехватывают клики/фокус
-        for key in ("asm", "cpp", "arduino", "asm_skeleton", "ir_skeleton",
+        for key in ("asm", "arduino", "asm_skeleton", "ir_skeleton",
                     "strings", "hex", "notes"):
             assert win._page_specs[key][0].isHidden(), key
     finally:
