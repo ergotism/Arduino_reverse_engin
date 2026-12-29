@@ -73,6 +73,28 @@ class WorkerResultsMixin:
             editor.goto_line(int(line))
             editor.setFocus()
 
+    def _register_built_hex(self, hex_path, *, generator: str, variant: str = "") -> None:
+        """Регистрация собранного GUI-действием HEX в реестре проекта.
+
+        Реестр — дополнение (свежесть/STALE для SimulIDE опирается на
+        манифесты сборщиков): ошибка записи не должна ломать результат
+        сборки, который уже показан пользователю.
+        """
+        project_dir = getattr(self, "current_project_dir", None)
+        if not project_dir or not hex_path:
+            return
+        try:
+            from core.artifacts import KIND_HEX_BUILD, ArtifactRegistry
+
+            registry = ArtifactRegistry.load(Path(project_dir))
+            registry.register_file(
+                KIND_HEX_BUILD, hex_path, generator=generator,
+                mcu=str(getattr(self, "current_mcu", "") or ""),
+                meta={"variant": variant} if variant else {})
+            registry.save()
+        except Exception:
+            pass
+
     _PROBLEM_EDITOR_VARIANTS = {
         "cpp_editor": ("cpp",),
         "cpp_strict_editor": ("strict",),
@@ -344,6 +366,9 @@ class WorkerResultsMixin:
             self._apply_variant_diagnostics(
                 str(res.get("variant") or "cpp"), res.get("diagnostics") or [])
             if res.get("success"):
+                self._register_built_hex(
+                    res.get("hex_path"), generator="compile_cpp",
+                    variant=str(res.get("variant") or "cpp"))
                 self._auto_commit("Compile C++ to HEX")
                 self.statusBar().showMessage("C++ скомпилирован в HEX.")
                 message = (
@@ -879,6 +904,8 @@ class WorkerResultsMixin:
             self._apply_variant_diagnostics("sketch", res.get("diagnostics") or [])
             if res.get("success"):
                 hex_path = res.get("hex_path") or ""
+                self._register_built_hex(
+                    hex_path, generator="arduino_compile", variant="sketch")
                 self.statusBar().showMessage(f"{tr('status_arduino_compiled')} {hex_path}")
                 QMessageBox.information(
                     self, tr("btn_arduino_compile"),

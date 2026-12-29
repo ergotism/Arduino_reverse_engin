@@ -428,6 +428,60 @@ def test_log_setup_writes_file_and_is_idempotent(tmp_path: Path, monkeypatch) ->
 
 # --------------------------------------------------------------------- packaging
 
+def test_serial_transport_qt_free_and_read_chunks() -> None:
+    """core-транспорт не требует Qt: конфиг, список портов, цикл чтения."""
+    import threading
+
+    from core.terminal.serial_transport import (
+        SerialConfig,
+        list_available_ports,
+        read_chunks,
+    )
+
+    assert SerialConfig(port="COM1").baudrate == 115200
+    assert isinstance(list_available_ports(), list)
+
+    class _FakeSer:
+        is_open = True
+
+        def __init__(self) -> None:
+            self._reads = 0
+
+        @property
+        def in_waiting(self) -> int:
+            return 3 if self._reads == 0 else 0
+
+        def read(self, _n: int) -> bytes:
+            self._reads += 1
+            return b"abc"
+
+    stop = threading.Event()
+    threading.Timer(0.2, stop.set).start()
+    chunks = list(read_chunks(_FakeSer(), stop))
+    assert chunks == [b"abc"]
+
+
+def test_register_built_hex_writes_registry(tmp_path: Path) -> None:
+    """GUI-сборки (legacy compile / arduino) регистрируют HEX в реестре."""
+    import json
+
+    try:
+        from gui.worker_results import WorkerResultsMixin
+    except ImportError as exc:
+        pytest.skip(f"Qt недоступен: {exc}")
+    hex_path = tmp_path / "build" / "strict.hex"
+    hex_path.parent.mkdir(parents=True)
+    hex_path.write_text(":00000001FF\n", encoding="utf-8")
+    win = object.__new__(WorkerResultsMixin)
+    win.current_project_dir = tmp_path
+    win.current_mcu = "atmega328p"
+    WorkerResultsMixin._register_built_hex(
+        win, hex_path, generator="compile_cpp", variant="strict")
+    data = json.loads((tmp_path / "artifacts.json").read_text(encoding="utf-8"))
+    kinds = [a.get("kind") for a in data.get("artifacts", [])]
+    assert "hex_build" in kinds
+
+
 def test_pyproject_metadata_and_requirements_in_sync() -> None:
     import re
 

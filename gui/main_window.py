@@ -49,6 +49,7 @@ from gui.highlighters import AsmHighlighter, CppHighlighter
 from gui.asm_view_mixin import AsmViewMixin
 from gui.icons import create_app_icon
 from gui.ir_tabs_mixin import ASM_SKELETON_TAB, IR_SKELETON_TAB, IrTabsMixin
+from gui.menu_builder import build_menus
 from gui.widgets.project_files import ProjectFilesDock
 from gui.pin_list_mixin import PinListMixin
 from gui.pipeline_worker import PipelineWorker
@@ -196,124 +197,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         )
 
     def _init_menu(self):
-        menu = self.menuBar()
-
-        self.file_menu = menu.addMenu(tr("menu_file"))
-        self.act_m_new = self.file_menu.addAction(tr("btn_new_project"), self.action_new_project)
-        self.act_m_open_proj = self.file_menu.addAction(tr("btn_open_project"), self.action_open_project)
-        self.act_m_open_hex = self.file_menu.addAction(tr("btn_open_hex"), self.action_open_hex)
-        self.act_m_dump = self.file_menu.addAction(tr("btn_dump_mcu"), self.action_dump_mcu)
-        self.act_m_flash = self.file_menu.addAction(tr("btn_flash_mcu"), self.action_flash_mcu)
-        self.file_menu.addSeparator()
-        self.act_m_exit = self.file_menu.addAction(tr("menu_exit"), self.close)
-
-        self.edit_menu = menu.addMenu(tr("menu_edit"))
-        self.act_m_undo = self.edit_menu.addAction(tr("btn_undo_analysis"), self.action_undo_analysis)
-        self.act_m_undo.setShortcut(QKeySequence("Ctrl+Alt+Z"))
-        self.act_m_undo.setEnabled(False)
-        self.act_m_redo = self.edit_menu.addAction(tr("btn_redo_analysis"), self.action_redo_analysis)
-        self.act_m_redo.setShortcut(QKeySequence("Ctrl+Alt+Y"))
-        self.act_m_redo.setEnabled(False)
-        self.edit_menu.addSeparator()
-        self.act_m_find = self.edit_menu.addAction("Найти в редакторе", lambda: self._open_active_find(False))
-        self.act_m_replace = self.edit_menu.addAction("Найти и заменить (C++)", lambda: self._open_active_find(True))
-        self.act_m_goto = self.edit_menu.addAction("Перейти к строке / адресу...", self._open_active_goto)
-        self.edit_menu.addSeparator()
-        self.act_m_clear_auto = self.edit_menu.addAction(tr("btn_clear_auto"), self.action_clear_auto_layer)
-
-        self.tools_menu = menu.addMenu(tr("menu_tools"))
-        self.act_m_disasm = self.tools_menu.addAction(tr("btn_disasm_verify"), self.action_disasm_verify)
-        self.act_m_static = self.tools_menu.addAction(tr("btn_static_analyze"), self.action_static_analyze)
-        self.act_m_reachability = self.tools_menu.addAction(
-            "Область достижимости ASM…", self.action_analyze_reachability
-        )
-        self.act_m_build_skeletons = self.tools_menu.addAction(
-            tr("menu_build_skeletons"), lambda: self.action_build_skeletons()
-        )
-        self.act_m_build_ir_skeleton = self.tools_menu.addAction(
-            tr("act_ir_skeleton"), lambda: self.action_build_skeletons(IR_SKELETON_TAB)
-        )
-        self.act_m_arduino_evidence = self.tools_menu.addAction(
-            tr("menu_arduino_evidence"), self.action_arduino_evidence)
-        self.act_m_arduino_generate = self.tools_menu.addAction(
-            tr("menu_arduino_generate"), self.action_arduino_generate)
-        self.act_m_arduino_compile = self.tools_menu.addAction(
-            tr("menu_arduino_compile"), self.action_arduino_compile)
-        self.act_m_auto_reconstruct = self.tools_menu.addAction(
-            tr("menu_auto_reconstruct"), self.action_auto_reconstruct)
-        self.tools_menu.addSeparator()
-        self.act_m_list_pins = self.tools_menu.addAction(tr("menu_list_pins"), self.action_list_pins)
-        self.act_m_reasm = self.tools_menu.addAction(tr("btn_reasm_verify"), self.action_reasm_verify)
-        self.act_m_ai = self.tools_menu.addAction(tr("btn_ai_reconstruct"), self.action_ai_reconstruct)
-        self.act_m_compile = self.tools_menu.addAction(tr("btn_compile_cpp"), self.action_compile_cpp)
-        self.act_m_syntax = self.tools_menu.addAction(tr("btn_check_syntax"), self.action_check_cpp_syntax)
-        self.act_m_compile_current = self.tools_menu.addAction(
-            tr("btn_compile_current"), self.action_compile_current_variant)
-        self.act_m_compile_current.setToolTip(tr("tip_compile_current"))
-        self.act_m_build_all = self.tools_menu.addAction(
-            tr("btn_compile_all_variants"), self.action_build_all_variants)
-        self.act_m_build_all.setToolTip(tr("tip_compile_all_variants"))
-        self.act_m_run_variant = self.tools_menu.addAction(
-            tr("btn_run_variant"), self.action_run_current_variant)
-        self.act_m_run_variant.setToolTip(tr("tip_run_variant"))
-        self.act_m_dependencies = self.tools_menu.addAction(
-            tr("btn_dependencies"), self.action_show_dependencies)
-        self.act_m_profiler = self.tools_menu.addAction(
-            tr("btn_profiler"), self.action_show_profiler)
-        self.act_m_verify_io = self.tools_menu.addAction(tr("btn_verify_io"), self.action_verify_io)
-        self.act_m_simulide = self.tools_menu.addAction("Открыть HEX в SimulIDE…", self.action_run_simulide)
-        self.act_m_simulide_inventory = self.tools_menu.addAction("Показать конфигурацию схемы SimulIDE…", self.action_show_simulide_mcus)
-        self.act_m_simulide_select = self.tools_menu.addAction("Выбрать другую схему SimulIDE…", self.action_select_simulide_circuit)
-        self.act_m_simulide_compare = self.tools_menu.addAction("Подготовить схемы для сравнения в SimulIDE…", self.action_compare_simulide)
-        self.act_m_simulide_traces = self.tools_menu.addAction("Сравнить цифровые трассы (CSV)…", self.action_compare_simulide_traces)
-        self.act_m_simulide_vcd = self.tools_menu.addAction("Сравнить каналы SimulIDE (VCD)…", self.action_compare_simulide_vcd)
-        self.act_m_simulide_auto = self.tools_menu.addAction("Автотест I/O (управляемая SimulIDE)…", self.action_auto_verify_simulide)
-        self.act_m_simulide_auto_edit = self.tools_menu.addAction(
-            "Изменить сценарий I/O и запустить…", lambda: self.action_auto_verify_simulide(edit=True))
-        self.act_m_simulide_sketch = self.tools_menu.addAction(
-            tr("menu_arduino_simulide_sketch"), self.action_verify_sketch_simulide)
-        self.tools_menu.addSeparator()
-        self.act_m_import_sym = self.tools_menu.addAction(tr("btn_import_symbols"), self.action_import_symbols)
-        self.act_m_load_desc = self.tools_menu.addAction(tr("btn_load_device_desc"), self.action_load_device_desc)
-        self.act_m_load_sigs = self.tools_menu.addAction(tr("btn_load_signatures"), self.action_load_signatures)
-        self.act_m_fw_diff = self.tools_menu.addAction(tr("btn_firmware_diff"), self.action_firmware_diff)
-        self.act_m_rizin_import = self.tools_menu.addAction(tr("btn_rizin_import"), self.action_rizin_import)
-        self.tools_menu.addSeparator()
-        self.act_m_git = self.tools_menu.addAction(tr("btn_open_git"), self.action_open_git_window)
-        self.act_m_git.setShortcut(QKeySequence("Ctrl+Shift+G"))
-        self.act_m_git_term = self.tools_menu.addAction(tr("btn_git_terminal"), self.action_open_git_terminal)
-
-        # Смена проекта во время фоновой задачи записала бы её результат не в тот проект.
-        self._pipeline_actions.extend([
-            self.act_m_new,
-            self.act_m_open_proj,
-            self.act_m_open_hex,
-            self.act_m_dump,
-            self.act_m_flash,
-            self.act_m_disasm,
-            self.act_m_static,
-            self.act_m_list_pins,
-            self.act_m_reasm,
-            self.act_m_ai,
-            self.act_m_compile,
-            self.act_m_syntax,
-            self.act_m_compile_current,
-            self.act_m_build_all,
-            self.act_m_run_variant,
-            self.act_m_verify_io,
-            self.act_m_simulide,
-            self.act_m_simulide_inventory,
-            self.act_m_simulide_select,
-            self.act_m_simulide_compare,
-            self.act_m_simulide_traces,
-            self.act_m_simulide_vcd,
-            self.act_m_simulide_auto,
-            self.act_m_simulide_auto_edit,
-            self.act_m_simulide_sketch,
-        ])
-
-        self.act_m_settings = menu.addAction(tr("menu_settings"), self.open_settings)
-        self.act_m_help = menu.addAction(tr("menu_help"), self.open_help)
+        build_menus(self)
 
     def _init_ui(self):
         theme_name = normalize_theme_name(str(config.get("theme", "dark")))
