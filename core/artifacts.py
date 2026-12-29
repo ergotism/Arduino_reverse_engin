@@ -53,6 +53,7 @@ KIND_CPP_NATIVE = "cpp_native"
 KIND_CPP_STRICT = "cpp_strict"
 KIND_CPP_HEURISTIC = "cpp_heuristic"
 KIND_PSEUDO_C = "pseudo_c"
+KIND_C_SKELETON = "c_skeleton"
 KIND_MERGED_CPP = "merged_cpp"
 KIND_DREAD_REPORT = "dread_report"
 KIND_SMT_REPORT = "smt_report"
@@ -78,11 +79,13 @@ STAGE_SKETCH = "sketch"
 STAGE_CPP_STRICT = "cpp_strict"
 STAGE_CPP_HEURISTIC = "cpp_heuristic"
 STAGE_PSEUDO_C = "pseudo_c"
+STAGE_C_SKELETON = "c_skeleton"
 STAGE_MERGED_CPP = "merged_cpp"
 
 STAGES = (
     STAGE_ASM, STAGE_ASM_SKELETON, STAGE_IR_SKELETON, STAGE_SKETCH,
-    STAGE_CPP_STRICT, STAGE_CPP_HEURISTIC, STAGE_PSEUDO_C, STAGE_MERGED_CPP,
+    STAGE_CPP_STRICT, STAGE_CPP_HEURISTIC, STAGE_PSEUDO_C, STAGE_C_SKELETON,
+    STAGE_MERGED_CPP,
 )
 
 
@@ -103,6 +106,7 @@ def stage_relpath(stage: str, project_name: str = "sketch") -> str | None:
         STAGE_CPP_STRICT: f"{sketch_dir}/strict.cpp",
         STAGE_CPP_HEURISTIC: f"{sketch_dir}/heuristic.cpp",
         STAGE_PSEUDO_C: f"{sketch_dir}/pseudo.c",
+        STAGE_C_SKELETON: f"{sketch_dir}/c_skeleton.c",
         STAGE_MERGED_CPP: f"{sketch_dir}/merged.cpp",
     }
     return paths.get(stage)
