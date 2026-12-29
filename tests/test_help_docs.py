@@ -19,6 +19,7 @@ def test_list_manual_documents_manual_first():
     names = [path.name for _title, path in docs]
     assert names[0] == "MANUAL.md"
     assert "MODULE_REFERENCE.md" in names
+    assert "POLICY.md" in names  # действующая политика — в справке приложения
     # Заголовок вкладки — из первого `# …` документа.
     assert "MCU" in docs[0][0]
     assert all(path.is_file() for _t, path in docs)
