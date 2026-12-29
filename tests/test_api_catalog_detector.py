@@ -302,3 +302,26 @@ def test_mega_analog_ports_get_digital_pin_numbers():
     assert _arduino_pin_number("A9", mcu="atmega2560", port="K", bit=7) == 69
     assert _arduino_pin_number("D13 / LED_BUILTIN") == 13
     assert _arduino_pin_number("A0", mcu="atmega328p", port="C", bit=0) is None
+
+
+def test_native_main_calls_lifted_monolithic_body():
+    """native.cpp: main вызывает перенесённое лифтером тело монолитного
+    main, а не крутит пустой for(;;) с TODO («222»: логика не воспроизводилась)."""
+    from core.analysis.arduino_emitter import emit_sketch
+    from core.analysis.arduino_evidence import EvidenceBundle
+    from core.analysis.ir_program import build_ir_program
+
+    src = FIXTURE.read_text(encoding="utf-8")
+    prog = build_ir_program(src, mcu_type="atmega328p", f_cpu=16_000_000)
+    bundle = EvidenceBundle(mcu="atmega328p", f_cpu=16_000_000)
+    result = emit_sketch(bundle, project_name="demo",
+                         wrap_without_core=True, program=prog)
+    native = result.native_code
+    assert "fn_0x00C4();" in native
+    assert "static void fn_0x00C4(void);" in native
+    assert "основной цикл не восстановлен" not in native
+    assert not any("native-лифтинг не выполнен" in p for p in result.problems)
+
+    # Без программы — прежняя честная заглушка.
+    bare = emit_sketch(bundle, project_name="demo", wrap_without_core=True)
+    assert "основной цикл не восстановлен" in bare.native_code

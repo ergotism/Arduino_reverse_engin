@@ -227,7 +227,10 @@ def emit_sketch(
     if program is not None:
         try:
             lifted = lift_program(program)
-        except Exception:
+        except Exception as exc:
+            # Молчаливый None прятал падение лифтера на реальной прошивке:
+            # native.cpp оставался пустой обёрткой без единой строчки тел.
+            problems.append(f"native-лифтинг не выполнен ({exc!r}) — тела в native.cpp не перенесены")
             lifted = None
     native_status_by_addr: dict[int, str] = {}
     if lifted is not None:
@@ -236,6 +239,34 @@ def emit_sketch(
                 native_status_by_addr[int(str(st.get("entry")), 16)] = str(st.get("status"))
             except (TypeError, ValueError):
                 continue
+
+    # Корни пользовательского кода (setup/loop или монолитный main) — для
+    # native.cpp: main обязан вызывать перенесённые тела, а не крутить
+    # пустой цикл («222»: логика не воспроизводилась, был TODO и for(;;){}).
+    roots_cls = None
+    if program is not None:
+        try:
+            from core.analysis.user_code import classify_program
+
+            roots_cls = classify_program(program)
+        except Exception:
+            roots_cls = None
+
+    def _lift_defines(addr: Optional[int]) -> bool:
+        if lifted is None or addr is None:
+            return False
+        return re.search(rf"\bfn_0x{addr:04X}\s*\([^)]*\)\s*\{{", lifted.code, re.S) is not None
+
+    def _lift_prototype(addr: int) -> Optional[str]:
+        if lifted is None:
+            return None
+        for line in lifted.code.splitlines():
+            s = line.strip()
+            if re.search(rf"\bfn_0x{addr:04X}\s*\(", s) and s.endswith(";") and "{" not in s \
+                    and not s.startswith("//"):
+                return s
+        m = re.search(rf"^([^\n]*\bfn_0x{addr:04X}\s*\([^)]*\))", lifted.code, re.M)
+        return (m.group(1).strip() + ";") if m else None
 
     user_funcs = [f for f in bundle.user_functions if f.get("cluster") == "user"]
     loop_todo = [
@@ -249,6 +280,13 @@ def emit_sketch(
     ]
     if wave_todo:
         loop_todo = wave_todo + loop_todo
+    if roots_cls is not None and roots_cls.setup_addr is not None \
+            and roots_cls.loop_addr is not None:
+        loop_todo.insert(0,
+                         f"// Тела setup @0x{roots_cls.setup_addr:04X} и loop "
+                         f"@0x{roots_cls.loop_addr:04X} перенесены лифтером в native.cpp "
+                         "(транслитерация, PARTIAL) — сюда не вставляются: Arduino IDE "
+                         "подключает ядро, а готовый скетч с телами даёт ready_sketch.")
     shown = 0
     for func in user_funcs:
         if func.get("name") == "__bad_interrupt":  # заглушка векторов — не логика пользователя
@@ -334,18 +372,64 @@ def emit_sketch(
             native_lines.append(f"  DDR{port} &= ~{masked};  // пин {call.get('pin_label')} INPUT")
     if not seen_native:
         native_lines.append("  // TODO: ни один режим пина не доказан — см. evidence.json")
-    native_lines += [
-        "}",
-        "",
-        "int main(void)",
-        "{",
-        "  reconstructed_init();",
-        "  // TODO: основной цикл не восстановлен генератором — см. IR-скелет по адресам функций.",
-        "  for (;;) { }",
-        "  return 0;",
-        "}",
-        "",
-    ]
+    native_lines += ["}", ""]
+
+    # main(): если лифтер перенёс тела корней — вызываем их (setup один раз,
+    # loop в бесконечном цикле; монолитный main — один вызов с его же петлёй).
+    # Телами ниже в файле идут все функции лифта, включая вызываемые ядром.
+    _setup_defined = roots_cls is not None and _lift_defines(roots_cls.setup_addr)
+    _loop_defined = roots_cls is not None and _lift_defines(roots_cls.loop_addr)
+    if _setup_defined and _loop_defined and not roots_cls.monolithic_main:
+        for _a in {roots_cls.setup_addr, roots_cls.loop_addr}:
+            _proto = _lift_prototype(int(_a))
+            if _proto:
+                native_lines.append(_proto)
+        native_lines += [
+            "// Тела setup()/loop() — транслитерация лифтера ниже в этом файле (PARTIAL):",
+            "// регистровые имена и UNVERIFIED-места требуют ручной проверки по IR.",
+            "int main(void)",
+            "{",
+            "  reconstructed_init();",
+            f"  fn_0x{roots_cls.setup_addr:04X}();  // setup() @0x{roots_cls.setup_addr:04X}",
+            "  for (;;) {",
+            f"    fn_0x{roots_cls.loop_addr:04X}();  // loop() @0x{roots_cls.loop_addr:04X}",
+            "  }",
+            "  return 0;",
+            "}",
+            "",
+        ]
+    elif _setup_defined and roots_cls.monolithic_main:
+        _proto = _lift_prototype(int(roots_cls.main_addr))
+        if _proto:
+            native_lines.append(_proto)
+        native_lines += [
+            "// Монолитный main() перенесён лифтером как тело ниже (PARTIAL);",
+            "// бесконечный цикл уже внутри него.",
+            "int main(void)",
+            "{",
+            "  reconstructed_init();",
+            f"  fn_0x{roots_cls.main_addr:04X}();  // main @0x{roots_cls.main_addr:04X}",
+            "  for (;;) { }",
+            "  return 0;",
+            "}",
+            "",
+        ]
+    else:
+        if roots_cls is not None and roots_cls.setup_addr is not None:
+            native_lines.append(
+                f"// Корни определены (setup @0x{roots_cls.setup_addr:04X}, loop "
+                f"@0x{roots_cls.loop_addr:04X}), но лифтер их тел не перенёс "
+                "(fallback_ir) — вызовы не генерируются.")
+        native_lines += [
+            "int main(void)",
+            "{",
+            "  reconstructed_init();",
+            "  // TODO: основной цикл не восстановлен генератором — см. IR-скелет по адресам функций.",
+            "  for (;;) { }",
+            "  return 0;",
+            "}",
+            "",
+        ]
     if isr_lines:
         native_lines += isr_lines + [""]
 
