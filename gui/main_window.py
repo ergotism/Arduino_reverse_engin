@@ -219,7 +219,17 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
     def _init_ui(self):
         theme_name = normalize_theme_name(str(config.get("theme", "dark")))
         # (центральная область — единая панель вкладок, собирается в _build_main_tabs)
+        # Отдельные виджеты страниц создаются здесь и передаются в сборщик вкладок.
+        asm_container = self._build_asm_page(theme_name)
+        cpp_container = self._build_cpp_page(theme_name)
+        self.setCentralWidget(self._build_main_tabs(
+            asm_container, self.strings_widget, self.hex_entropy_widget,
+            self.graph_widget, cpp_container, theme_name))
+        self._build_docks(theme_name)
+        self._build_toolbars(theme_name)
 
+    def _build_asm_page(self, theme_name):
+        """Страница ASM: шапки с кнопками/опциями overlay, редактор, строки/hex-энтропия/граф."""
         asm_container = QWidget()
         asm_lay = QVBoxLayout(asm_container)
         asm_lay.setContentsMargins(0, 0, 0, 0)
@@ -343,10 +353,12 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.hex_entropy_widget = HexEntropyWidget(self)
         self.graph_widget = GraphWidget(self, theme_name=theme_name)
         self.graph_widget.address_selected.connect(self._jump_to_asm_target)
+        return asm_container
 
+    def _build_cpp_page(self, theme_name):
+        """Страница legacy reconstructed.cpp (пул вкладок; см. _build_main_tabs)."""
         # Центральная область — единая панель вкладок сверху (см. _build_main_tabs);
         # отдельные виджеты страниц создаются здесь и передаются в сборщик вкладок.
-
         cpp_container = QWidget()
         cpp_lay = QVBoxLayout(cpp_container)
         cpp_lay.setContentsMargins(0, 0, 0, 0)
@@ -407,10 +419,10 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._cpp_outline_timer.setInterval(250)
         self._cpp_outline_timer.timeout.connect(self._refresh_cpp_outline)
         self.cpp_editor.textChanged.connect(self._cpp_outline_timer.start)
-        self.setCentralWidget(self._build_main_tabs(
-            asm_container, self.strings_widget, self.hex_entropy_widget,
-            self.graph_widget, cpp_container, theme_name))
+        return cpp_container
 
+    def _build_docks(self, theme_name):
+        """Доки вокруг центральной области: файлы проекта, терминалы, проблемы, AI, отладчик, Git-окно."""
         # Дерево файлов проекта слева: файлы открываются вкладками/документами.
         self.dock_files = ProjectFilesDock(self)
         self.dock_files.file_open_requested.connect(self._open_project_file)
@@ -467,6 +479,8 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.git_widget.file_restored.connect(self._on_git_file_restored)
         self.git_widget.request_save_before_commit.connect(self._save_all_editors_for_git)
 
+    def _build_toolbars(self, theme_name):
+        """Ряды тулбара (МК/панели, конвейер, генерация) и статус-бар; завершает resizeDocks."""
         toolbar = QToolBar("МК и панели")
         self.toolbar_main = toolbar
         toolbar.setObjectName("toolbar_main")
@@ -649,6 +663,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.resizeDocks([self.dock_ai], [320], Qt.Orientation.Horizontal)
         self.resizeDocks([self.dock_terminal], [150], Qt.Orientation.Vertical)
         self._fit_initial_geometry()
+
 
     def _fit_initial_geometry(self) -> None:
         """Подбирает стартовый размер окна под доступную область экрана (с учётом DPI-масштаба)."""

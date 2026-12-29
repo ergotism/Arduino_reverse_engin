@@ -5717,6 +5717,22 @@ HEX-файл → страница HEX: инспектор бинарника п�
 
 #### Метод `_init_ui(self)`
 
+#### Метод `_build_asm_page(self, theme_name)`
+
+Страница ASM: шапки с кнопками/опциями overlay, редактор, строки/hex-энтропия/граф.
+
+#### Метод `_build_cpp_page(self, theme_name)`
+
+Страница legacy reconstructed.cpp (пул вкладок; см. _build_main_tabs).
+
+#### Метод `_build_docks(self, theme_name)`
+
+Доки вокруг центральной области: файлы проекта, терминалы, проблемы, AI, отладчик, Git-окно.
+
+#### Метод `_build_toolbars(self, theme_name)`
+
+Ряды тулбара (МК/панели, конвейер, генерация) и статус-бар; завершает resizeDocks.
+
 #### Метод `_fit_initial_geometry(self) -> None`
 
 Подбирает стартовый размер окна под доступную область экрана (с учётом DPI-масштаба).
