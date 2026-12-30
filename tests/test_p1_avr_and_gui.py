@@ -405,7 +405,11 @@ def test_gui_themes_highlighters_and_live_i18n(tmp_path: Path):
         assert not tmp_dump.exists()
         assert win.pm.get_original_firmware_path() is not None
 
-        # action_reasm_verify сохраняет отредактированный ASM и запускает verify_asm_file
+        # action_reasm_verify сохраняет отредактированный ASM и запускает verify_asm_file.
+        # При пустом тулчейне авто-выбор может дать read-only avrpy (он честно
+        # отказывается пересобирать ASM модальным диалогом), поэтому для этого
+        # сценария явно подставляем assembly-capable AVRBackend.
+        win.backend = AVRBackend(toolchain=ToolchainPaths())
         win.asm_editor.setPlainText(".section .text\n    nop\n")
         fake_vres = {
             "success": True,

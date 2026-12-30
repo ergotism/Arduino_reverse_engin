@@ -255,7 +255,11 @@ class AVRBackend(BaseBackend):
             missing.append("avr-objcopy")
         if not self.tools.avr_gcc and not self.tools.avr_ld:
             missing.append("avr-gcc (или avr-ld)")
-        return (len(missing) == 0), missing
+        # Для дизассемблирования нужен только avr-objdump: жёсткий отказ
+        # лишь при его отсутствии, остальные утилиты списка требуются
+        # только обратной сборке (.asm -> .hex) и сообщаются как missing,
+        # но выбор бэкенда для разбора прошивки не блокируют.
+        return (self.tools.avr_objdump is not None), missing
 
     def _prepare_segment_binaries(
         self,

@@ -330,6 +330,9 @@ def _get_extra_search_dirs(custom_bin_dir: Optional[Union[str, Path]] = None) ->
         arduino_pkg = arduino15_root / "packages"
         if arduino_pkg.is_dir():
             for pattern in (
+                # Каноническая раскладка Boards Manager:
+                # packages/arduino/tools/avr-gcc/<версия>/avr/bin
+                "*/tools/avr-gcc/*/avr/bin",
                 "*/tools/avr-gcc/*/bin",
                 "*/tools/avrdude/*/bin",
                 "*/avr/bin",

@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
+from core.backends._avr_disasm import disassemble_avr_segment
 from core.backends._common import (
     SUBPROCESS_TIMEOUT_SEC,
     build_generic_asm_result,
@@ -160,6 +161,26 @@ def _find_rizin_binary(custom_path: Optional[Union[str, Path]] = None) -> Option
             if cand.is_file() and (os.name == "nt" or os.access(cand, os.X_OK)):
                 return cand.resolve()
     return None
+
+
+def _avr_sweep_intact(seg_insns: List[Tuple[int, str, str, str]], start: int, raw: bytes) -> bool:
+    """Проверяет, что свип rizin по AVR-сегменту непрерывен и байты совпадают.
+
+    Известный дефект rizin AVR `pdj` на части машин: свип теряет выравнивание
+    (шаг 3 байта на `jmp`, далее `invalid` по нечётным адресам) — такой
+    листинг бесполезен для анализа. Непрерывность + совпадение байтов с
+    сырым сегментом — дешёвый и надёжный критерий целостности.
+    """
+    expect = int(start)
+    for addr, raw_hex, _mnem, _ops in seg_insns:
+        compact = raw_hex.replace(" ", "")
+        size = len(compact) // 2
+        if addr != expect or size == 0:
+            return False
+        if raw[addr - start: addr - start + size].hex() != compact.lower():
+            return False
+        expect = addr + size
+    return True
 
 
 class RizinBackend(BaseBackend):
@@ -710,6 +731,8 @@ class RizinBackend(BaseBackend):
                             call_targets.setdefault(faddr, [])
 
                 dis_json = _safe_json_loads(part_dis)
+                seg_tuples: List[Tuple[int, str, str, str]] = []
+                r2_call_jumps: Dict[int, int] = {}
                 if isinstance(dis_json, list):
                     for insn in dis_json:
                         if not isinstance(insn, dict) or "offset" not in insn:
@@ -723,9 +746,30 @@ class RizinBackend(BaseBackend):
                         parts = opcode.split(None, 1)
                         mnem = parts[0] if parts else "invalid"
                         ops = parts[1] if len(parts) > 1 else ""
-                        instructions.append((iaddr, spaced_hex, mnem, ops, sec_name))
+                        seg_tuples.append((iaddr, spaced_hex, mnem, ops))
                         if insn.get("type") == "call" and "jump" in insn:
-                            call_targets.setdefault(int(insn["jump"]), []).append(iaddr)
+                            r2_call_jumps[iaddr] = int(insn["jump"])
+                # AVR: свип rizin на части машин теряет выравнивание. Если
+                # целостность нарушена — передекодируем сегмент встроенным
+                # AVR-дизассемблером (размеры инструкций детерминированы).
+                repaired = False
+                if str(prof.get("architecture", "")).lower() == "avr" and not _avr_sweep_intact(seg_tuples, int(start), raw):
+                    seg_tuples = disassemble_avr_segment(raw, int(start))
+                    r2_call_jumps = {}
+                    repaired = True
+                    extra_header.append(
+                        f"; Rizin AVR sweep segment {sec_name} desynced; "
+                        "re-decoded by the internal AVR disassembler (avrpy)."
+                    )
+                for iaddr, spaced_hex, mnem, ops in seg_tuples:
+                    instructions.append((iaddr, spaced_hex, mnem, ops, sec_name))
+                    if iaddr in r2_call_jumps:
+                        call_targets.setdefault(r2_call_jumps[iaddr], []).append(iaddr)
+                    elif repaired and mnem == "call":
+                        try:
+                            call_targets.setdefault(int(ops.strip(), 0), []).append(iaddr)
+                        except ValueError:
+                            pass
 
         result = build_generic_asm_result(
             backend_id=self.backend_id,

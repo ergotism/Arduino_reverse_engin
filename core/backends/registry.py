@@ -13,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from core.backends.avr_backend import AVRBackend
 from core.backends.base_backend import BaseBackend
 from core.backends.capstone_backend import CapstoneBackend
+from core.backends.avrpy_backend import AvrPyBackend
 from core.backends.ghidra_backend import GhidraHeadlessBackend
 from core.backends.objdump_backend import GenericObjdumpBackend
 from core.backends.rizin_backend import RizinBackend
@@ -130,6 +131,7 @@ def build_default_backend_registry() -> BackendRegistry:
         ),
     )
     reg.register("capstone", lambda toolchain=None, extra_paths=None: CapstoneBackend())
+    reg.register("avrpy", lambda toolchain=None, extra_paths=None: AvrPyBackend())
     reg.register(
         "rizin",
         lambda toolchain=None, extra_paths=None: RizinBackend(
