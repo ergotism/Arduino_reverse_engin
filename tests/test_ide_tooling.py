@@ -636,6 +636,125 @@ def test_current_variant_editor_recognizes_doc_tabs(tmp_path: Path) -> None:
         win.deleteLater()
 
 
+def _doc_tab_buttons(win, suffix: str) -> list[str]:
+    """Тексты кнопок открытой документ-вкладки по суффиксу её пути."""
+    from PySide6.QtWidgets import QPushButton
+
+    entry = next(e for e in win._doc_editors
+                 if str(e.get("path", "")).endswith(suffix))
+    page = win.main_tabs.widget(int(entry["tab_index"]))
+    return [b.text() for b in page.findChildren(QPushButton)]
+
+
+def test_doc_tabs_carry_kind_functionality(tmp_path: Path) -> None:
+    """Функционал представления — на его вкладке-файле, не только из тулбара:
+    скетч (.ino) — собрать/сгенерировать/проверить; IR-скелет
+    (ir_skeleton.txt, read-only) — построить + треки + перегенерация;
+    трек C++ (heuristic.cpp) — перегенерация/текущий вариант; обычный
+    файл — только «Сохранить»."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+        from gui.main_window import MainWindow
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    from core.i18n import tr
+
+    proj = tmp_path / "proj"
+    sketch_dir = proj / "reconstructed_src"
+    sketch_dir.mkdir(parents=True)
+    (sketch_dir / "proj.ino").write_text("void setup() {}\n", encoding="utf-8")
+    (sketch_dir / "ir_skeleton.txt").write_text(";; IR\n", encoding="utf-8")
+    (sketch_dir / "heuristic.cpp").write_text("void loop() {}\n", encoding="utf-8")
+    (proj / "plain.cpp").write_text("int x;\n", encoding="utf-8")
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        win.current_project_dir = proj
+        # Скетч: редактируемая вкладка со своим функционалом + «Сохранить»
+        win._open_file_tab(sketch_dir / "proj.ino")
+        texts = _doc_tab_buttons(win, "proj.ino")
+        assert tr("btn_arduino_compile") in texts
+        assert tr("btn_arduino_generate") in texts
+        assert tr("btn_verify_current") in texts
+        assert tr("btn_save_file") in texts
+        # IR-скелет: read-only документ-вкладка с полным набором pool-страницы
+        win._open_document_tab(sketch_dir / "ir_skeleton.txt")
+        texts = _doc_tab_buttons(win, "ir_skeleton.txt")
+        assert tr("btn_build_skeletons") in texts
+        assert tr("btn_cpp_strict_track") in texts
+        assert tr("btn_pseudo_c_track") in texts
+        assert tr("btn_merged_track") in texts
+        assert tr("btn_regen_stage") in texts
+        assert tr("btn_save_file") not in texts
+        # Трек C++: перегенерация + действия текущего варианта
+        win._open_file_tab(sketch_dir / "heuristic.cpp")
+        texts = _doc_tab_buttons(win, "heuristic.cpp")
+        assert tr("btn_regen_stage") in texts
+        assert tr("tbtn_compile_current") in texts
+        # Обычный файл вне стадий: только «Сохранить», без функционала треков
+        win._open_file_tab(proj / "plain.cpp")
+        assert _doc_tab_buttons(win, "plain.cpp") == [tr("btn_save_file")]
+    finally:
+        win.close()
+        win.deleteLater()
+
+
+def test_recent_projects_menu_and_restore_session(
+        tmp_path: Path, monkeypatch) -> None:
+    """Сессия: недавние проекты в меню «Файл», автовосстановление последнего,
+    очистка списка и уборка исчезнувших проектов."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+        from gui.main_window import MainWindow
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    import copy as _copy
+
+    from core.config_manager import DEFAULT_SETTINGS, config
+
+    monkeypatch.setattr(config, "config_path", tmp_path / "settings.json")
+    monkeypatch.setattr(config, "settings", _copy.deepcopy(DEFAULT_SETTINGS))
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        proj_a = win.pm.create_project("Alpha", "atmega328p")
+        proj_b = win.pm.create_project("Beta", "atmega328p")
+        win.current_project_dir = proj_a
+        win._remember_current_project()
+        win.current_project_dir = proj_b
+        win._remember_current_project()
+        assert config.last_opened_project() == str(proj_b)
+        win._refresh_recent_projects_menu()
+        labels = [a.text() for a in win.menu_recent_projects.actions() if a.text()]
+        assert labels[0] == Path(proj_b).name
+        assert Path(proj_a).name in labels
+        # Очистка списка через меню
+        win._clear_recent_projects()
+        assert config.recent_project_list() == []
+        assert config.last_opened_project() == ""
+        # Исчезнувший проект убирается из недавних при попытке открыть
+        ghost = tmp_path / "Ghost"
+        config.remember_project(ghost)
+        win._open_recent_project(str(ghost))
+        assert str(ghost) not in config.recent_project_list()
+        # Автовосстановление: последний существующий проект открывается
+        config.remember_project(proj_a)
+        win.current_project_dir = None
+        win._restore_last_project_session()
+        assert win.current_project_dir is not None
+        assert Path(win.current_project_dir).resolve() == Path(proj_a).resolve()
+        # Флаг выключен — восстановление ничего не открывает
+        config.set("restore_last_project", False)
+        win.current_project_dir = None
+        win._restore_last_project_session()
+        assert win.current_project_dir is None
+    finally:
+        win.close()
+        win.deleteLater()
+
+
 # ----------------------------------------------------------------------- logging
 
 def test_log_setup_writes_file_and_is_idempotent(tmp_path: Path, monkeypatch) -> None:

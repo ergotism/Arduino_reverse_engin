@@ -126,6 +126,11 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._update_backend_status_label()
         self._refresh_analysis_views()
         self.apply_theme()
+        # Сессия пользователя: автоматически открыть последний проект.
+        # Только обычный запуск без явного workspace_dir: тесты и встроенные
+        # сценарии, передающие каталог явно, автовосстановление не трогает.
+        if workspace_dir is None:
+            QTimer.singleShot(0, self._restore_last_project_session)
 
     def _point_tempdir(self) -> None:
         """Весь временный след приложения — внутри проекта (.tmp), а не в
@@ -923,6 +928,9 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self.file_menu.setTitle(tr("menu_file"))
         self.act_m_new.setText(tr("btn_new_project"))
         self.act_m_open_proj.setText(tr("btn_open_project"))
+        if getattr(self, "menu_recent_projects", None) is not None:
+            self.menu_recent_projects.setTitle(tr("menu_recent_projects"))
+            self._refresh_recent_projects_menu()
         self.act_m_open_hex.setText(tr("btn_open_hex"))
         self.act_m_dump.setText(tr("btn_dump_mcu"))
         self.act_m_flash.setText(tr("btn_flash_mcu"))
@@ -1034,6 +1042,10 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def _set_pipeline_enabled(self, enabled: bool) -> None:
         for act in self._pipeline_actions:
+            act.setEnabled(enabled)
+        # Подменю «Недавние проекты» пересобирается динамически — его
+        # действия ведём отдельно (список ведёт _refresh_recent_projects_menu).
+        for act in getattr(self, "_recent_menu_actions", []) or []:
             act.setEnabled(enabled)
         self.mcu_selector.setEnabled(enabled)
         self.ai_dock.set_agent_busy(not enabled)
@@ -1179,6 +1191,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._refresh_analysis_views()
         self._select_backend()
         self._update_backend_status_label()
+        self._remember_current_project()
         self.statusBar().showMessage(f"Проект '{name.strip()}' создан ({self.current_mcu}).")
         QMessageBox.information(self, tr("title_done"), f"{tr('msg_proj_created')}\n{self.current_project_dir}")
 
@@ -1188,11 +1201,27 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         )
         if not selected:
             return
+        self._open_project_at(selected)
+
+    def _open_project_at(self, selected: str, *, quiet: bool = False) -> bool:
+        """Открыть проект по пути: диалог «Открыть проект», подменю недавних
+        проектов и автовосстановление сессии при запуске. quiet=True —
+        без модальных предупреждений об ошибке (стартовое восстановление:
+        битый/исчезнувший проект просто убирается из сессии)."""
+        if self.worker is not None and self.worker.isRunning():
+            self.statusBar().showMessage("Дождитесь завершения фоновой задачи.")
+            return False
         try:
             meta = self.pm.open_project(selected)
         except (FileNotFoundError, ValueError, OSError) as exc:
-            QMessageBox.warning(self, tr("title_project_open_failed"), str(exc))
-            return
+            if quiet:
+                config.forget_project(str(selected))
+                self._refresh_recent_projects_menu()
+                self.statusBar().showMessage(
+                    tr("recent_project_missing").format(selected))
+            else:
+                QMessageBox.warning(self, tr("title_project_open_failed"), str(exc))
+            return False
 
         self.current_project_dir = self.pm.current_project_dir
         self._point_tempdir()
@@ -1228,6 +1257,73 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
         self._refresh_analysis_views()
         self.statusBar().showMessage(f"Открыт проект '{meta.get('project_name', Path(selected).name)}'.")
         self._report_analysis_db_warning()
+        self._remember_current_project()
+        return True
+
+    # --- сессия пользователя: недавние проекты, автовосстановление ---
+
+    def _worker_is_running(self) -> bool:
+        return self.worker is not None and self.worker.isRunning()
+
+    def _remember_current_project(self) -> None:
+        """Запомнить текущий проект в сессии (список недавних + последний)."""
+        if self.current_project_dir:
+            config.remember_project(str(self.current_project_dir))
+            self._refresh_recent_projects_menu()
+
+    def _refresh_recent_projects_menu(self) -> None:
+        """Пересобрать подменю «Недавние проекты» из конфига сессии."""
+        menu = getattr(self, "menu_recent_projects", None)
+        if menu is None:
+            return
+        menu.clear()
+        tracked: list = []
+        paths = config.recent_project_list()
+        if not paths:
+            empty_act = menu.addAction(tr("recent_projects_empty"))
+            empty_act.setEnabled(False)
+        for path_str in paths:
+            act = menu.addAction(
+                Path(path_str).name or path_str,
+                lambda _=False, p=path_str: self._open_recent_project(p))
+            act.setToolTip(path_str)
+            tracked.append(act)
+        if paths:
+            menu.addSeparator()
+            tracked.append(menu.addAction(
+                tr("recent_projects_clear"), self._clear_recent_projects))
+        if self._worker_is_running():
+            for act in tracked:
+                act.setEnabled(False)
+        self._recent_menu_actions = tracked
+
+    def _open_recent_project(self, path_str: str) -> None:
+        """Открыть проект из подменю недавних; исчезнувший — убрать из списка."""
+        if not Path(path_str).is_dir():
+            config.forget_project(path_str)
+            self._refresh_recent_projects_menu()
+            self.statusBar().showMessage(
+                tr("recent_project_missing").format(path_str))
+            return
+        self._open_project_at(path_str)
+
+    def _clear_recent_projects(self) -> None:
+        config.clear_recent_projects()
+        self._refresh_recent_projects_menu()
+
+    def _restore_last_project_session(self) -> None:
+        """Автовосстановление при запуске: открыть последний проект,
+        если настройка включена, а каталог ещё существует."""
+        if not bool(config.get("restore_last_project", True)):
+            return
+        last = config.last_opened_project()
+        if not last:
+            return
+        if not Path(last).is_dir():
+            config.prune_recent_projects()
+            self._refresh_recent_projects_menu()
+            return
+        self._open_project_at(last, quiet=True)
 
     def action_open_hex(self):
         if not self.current_project_dir:

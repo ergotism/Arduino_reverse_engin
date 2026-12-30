@@ -53,7 +53,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "device_desc_path": "",       # последнее загруженное описание МК (ATDF/SVD); пусто — не восстанавливать
     "default_baudrate": 115200,
     "log_level": "INFO",          # DEBUG/INFO/WARNING/ERROR — файл logs/mcu_ide.log
+    # Сессия пользователя: недавние проекты (пути, самый свежий первым;
+    # не больше RECENT_PROJECTS_LIMIT) и последний открытый проект,
+    # который IDE автоматически открывает при запуске (если включён флаг).
+    "recent_projects": [],
+    "last_project": "",
+    "restore_last_project": True,
 }
+
+RECENT_PROJECTS_LIMIT = 10
 
 # Устаревшее имя темы -> каноническое имя в ThemeManager
 _THEME_ALIASES = {
@@ -272,6 +280,70 @@ class ConfigManager:
                 value = _THEME_ALIASES[value]
             self.settings[key] = value
         return self.save()
+
+    # --- сессия пользователя: недавние/последний проект -------------------
+    def recent_project_list(self) -> list[str]:
+        """Сырой список недавних проектов из настроек (строки, без повторов,
+        в сохранённом порядке). Значения из файла не доверяются: всё, что
+        не строка или пусто, отбрасывается."""
+        raw = self.settings.get("recent_projects") or []
+        out: list[str] = []
+        if isinstance(raw, (list, tuple)):
+            for item in raw:
+                if isinstance(item, str) and item and item not in out:
+                    out.append(item)
+        return out
+
+    def remember_project(self, path: str | Path,
+                         limit: int = RECENT_PROJECTS_LIMIT) -> list[str]:
+        """Запомнить проект как последний открытый и самый свежий в списке
+        недавних (дедупликация, обрезка по limit). Возвращает актуальный
+        список недавних."""
+        p = str(path)
+        if not p:
+            return self.recent_project_list()
+        recent = [p] + [x for x in self.recent_project_list() if x != p]
+        recent = recent[:max(1, int(limit))]
+        self.settings["recent_projects"] = recent
+        self.settings["last_project"] = p
+        self.save()
+        return recent
+
+    def forget_project(self, path: str | Path) -> list[str]:
+        """Убрать проект из недавних (и из last_project, если совпал).
+        Возвращает актуальный список недавних."""
+        p = str(path)
+        recent = [x for x in self.recent_project_list() if x != p]
+        self.settings["recent_projects"] = recent
+        if str(self.settings.get("last_project") or "") == p:
+            self.settings["last_project"] = recent[0] if recent else ""
+        self.save()
+        return recent
+
+    def clear_recent_projects(self) -> list[str]:
+        """Очистить список недавних проектов и последний проект."""
+        self.settings["recent_projects"] = []
+        self.settings["last_project"] = ""
+        self.save()
+        return []
+
+    def prune_recent_projects(self) -> list[str]:
+        """Отбросить из недавних каталоги, которых больше не существует;
+        last_project при этом переводится на первый оставшийся (или пусто).
+        Возвращает актуальный список недавних."""
+        recent = [x for x in self.recent_project_list() if Path(x).is_dir()]
+        last = str(self.settings.get("last_project") or "")
+        if last and last not in recent:
+            last = recent[0] if recent else ""
+        if recent != self.settings.get("recent_projects") or last != (self.settings.get("last_project") or ""):
+            self.settings["recent_projects"] = recent
+            self.settings["last_project"] = last
+            self.save()
+        return recent
+
+    def last_opened_project(self) -> str:
+        """Путь последнего открытого проекта ("" — не задан)."""
+        return str(self.settings.get("last_project") or "")
 
 
 # Глобальный синглтон конфигурации

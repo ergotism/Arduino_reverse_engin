@@ -313,6 +313,14 @@ class SettingsDialog(QDialog):
         self.theme_combo.setCurrentIndex(theme_idx if theme_idx >= 0 else 0)
         ui_lay.addRow("Тема оформления:", self.theme_combo)
 
+        self.restore_last_chk = QCheckBox(tr("settings_restore_last_project"))
+        self.restore_last_chk.setChecked(
+            bool(config.get("restore_last_project", True)))
+        self.restore_last_chk.setToolTip(
+            "Последний открытый проект и список недавних проектов "
+            "(меню «Файл → Недавние проекты») хранятся в настройках сессии.")
+        ui_lay.addRow("Сессия:", self.restore_last_chk)
+
         tabs.addTab(ui_tab, "Интерфейс")
         main_lay.addWidget(tabs)
 
@@ -434,6 +442,7 @@ class SettingsDialog(QDialog):
             "agent_mode": self.agent_mode_combo.currentData(),
             "agent_max_steps": int(self.agent_steps_spin.value()),
             "agent_review_before_apply": self.agent_review_chk.isChecked(),
+            "restore_last_project": self.restore_last_chk.isChecked(),
             "git_auto_commit": self.git_auto_commit_chk.isChecked(),
             "analysis_verbosity": self.analysis_verbosity_combo.currentData(),
             "analysis_substitute_operands": self.analysis_subst_chk.isChecked(),

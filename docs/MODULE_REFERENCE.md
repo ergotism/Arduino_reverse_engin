@@ -3750,7 +3750,7 @@ SHA-256 файла в нижнем регистре (правило проект
 
 ## `core.config_manager`
 
-Константы модуля: `APP_CONFIG_DIR_NAME = 'MCUReconstructionIDE'`, `DEFAULT_SETTINGS = {'agent_max_steps': 12, 'agent_mode': 'auto', 'agent_review_before_apply': Tr…`, `_THEME_ALIASES = {'one_dark': 'dark'}`
+Константы модуля: `APP_CONFIG_DIR_NAME = 'MCUReconstructionIDE'`, `DEFAULT_SETTINGS = {'agent_max_steps': 12, 'agent_mode': 'auto', 'agent_review_before_apply': Tr…`, `RECENT_PROJECTS_LIMIT = 10`, `_THEME_ALIASES = {'one_dark': 'dark'}`
 
 ### Функция `_os_config_dir() -> Path`
 
@@ -3801,6 +3801,30 @@ SHA-256 файла в нижнем регистре (правило проект
 #### Метод `update(self, values: dict[str, Any]) -> bool`
 
 Пакетно обновляет несколько параметров за одну запись на диск.
+
+#### Метод `recent_project_list(self) -> list[str]`
+
+Сырой список недавних проектов из настроек (строки, без повторов, в сохранённом порядке). Значения из файла не доверяются: всё, что не строка или пусто, отбрасывается.
+
+#### Метод `remember_project(self, path: str | Path, limit: int=RECENT_PROJECTS_LIMIT) -> list[str]`
+
+Запомнить проект как последний открытый и самый свежий в списке недавних (дедупликация, обрезка по limit). Возвращает актуальный список недавних.
+
+#### Метод `forget_project(self, path: str | Path) -> list[str]`
+
+Убрать проект из недавних (и из last_project, если совпал). Возвращает актуальный список недавних.
+
+#### Метод `clear_recent_projects(self) -> list[str]`
+
+Очистить список недавних проектов и последний проект.
+
+#### Метод `prune_recent_projects(self) -> list[str]`
+
+Отбросить из недавних каталоги, которых больше не существует; last_project при этом переводится на первый оставшийся (или пусто). Возвращает актуальный список недавних.
+
+#### Метод `last_opened_project(self) -> str`
+
+Путь последнего открытого проекта ("" — не задан).
 
 ## `core.cpp_compiler`
 
@@ -5702,9 +5726,13 @@ C-скелет: вся программа одним читаемым C-файл
 
 Каталог скетча проекта (reconstructed_src, плоско) или None.
 
+#### Метод `_doc_stage(self, doc_path: str) -> str | None`
+
+Каноническая стадия файла документа дерева проекта или None.
+
 #### Метод `_variant_for_doc_path(self, doc_path: str) -> str | None`
 
-Вариант по пути документа дерева проекта.
+Вариант компиляции по пути документа дерева проекта.
 
 #### Метод `_current_variant_editor(self)`
 
@@ -5815,6 +5843,14 @@ HEX-файл → страница HEX: инспектор бинарника п�
 #### Метод `_save_file_tab(self, editor, path: Path) -> None`
 
 Сохранить редактируемую файловую вкладку обратно в её файл проекта.
+
+#### Метод `_doc_kind_buttons(self, kind: str | None, editor=None) -> list`
+
+Кнопки специфичного функционала прямо на вкладке-файле дерева.
+
+#### Метод `_make_doc_header(self, path: Path, buttons: list, on_save=None) -> QWidget`
+
+Шапка документ-вкладки: имя файла, кнопки функционала её представления (больше трёх уезжают во вторую строку, как на скелетных pool-страницах) и «Сохранить» для редактируемых вкладок.
 
 #### Метод `_open_file_tab(self, path: Path) -> None`
 
@@ -5963,6 +5999,30 @@ HEX-файл → страница HEX: инспектор бинарника п�
 #### Метод `action_new_project(self)`
 
 #### Метод `action_open_project(self)`
+
+#### Метод `_open_project_at(self, selected: str, *, quiet: bool=False) -> bool`
+
+Открыть проект по пути: диалог «Открыть проект», подменю недавних проектов и автовосстановление сессии при запуске. quiet=True — без модальных предупреждений об ошибке (стартовое восстановление: битый/исчезнувший проект просто убирается из сессии).
+
+#### Метод `_worker_is_running(self) -> bool`
+
+#### Метод `_remember_current_project(self) -> None`
+
+Запомнить текущий проект в сессии (список недавних + последний).
+
+#### Метод `_refresh_recent_projects_menu(self) -> None`
+
+Пересобрать подменю «Недавние проекты» из конфига сессии.
+
+#### Метод `_open_recent_project(self, path_str: str) -> None`
+
+Открыть проект из подменю недавних; исчезнувший — убрать из списка.
+
+#### Метод `_clear_recent_projects(self) -> None`
+
+#### Метод `_restore_last_project_session(self) -> None`
+
+Автовосстановление при запуске: открыть последний проект, если настройка включена, а каталог ещё существует.
 
 #### Метод `action_open_hex(self)`
 
