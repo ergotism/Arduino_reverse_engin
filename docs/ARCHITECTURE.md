@@ -39,6 +39,7 @@
 | `AVRBackend` | `avr` | AVR (`atmega328p`, `atmega2560`, `attiny85`) | Round-trip бит-в-бит | `avr-gcc`/`avr-as`/`avr-objdump`/`avr-objcopy` |
 | `GenericObjdumpBackend` | `objdump` | ARM Cortex-M, RISC-V, PowerPC, TriCore | Read-only (анализ) | `<prefix>-objdump` |
 | `CapstoneBackend` | `capstone` | ARM, RISC-V, PowerPC, TriCore, AVR | Read-only (in-process) | `pip install capstone` (опционально) |
+| `AvrPyBackend` | `avrpy` | AVR | Read-only (встроенный Python-свип, без утилит; fallback при недоступных avr-objdump/capstone-AVR) | не требуется |
 | `RizinBackend` | `rizin` | TriCore, PowerPC, ARM, RISC-V, AVR | Read-only (с `aa`/`aflj`) | `rizin` или `r2` CLI |
 | `GhidraHeadlessBackend` | `ghidra` | TriCore, PowerPC, ARM, RISC-V, AVR | Read-only (экспорт JSON) | `analyzeHeadless` (Ghidra) |
 

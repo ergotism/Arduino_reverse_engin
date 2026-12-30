@@ -2,7 +2,7 @@
 
 <!-- Сгенерировано tools/gen_module_docs.py. Не править вручную: после изменения кода выполните `python tools/gen_module_docs.py` и закоммитьте результат. -->
 
-Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 138. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
+Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 140. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
 
 ## `core`
 
@@ -3227,6 +3227,97 @@ SHA-256 файла в нижнем регистре (правило проект
 
 ## `core.backends`
 
+## `core.backends._avr_disasm`
+
+> Модуль:
+> Собственный линейный AVR-дизассемблер (чистый Python, без внешних утилит).
+>
+> Зачем: путь через rizin `pdj` для AVR на части машин даёт битый свип
+> (потеря выравнивания, `invalid` на каждой второй инструкции), а capstone
+> без AVR и avr-objdump могут отсутствовать. Размеры инструкций AVR
+> детерминированы (2 байта, `jmp`/`call`/`lds`/`sts` — 4), поэтому свип по
+> сырым байтам всегда остаётся выровненным, а текст инструкций формируется
+> по таблице кодировок в стиле GNU objdump (адреса переходов — байтовые
+> `0x...`, относительные переходы — абсолютные цели).
+>
+> Таблица паттернов (маска/значение/размер) сверена с ISA AVR; порядок
+> записей важен: используется первое совпадение маски (как в декодерах
+> классических дизассемблеров).
+
+Константы модуля: `_TABLE = (('adc', 7168, 64512, 2, 'rdddddrrrr'), ('add', 3072, 64512, 2, 'rdddddrrrr')…`
+
+### Функция `_sx(v: int, bits: int) -> int`
+
+### Функция `_rd5(w: int) -> int`
+
+### Функция `_rr5(w: int) -> int`
+
+### Функция `_rd4(w: int) -> int`
+
+### Функция `_a6(w: int) -> int`
+
+### Функция `_q(w: int) -> int`
+
+### Функция `_f_unique(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_ddddd(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_dddd16(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_rd_bit(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_k4(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_a5_bit(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_in(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_out(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_k8_rd(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_k6_pair(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_two_reg(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_mul16(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_movw(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_muls(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_br7(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_br12(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_k22(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_load32(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_store32(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_load16(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_store16(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_f_spm(name: str, w0: int, w1: int, pc: int) -> Tuple[str, str]`
+
+### Функция `_ptr_load(ptr: str) -> _Fmt`
+
+### Функция `_ptr_store(ptr: str) -> _Fmt`
+
+### Функция `_q_load(reg: str) -> _Fmt`
+
+### Функция `_q_store(reg: str) -> _Fmt`
+
+### Функция `decode_avr_word(w0: int, w1: Optional[int], pc: int) -> Tuple[str, str, int]`
+
+Декодирует одно слово (и при необходимости следующее) по адресу `pc`.
+
+### Функция `disassemble_avr_segment(raw: bytes, start: int) -> List[Tuple[int, str, str, str]]`
+
+Линейный свип сегмента: `[(addr, bytes_hex_spaced, mnemonic, ops), ...]`.
+
 ## `core.backends._common`
 
 > Модуль:
@@ -3345,6 +3436,36 @@ SHA-256 файла в нижнем регистре (правило проект
 #### Метод `verify_asm_file(self, original_firmware: Union[str, Path], asm_file: Union[str, Path], reassembled_output: Union[str, Path], mcu_type: str='atmega328p', segments: Optional[List[dict]]=None) -> dict[str, Any]`
 
 Пересобирает существующий (отредактированный) .asm и сверяет с оригиналом.
+
+## `core.backends.avrpy_backend`
+
+> Модуль:
+> Встроенный AVR-дизассемблер на чистом Python (`avrpy`).
+>
+> Не требует внешних утилит: линейный свип по байтам прошивки с размерами
+> инструкций из таблицы кодировок AVR (`core/backends/_avr_disasm.py`).
+> Нужен как надёжный fallback, когда недоступны avr-objdump (GNU binutils)
+> и capstone с поддержкой AVR, а rizin на конкретной машине даёт битый
+> свип для AVR. Вход: Intel HEX / raw BIN (как у остальных generic-бэкендов)
+> и ELF32/ELF64 (секции программной памяти извлекаются напрямую).
+
+Константы модуля: `_ELF_FLASH_ADDR_LIMIT = 8388608`
+
+### Функция `_elf_segments(data: bytes) -> List[Tuple[str, int, bytes]]`
+
+Извлекает ALLOC PROGBITS-секции программной памяти из ELF32/ELF64.
+
+### Класс `AvrPyBackend(BaseBackend)`
+
+Встроенный (без внешних инструментов) дизассемблер AVR. Только чтение.
+
+#### Метод `check_tools(self, mcu_type: Optional[str]=None) -> tuple[bool, list[str]]`
+
+#### Метод `disassemble(self, input_firmware: Union[str, Path], output_asm: Optional[Union[str, Path]]=None, mcu_type: str='atmega2560') -> dict[str, Any]`
+
+#### Метод `assemble(self, asm_path: Union[str, Path], output_path: Union[str, Path], mcu_type: str='atmega2560', segments: Optional[List[dict]]=None) -> dict[str, Any]`
+
+#### Метод `round_trip_verify(self, original_firmware: Union[str, Path], asm_output: Union[str, Path], reassembled_output: Union[str, Path], mcu_type: str='atmega2560') -> dict[str, Any]`
 
 ## `core.backends.base_backend`
 
@@ -3511,6 +3632,10 @@ SHA-256 файла в нижнем регистре (правило проект
 Ищет исполняемые файлы rizin / r2 в каталоге, bin/ и вложенных папках Cutter-*/rizin-*.
 
 ### Функция `_find_rizin_binary(custom_path: Optional[Union[str, Path]]=None) -> Optional[Path]`
+
+### Функция `_avr_sweep_intact(seg_insns: List[Tuple[int, str, str, str]], start: int, raw: bytes) -> bool`
+
+Проверяет, что свип rizin по AVR-сегменту непрерывен и байты совпадают.
 
 ### Класс `RizinBackend(BaseBackend)`
 

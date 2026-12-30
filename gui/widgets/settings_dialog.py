@@ -262,6 +262,7 @@ class SettingsDialog(QDialog):
             ("avr", "AVR GNU Binutils (round-trip)"),
             ("objdump", "GNU objdump (ARM / RISC-V / PPC / TriCore)"),
             ("capstone", "Capstone (in-process, optional)"),
+            ("avrpy", "AVR Python (встроенный, без утилит)"),
             ("rizin", "Rizin / Radare2 CLI"),
             ("ghidra", "Ghidra Headless"),
         ):
