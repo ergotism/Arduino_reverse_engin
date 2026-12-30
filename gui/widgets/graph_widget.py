@@ -347,8 +347,28 @@ class GraphWidget(QWidget):
                 gd = base
         else:
             if not target and self._db and self._db.functions:
-                first_fn = min(self._db.functions.values(), key=lambda f: f.address)
-                target = first_fn.address_hex
+                # По умолчанию — точка входа программы, а не первая функция по
+                # адресу: ею часто оказывается таблица векторов sub_0000,
+                # чей CFG по построению без внутренних рёбер.
+                preferred = ("reset_handler", "main", "setup", "loop")
+                chosen = None
+                for ah, fn in self._db.functions.items():
+                    rn = self._db.resolve_function_name(ah)
+                    eff = str(rn.get("name") or fn.original_name) if isinstance(rn, dict) else fn.original_name
+                    if eff in preferred or fn.original_name in preferred:
+                        chosen = ah
+                        break
+                if chosen is None:
+                    entries = [f for f in self._db.functions.values() if f.is_entry and f.address != 0]
+                    if entries:
+                        chosen = min(entries, key=lambda f: f.address).address_hex
+                if chosen is None:
+                    sized = [f for f in self._db.functions.values() if f.size]
+                    if sized:
+                        chosen = max(sized, key=lambda f: f.size).address_hex
+                if chosen is None:
+                    chosen = min(self._db.functions.values(), key=lambda f: f.address).address_hex
+                target = chosen
             gd = build_cfg_from_asm(self._raw_asm, target, db=self._db) if target else GraphData(kind="cfg")
 
         self._current_graph = gd

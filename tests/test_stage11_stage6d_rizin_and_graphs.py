@@ -608,3 +608,42 @@ def test_graph_ir_status_reason_and_mcu_normalization():
         assert "нет ASM" in gw.lbl_status.text()
     finally:
         gw.deleteLater()
+
+
+def test_graph_cfg_default_target_prefers_reset_over_vector_table():
+    """CFG по умолчанию открывается на точке входа программы, а не на
+    sub_0000 (таблица векторов): у вектора 15 узлов и 0 рёбер по построению,
+    поэтому пользователь видел пустую блок-схему."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from gui.widgets.graph_widget import GraphWidget
+
+    app = QApplication.instance() or QApplication([])
+    db = AnalysisDB(mcu_type="atmega2560", architecture="avr")
+    db.functions["0x0000"] = FunctionRecord(
+        address=0x0000, address_hex="0x0000", original_name="sub_0000", is_entry=True, size=0x40,
+    )
+    db.functions["0x0040"] = FunctionRecord(
+        address=0x0040, address_hex="0x0040", original_name="reset_handler", is_entry=True, size=8,
+    )
+    asm = """__vectors_start:
+    jmp 0x20  ; 0x0000: 0c 94 20 00
+reset_handler:
+    ldi r16, 1  ; 0x0040: ef 01
+    breq L_done  ; 0x0042: 01 f0
+    nop  ; 0x0044: 00 00
+L_done:
+    ret  ; 0x0046: 08 95
+"""
+    gw = GraphWidget(theme_name="dark")
+    try:
+        gw.set_data(db, asm)
+        gw.show()
+        app.processEvents()
+        gw.cmb_mode.setCurrentIndex(gw.cmb_mode.findData("cfg"))
+        app.processEvents()
+        assert "reset_handler" in gw.lbl_status.text(), gw.lbl_status.text()
+        assert gw._current_graph.edges, gw.lbl_status.text()
+    finally:
+        gw.deleteLater()
