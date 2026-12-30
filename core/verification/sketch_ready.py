@@ -140,6 +140,27 @@ def _clean_body(body: str, *, drop_calls: set[int] = frozenset()) -> str:
     return text
 
 
+def _ensure_labels(text: str) -> str:
+    """Дописать заглушки меток для всех goto-целей без определения в тексте.
+
+    После сплитов setup/loop и чистки тел часть определений может остаться
+    в другой части; без заглушки скетч не компилируется («label used but
+    not defined»). Заглушка в конце тела честна комментарием: переход
+    ведёт к концу фрагмента, семантика цели вне фрагмента не перенесена.
+    """
+    targets: list[str] = []
+    for m in re.finditer(r"\bgoto\s+(L_[\w]+)\s*;", text):
+        if m.group(1) not in targets:
+            targets.append(m.group(1))
+    defined = set(re.findall(r"(?m)^\s*(L_[\w]+):", text))
+    missing = [t for t in targets if t not in defined]
+    if not missing:
+        return text
+    stubs = "\n".join(
+        f"  {t}: ; /* цель вне перенесённого фрагмента тела */" for t in missing)
+    return text.rstrip("\n") + "\n" + stubs + "\n"
+
+
 def _loop_anchor_labels(body_lines: list[str], start: int) -> int | None:
     """Индекс бесконечной петли: for(;;)/while(1)/метка с goto на себя/диспетчер.
 
@@ -182,8 +203,9 @@ def _split_main(body: str) -> tuple[str, str, str]:
     li = 0
     while li < len(lines):
         stripped = lines[li].strip()
-        if not stripped or stripped.startswith("//") or stripped.startswith("/*") \
-                or stripped.endswith(":"):
+        # Метку в начале тела НЕ пропускать: она — цель goto из остального
+        # тела; пропуск терял определение («label used but not defined»).
+        if not stripped or stripped.startswith("//") or stripped.startswith("/*"):
             li += 1
             continue
         if _DECL_RE.match(lines[li]):
@@ -660,6 +682,8 @@ def build_ready_sketch(program, merged_code: str, provenance: dict,
         body_text = "\n\n".join(
             x for x in (prologue_text, macro_block.strip("\n"), globals_block.strip("\n"),
                         "\n\n".join(parts), "\n\n".join(isr_blocks)) if x.strip())
+        setup_text = _ensure_labels(setup_text)
+        loop_body = _ensure_labels(loop_body)
         code = (
             "// Скетч собран из тел merged-трека; метка готовности — ниже.\n"
             + body_text

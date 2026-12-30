@@ -18,8 +18,8 @@ from core.pipeline import PipelineOptions, ReconstructionPipeline
 from core.verification.block_smt import check_blocks
 from core.verification.dread import run_dread
 from core.verification.sketch_ready import (
-    LABEL_NOT_READY, LABEL_READY, _dread_block_reasons, _fmt_addr_list,
-    build_ready_sketch,
+    LABEL_NOT_READY, LABEL_READY, _dread_block_reasons, _ensure_labels,
+    _fmt_addr_list, _split_main, build_ready_sketch,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "ir_timer_table.asm"
@@ -45,6 +45,30 @@ def test_dread_block_reasons_detail_gates():
     assert "мутанты убито 40/55" in text and "unknown 7" in text
     assert "coverage 0.62 < порога 0.8" in text
     assert "не листовые" in text and "ширина возврата" in text
+
+
+def test_split_main_keeps_leading_label():
+    # Метка сразу после объявлений — цель goto из того же тела; сплит не
+    # должен её терять («label used but not defined» в setup()).
+    decls, pre, loop = _split_main(
+        "  uint8_t r24 = 0;\n"
+        "  L_0x1818:\n"
+        "  r24 = 1;\n"
+        "  if (r24 == 0) goto L_0x1818;\n")
+    assert "r24" in decls
+    # Метка — якорь цикла (на неё есть goto), поэтому она уходит в
+    # loop-часть, но не теряется, как раньше при пропуске ':'-строк.
+    assert "L_0x1818:" in loop
+    assert "goto L_0x1818;" in loop
+
+
+def test_ensure_labels_stubs_missing_targets():
+    out = _ensure_labels("  if (r24 == 0) goto L_0x9999;\n")
+    assert "goto L_0x9999;" in out
+    assert "L_0x9999: ;" in out
+    # Уже определённая метка не дублируется.
+    body = "  L_0x9999:\n  if (r24 == 0) goto L_0x9999;\n"
+    assert _ensure_labels(body) == body
 
 
 def test_fmt_addr_list_truncates_long_lists():

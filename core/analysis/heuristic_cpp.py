@@ -33,7 +33,8 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Optional
 
 from core.analysis.arduino_semantic import (
-    _sequence, _split_liftoff, _transliterate_function, cleanup_translit_lines)
+    _sequence, _split_liftoff, _translit_params, _transliterate_function,
+    cleanup_translit_lines)
 from core.analysis.ir_native_cpp import STATUS_FALLBACK, STATUS_OK, lift_program
 
 HEURISTIC_GENERATOR = "heuristic_cpp"
@@ -108,6 +109,32 @@ def _fn_name(entry: int) -> str:
     return f"fn_0x{entry:04X}"
 
 
+def _stub_definition(proto: str, addr: int, reason: str) -> str:
+    """Пустое определение-заглушка по прототипу исключённой функции.
+
+    Голый прототип вызываемой из пользовательских тел fn_0x… в скетче не
+    линкуется (такого символа в Arduino IDE нет): нужна хоть какая-то
+    дефиниция с той же сигнатурой. Тело честно помечено GUESS stub_body.
+    """
+    m = re.match(
+        r"^static\s+([\w:\*]+)\s+fn_0x[0-9A-Fa-f]+\(([^)]*)\)\s*;?\s*$",
+        proto.strip())
+    if not m:
+        return proto.strip()
+    ret, params = m.group(1), m.group(2).strip()
+    if params in ("", "void"):
+        params_out = "void"
+    elif params == "...":
+        params_out = "uint8_t arg0, ..."
+    else:
+        params_out = params
+    body = "" if ret == "void" else "return 0;"
+    safe_reason = str(reason or "").replace("*/", "* /")
+    return (f"static {ret} fn_0x{addr:04X}({params_out}) "
+            f"{{ /* GUESS stub_body @0x{addr:04X}: {safe_reason}; "
+            f"тело вне пользовательского скетча не перенесено */ {body} }}")
+
+
 def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
                         classification: Any = None) -> HeuristicResult:
     """Полная (эвристическая) C++-программа по IRProgram. Никогда не падает
@@ -139,11 +166,32 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
         lifted_widths[entry] = {"void": 0, "uint8_t": 1, "uint16_t": 2, "uint32_t": 4}.get(typ, 1)
         lifted_params[entry] = [int(x) for x in re.findall(r"in_r(\d+)", params_text)]
 
+    # Параметры/ширины транслитерации предвычисляем для ВСЕХ функций до
+    # эмиссии тел: иначе вызывающая функция с меньшим адресом получала
+    # пустые аргументы callee с большим адресом (его параметры попадали в
+    # ctx только после собственной транслитерации) — «too few arguments».
+    translit_params: dict[int, list[int]] = dict(lifted_params)
+    translit_widths: dict[int, int] = dict(lifted_widths)
+    for entry in sorted(program.functions):
+        _st = statuses.get(entry, {})
+        _kind = blocks.get(entry)
+        _strict_ok = (_kind is not None and _kind[0] == "def"
+                      and str(_st.get("status") or "") == STATUS_OK)
+        if _strict_ok:
+            continue
+        _seq = _sequence(program, entry)
+        if not _seq:
+            translit_params[entry] = []
+            translit_widths[entry] = 0
+        else:
+            translit_params[entry] = _translit_params(_seq)
+            translit_widths[entry] = 1
+
     names = {entry: _fn_name(entry) for entry in sorted(program.functions)}
     idioms: list[dict[str, Any]] = []
     translit_ctx: dict[str, Any] = {
-        "fn_names": names, "param_regs": dict(lifted_params),
-        "widths": dict(lifted_widths), "defines": set(),
+        "fn_names": names, "param_regs": translit_params,
+        "widths": translit_widths, "defines": set(),
         "uses_stack": False, "idioms": idioms, "f_cpu": f_cpu,
     }
 
@@ -428,8 +476,10 @@ def build_heuristic_cpp(program: Any, *, f_cpu: int = 0, user_only: bool = True,
                 # void() не скомпилируется — объявляем вариадиком.
                 if re.search(rf"\bfn_0x{addr:04X}\s*\(\s*[^)\s]", joined_user):
                     proto = re.sub(r"\(\s*void\s*\)", "(...)", proto)
-                lines.append(proto
-                             + f"  // @0x{addr:04X}: {reason}; тело не перенесено")
+                # Голый прототип не линкуется: даём пустое определение с
+                # той же сигнатурой (GUESS stub_body, см. _stub_definition).
+                lines.append(_stub_definition(
+                    _rename_proto_params(proto), addr, reason))
             else:
                 lines.append(f"//   fn_0x{addr:04X} — {reason}")
         lines.append("")

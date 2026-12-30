@@ -1712,6 +1712,10 @@ Read-only кэшированный доступ к сегментам, стро�
 
 ### Функция `_fn_name(entry: int) -> str`
 
+### Функция `_stub_definition(proto: str, addr: int, reason: str) -> str`
+
+Пустое определение-заглушка по прототипу исключённой функции.
+
 ### Функция `build_heuristic_cpp(program: Any, *, f_cpu: int=0, user_only: bool=True, classification: Any=None) -> HeuristicResult`
 
 Полная (эвристическая) C++-программа по IRProgram. Никогда не падает молча: каждая функция получает тело, каждое отклонение — запись в guesses.
@@ -2935,7 +2939,7 @@ pgm_read_byte без pgmspace.h и SFR-имена без avr/io.h — добав
 > (свои драйверы на регистрах UART/SPI внутри скетча) честно видны в
 > code_map и могут быть поправлены флагом --full-code (полный вывод).
 
-Константы модуля: `_STRONG_GROUPS = {'adc', 'eeprom', 'i2c', 'spi'}`, `_CALL_MNEMS = {'call', 'eicall', 'icall', 'rcall'}`, `_SERIAL_NAMES = {0: 'Serial', 1: 'Serial1', 2: 'Serial2', 3: 'Serial3'}`
+Константы модуля: `_STRONG_GROUPS = {'adc', 'eeprom', 'i2c', 'spi'}`, `_CALL_MNEMS = {'call', 'eicall', 'icall', 'rcall'}`, `_SERIAL_NAMES = {0: 'Serial', 1: 'Serial1', 2: 'Serial2', 3: 'Serial3'}`, `_API_SIGNATURES = {'analogRead': (1, 1), 'analogReference': (0, 1), 'analogWrite': (0, 2), 'del…`, `_ABI_BYTE_ORDER = (24, 25, 22, 23, 18, 19, 20, 21)`
 
 ### Класс `CodeClassification`
 
@@ -3040,6 +3044,24 @@ reset/main/setup/loop по графу вызовов и рекордам (без
 ### Функция `classify_program(program: Any, bodies: Optional[dict[int, str]]=None) -> CodeClassification`
 
 Разделить функции программы на user/core/library/unreachable.
+
+### Функция `_split_call_args(text: str) -> list[str]`
+
+Аргументы вызова по запятым верхнего уровня (с учётом вложенности).
+
+### Функция `_matching_paren(code: str, open_idx: int) -> Optional[int]`
+
+Индекс закрывающей скобки для '(' в open_idx (строки/комментарии пропускаются).
+
+### Функция `_compose_abi_args(args: list[str], arity: int) -> Optional[str]`
+
+Собрать аргументы C++ API из байтовых ABI-регистров (r24/r25/r22/…).
+
+### Функция `_normalize_api_call_args(name: str, args_text: str) -> str`
+
+### Функция `_normalize_api_calls(code: str) -> str`
+
+Привести вызовы известных Arduino API к их настоящим сигнатурам.
 
 ### Функция `apply_api_names(code: str, names: dict[int, str]) -> str`
 
@@ -5388,6 +5410,10 @@ g++ -fsyntax-only кандидата со стаб-заголовками: (True
 ### Функция `_clean_body(body: str, *, drop_calls: set[int]=frozenset()) -> str`
 
 Убрать top-level return и вызовы drop_calls; закрыть хвостовую метку ``;``.
+
+### Функция `_ensure_labels(text: str) -> str`
+
+Дописать заглушки меток для всех goto-целей без определения в тексте.
 
 ### Функция `_loop_anchor_labels(body_lines: list[str], start: int) -> int | None`
 
