@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import List, Optional, Tuple
 
@@ -300,7 +301,14 @@ class GraphWidget(QWidget):
             try:
                 from core.analysis.ir_program import build_ir_program
                 from core.mcu_profiles import get_mcu_profile
-                mcu = str(getattr(self._db, "mcu_type", "") or "") or "atmega328p"
+                raw_mcu = str(getattr(self._db, "mcu_type", "") or "").strip()
+                mcu = raw_mcu.lower() or "atmega328p"
+                if not get_mcu_profile(mcu):
+                    # db может хранить FQBN/имя платы/регистр отличный от канонического
+                    # ключа профиля (например, "ATmega2560" или "arduino:avr:mega").
+                    m = re.search(r"(atmega\d+p?|attiny\d+)", mcu)
+                    if m and get_mcu_profile(m.group(1)):
+                        mcu = m.group(1)
                 profile = get_mcu_profile(mcu) or {}
                 f_cpu = int(profile.get("f_cpu", 16_000_000))
                 names = {}
@@ -327,6 +335,7 @@ class GraphWidget(QWidget):
         sel_text = self.cmb_func.currentText().strip()
         target = sel_data or ("" if sel_text == "(все функции)" else sel_text.split(" (")[0])
 
+        self._empty_reason = ""
         if mode in ("call_ir", "interrupt", "cfg_ir"):
             gd = self._ir_graph(mode, target)
         elif is_call:
@@ -351,34 +360,57 @@ class GraphWidget(QWidget):
         """IR-режимы из IR-программы; пустой граф с честным статусом при недоступности."""
         program = self._ir_program()
         if program is None:
-            self.lbl_status.setText("IR недоступна: нужен ASM AVR и профиль из AnalysisDB.")
+            if not (self._raw_asm or "").strip():
+                detail = "нет ASM: сначала выполните дизассемблирование прошивки"
+            elif self._db is None:
+                detail = "нет AnalysisDB: сначала выполните анализ"
+            else:
+                detail = ("профиль MCU не найден или архитектура не AVR "
+                          f"(mcu_type={getattr(self._db, 'mcu_type', '')!r})")
+            self._empty_reason = f"IR недоступна: {detail}."
             return GraphData(kind=mode)
         try:
             from core.analysis.flow_graphs import (
                 build_cfg_graph, build_interrupt_graph, build_ir_call_graph,
             )
             if mode == "interrupt":
-                return build_interrupt_graph(program)
-            if mode == "call_ir":
-                return build_ir_call_graph(program)
-            # cfg_ir: цель — имя или адрес из комбо/строки функции
-            entry = None
-            text = (target or "").strip()
-            if text:
-                for addr, fn in program.functions.items():
-                    if fn.name == text or f"0x{addr:04X}".lower() == text.lower() or text.lower() in fn.name.lower():
-                        entry = addr
-                        break
-                if entry is None:
-                    try:
-                        entry = int(text, 16)
-                    except ValueError:
-                        entry = None
-            if entry is None or entry not in program.functions:
-                entry = program.reset_address
-            return build_cfg_graph(program, entry)
+                gd = build_interrupt_graph(program)
+            elif mode == "call_ir":
+                gd = build_ir_call_graph(program)
+            else:  # cfg_ir: цель — имя или адрес из комбо/строки функции
+                entry = None
+                text = (target or "").strip()
+                if text:
+                    for addr, fn in program.functions.items():
+                        if fn.name == text or f"0x{addr:04X}".lower() == text.lower() or text.lower() in fn.name.lower():
+                            entry = addr
+                            break
+                    if entry is None:
+                        try:
+                            parsed_addr = int(text, 16)
+                        except ValueError:
+                            parsed_addr = None
+                        if parsed_addr is not None:
+                            for cand in (parsed_addr, parsed_addr * 2, parsed_addr // 2):
+                                if cand in program.functions:
+                                    entry = cand
+                                    break
+                if entry is None or entry not in program.functions:
+                    if program.reset_address in program.functions:
+                        entry = program.reset_address
+                    elif program.functions:
+                        entry = min(program.functions)
+                gd = build_cfg_graph(program, entry) if entry is not None else GraphData(kind=mode)
+            if not gd.nodes:
+                problems = "; ".join(list(getattr(program, "problems", []) or [])[:2])
+                self._empty_reason = (
+                    f"IR-программа без функций "
+                    f"(функций={len(program.functions)}, векторов={len(program.vectors)}"
+                    + (f"; {problems}" if problems else "") + ")."
+                )
+            return gd
         except Exception as exc:
-            self.lbl_status.setText(f"IR-граф не построен: {exc}")
+            self._empty_reason = f"IR-граф не построен: {exc}"
             return GraphData(kind=mode)
 
     def _role_border_color(self, role: str) -> str:
@@ -396,7 +428,7 @@ class GraphWidget(QWidget):
         self._edge_items.clear()
         self._node_items.clear()
         if not gd.nodes:
-            self.lbl_status.setText("Нет узлов для отображения.")
+            self.lbl_status.setText(getattr(self, "_empty_reason", "") or "Нет узлов для отображения.")
             return
 
         title_font = QFont("Consolas", 10, QFont.Weight.Bold)
