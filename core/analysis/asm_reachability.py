@@ -729,6 +729,20 @@ def analyze_asm_reachability(
     if not by_address:
         return report
 
+    def _listing_addr(addr: int) -> int:
+        """Приводит целевой адрес к ключу листинга (байтовые адреса).
+
+        Часть дампов даёт числовые операнды jmp/call в словах AVR (k),
+        тогда как инструкции индексируются байтами (2k). При точном
+        совпадении адрес не меняется, поэтому байтовые дампы не страдают."""
+        if addr in by_address:
+            return addr
+        if addr * 2 in by_address:
+            return addr * 2
+        if addr % 2 == 0 and addr // 2 in by_address:
+            return addr // 2
+        return addr
+
     fn_by_int = {int(address, 16): (address, insns) for address, insns in ctx.func_insns.items()}
     preserve_cache: Dict[tuple[int, frozenset[int]], bool] = {}
 
@@ -855,6 +869,8 @@ def analyze_asm_reachability(
                 continue
             if mnemonic in _UNCOND_MNEMS:
                 target = resolve_branch_target(item, labels)
+                if target is not None:
+                    target = _listing_addr(target)
                 if target in by_address:
                     queue.append(target)
                 continue
@@ -867,6 +883,8 @@ def analyze_asm_reachability(
             if is_cond_branch(mnemonic):
                 decision = known_branch(pc)
                 target = resolve_branch_target(item, labels)
+                if target is not None:
+                    target = _listing_addr(target)
                 if decision is not False and target in by_address:
                     queue.append(target)
                 if decision is not True and fallthrough is not None:
@@ -889,6 +907,7 @@ def analyze_asm_reachability(
             root = int(entry, 0) if isinstance(entry, str) else int(entry)
         except (TypeError, ValueError):
             continue
+        root = _listing_addr(root)
         if root in by_address:
             roots.add(root)
     report.entry_addresses = set(roots)
@@ -930,6 +949,8 @@ def analyze_asm_reachability(
                 continue
             if mnemonic in _UNCOND_MNEMS:
                 target = resolve_branch_target(insn, labels)
+                if target is not None:
+                    target = _listing_addr(target)
                 if target in by_address:
                     queue_edge(address, target, "jump")
                 else:
@@ -937,6 +958,8 @@ def analyze_asm_reachability(
                 continue
             if mnemonic in _CALL_MNEMS:
                 target = resolve_branch_target(insn, labels)
+                if target is not None:
+                    target = _listing_addr(target)
                 if target in by_address:
                     queue_edge(address, target, "call")
                     constructors = table_targets.get(address, ())
@@ -961,6 +984,8 @@ def analyze_asm_reachability(
             if is_cond_branch(mnemonic):
                 decision = known_branch(address)
                 target = resolve_branch_target(insn, labels)
+                if target is not None:
+                    target = _listing_addr(target)
                 if decision is not False:
                     if target in by_address:
                         queue_edge(address, target, "branch-taken")
@@ -1005,7 +1030,7 @@ def analyze_asm_reachability(
         if not (mnemonic in _CALL_MNEMS or mnemonic in _UNCOND_MNEMS or is_cond_branch(mnemonic)):
             return None
         target = resolve_branch_target(item, labels)
-        return None if target is None else f"0x{target:04X}"
+        return None if target is None else f"0x{_listing_addr(target):04X}"
 
     for address in sorted(report.reachable_addresses):
         item = by_address[address]

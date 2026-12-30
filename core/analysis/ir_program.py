@@ -280,12 +280,30 @@ def build_ir_program(
 
     flash = dict(parsed_listing(raw_asm, mcu_type, int(f_cpu))[1])
     insns = parse_instructions(raw_asm, mcu_type, f_cpu)
+
+    def _listing_addr(a: int) -> int:
+        """Приводит целевой адрес к ключу `insns` (байтовые адреса листинга).
+
+        Часть дампов (числовые операнды jmp/call у внешних дизассемблеров)
+        даёт адрес в словах AVR (k), тогда как инструкции индексируются
+        байтами (2k): точного ключа нет, но 2*a (или a//2) в листинге есть.
+        Применяется только при отсутствии точного совпадения, поэтому
+        байтовые адреса меток/комментариев не затрагиваются."""
+        if a in insns:
+            return a
+        if a * 2 in insns:
+            return a * 2
+        if a % 2 == 0 and a // 2 in insns:
+            return a // 2
+        return a
+
     tables = find_jump_tables(insns, flash)
     _register_prologue_returns(insns, tables)
 
     def analyze(entries: List[int]) -> AsmReachabilityReport:
         return analyze_asm_reachability(
-            raw_asm, entries, mcu_type=mcu_type, f_cpu=f_cpu, prune_constant_branches=False,
+            raw_asm, [_listing_addr(int(e)) for e in entries],
+            mcu_type=mcu_type, f_cpu=f_cpu, prune_constant_branches=False,
             table_targets=tables.edges(), table_jumps=tables.covered_jumps(),
         )
 
@@ -295,7 +313,7 @@ def build_ir_program(
     if first is None:
         problems.append("По адресу 0x0000 нет инструкции: точка входа неизвестна.")
     elif first["mnemonic"] in JUMP_MNEMS and (record_target(first) or 0) > 0:
-        reset = record_target(first) or 0
+        reset = _listing_addr(record_target(first) or 0)
         table_end = max(ordered_vectors) + vector_size if ordered_vectors else 0
         table_end = min(table_end, reset)
 
@@ -313,6 +331,8 @@ def build_ir_program(
             vectors.append(IRVector(number, name, address, None))
         elif record["mnemonic"] in JUMP_MNEMS:
             handler = record_target(record)
+            if handler is not None:
+                handler = _listing_addr(handler)
             if handler is None:
                 problems.append(f"Вектор {name}: цель перехода не определена.")
             elif handler != 0 and not is_bad_interrupt(handler):
@@ -343,7 +363,7 @@ def build_ir_program(
     for _rec in records.values():
         _t = call_target(_rec)
         if _t is not None:
-            boundaries.add(_t)
+            boundaries.add(_listing_addr(_t))
     for root in [reset, *handlers]:
         if root not in records:
             problems.append(f"Точка входа 0x{root:04X} не является инструкцией ASM.")
@@ -354,7 +374,7 @@ def build_ir_program(
     used_names: Set[str] = set()
     pending = [reset, *handlers, *sorted(set(indirect_targets.values()))]
     while pending:
-        entry = pending.pop(0)
+        entry = _listing_addr(pending.pop(0))
         if entry in functions or entry not in records:
             continue
         fallback = "reset_handler" if entry == reset else report.function_names.get(entry, f"sub_{entry:04x}")
@@ -369,13 +389,17 @@ def build_ir_program(
             entry, name, addresses, is_isr=entry in handlers, is_reset=entry == reset, indirect=indirect,
         )
         functions[entry] = function
-        function.callees.update(t for t in (call_target(records[a]) for a in function.addresses) if t is not None)
+        function.callees.update(
+            _listing_addr(t) for t in (call_target(records[a]) for a in function.addresses) if t is not None
+        )
         # Хвостовые переходы (jmp/rjmp/условные) в чужую точку входа — вызовы:
         # без этих рёбер граф вызовов терял общие хвосты и setup/loop-правопреемников.
         for a in function.addresses:
             rec = records[a]
             if rec["mnemonic"] in JUMP_MNEMS or is_branch(rec["mnemonic"]):
                 tgt = record_target(rec)
+                if tgt is not None:
+                    tgt = _listing_addr(tgt)
                 if tgt is not None and tgt != entry and tgt in boundaries:
                     function.callees.add(tgt)
         jump = tables.entries.get(entry)  # функция __tablejump2__: переход на конструктор

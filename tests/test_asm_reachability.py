@@ -149,3 +149,51 @@ def test_reachability_respects_a_bounded_analysis_budget():
     )
     assert len(report.reachable_addresses) == 10
     assert report.truncated
+
+
+WORD_OPERAND_ASM = """
+__vectors_start:
+    jmp 0x20  ; 0x0000: 0c 94 20 00
+    jmp 0x2de  ; 0x0004: 0c 94 de 02
+    jmp 0x340  ; 0x0008: 0c 94 40 03
+    reti  ; 0x000c: 95 18
+main:
+    ldi r16, 1  ; 0x0040: ef 01
+    call 0x100  ; 0x0042: 0e 94 32 01
+    rjmp .+2  ; 0x0046: 01 c0
+    nop  ; 0x0048: 00 00
+    ret  ; 0x004a: 08 95
+sub_0200:
+    inc r16  ; 0x0200: 05 01
+    ret  ; 0x0202: 08 95
+handler_a:
+    reti  ; 0x05bc: 95 18
+handler_b:
+    reti  ; 0x0680: 95 18
+"""
+
+
+def test_word_address_operands_resolve_to_byte_listing():
+    """Дампы внешних дизассемблеров дают jmp/call в словах AVR (k), тогда как
+    листинг индексируется байтами (2k): цели 0x2de/0x340/0x100 обязаны
+    разрешаться в инструкции по байтовым адресам 0x5bc/0x680/0x200."""
+    report = analyze_asm_reachability(WORD_OPERAND_ASM, [0x20, 0x2DE, 0x340], mcu_type="atmega2560")
+    assert report.entry_addresses == {0x40, 0x5BC, 0x680}
+    assert {0x40, 0x42, 0x200} <= report.reachable_addresses
+    assert (0x42, 0x200, "call") in report.control_flow_edges
+
+
+def test_ir_program_from_word_address_dump_builds_functions():
+    """Регрессия на пользовательский дамп atmega2560: IR-программа строилась
+    с 0 функций («точка входа 0x02DE не является инструкцией ASM»)."""
+    from core.analysis.ir_program import build_ir_program
+
+    prog = build_ir_program(WORD_OPERAND_ASM, mcu_type="atmega2560", f_cpu=16_000_000)
+    assert prog.reset_address == 0x40
+    assert not any("не является инструкцией" in problem for problem in prog.problems)
+    handlers = {v.handler for v in prog.vectors if v.handler is not None}
+    assert {0x5BC, 0x680} <= handlers
+    reset_fn = prog.functions[0x40]
+    assert reset_fn.is_reset
+    assert 0x200 in reset_fn.callees
+    assert 0x200 in prog.functions
