@@ -70,6 +70,18 @@ class ProblemsDockWidget(QDockWidget):
             lambda item: self._activate_row(item.row()))
         self.table.installEventFilter(self)
         layout.addWidget(self.table, 1)
+        # Колонки 0–2 — по содержимому, колонка сообщения забирает остаток
+        # ширины. Режимы выставляются при создании дока: таблица заполняет
+        # его ширину сразу (в т.ч. пустая — до первого открытия/данных),
+        # а не схлопывается под заголовки, как после одного лишь
+        # resizeColumnsToContents() в _rebuild.
+        col_header = self.table.horizontalHeader()
+        for col in (0, 1, 2):
+            col_header.setSectionResizeMode(
+                col, QHeaderView.ResizeMode.ResizeToContents)
+        col_header.setSectionResizeMode(
+            3, QHeaderView.ResizeMode.Stretch)
+        col_header.setStretchLastSection(True)
         self._apply_header_labels()
         self._rebuild()
 
