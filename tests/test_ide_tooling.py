@@ -502,6 +502,51 @@ def test_problems_dock_lifecycle_and_goto() -> None:
         dock.deleteLater()
 
 
+def test_problems_dock_columns_stretch_to_width() -> None:
+    """Колонки заполняют ширину дока сразу, включая пустую таблицу.
+
+    Регрессия: без Stretch у колонки сообщения таблица не тянулась по
+    ширине — resizeColumnsToContents() при пустом содержимом схлопывал
+    колонки под заголовки, и остаток ширины дока оставался пустым.
+    """
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    pytest.importorskip("PySide6")
+    try:
+        from PySide6.QtWidgets import QApplication, QHeaderView
+        from gui.widgets.problems_dock import ProblemsDockWidget
+    except ImportError as exc:
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    dock = ProblemsDockWidget()
+    try:
+        hv = dock.table.horizontalHeader()
+        for col in (0, 1, 2):
+            assert hv.sectionResizeMode(col) == \
+                QHeaderView.ResizeMode.ResizeToContents
+        assert hv.sectionResizeMode(3) == QHeaderView.ResizeMode.Stretch
+        assert hv.stretchLastSection()
+
+        def _columns_fill_viewport() -> bool:
+            QApplication.processEvents()
+            viewport_w = dock.table.viewport().width()
+            total = sum(dock.table.columnWidth(c) for c in range(4))
+            return total >= viewport_w - 4
+
+        dock.show()
+        dock.resize(1000, 300)
+        # Пустая таблица (док ещё не открывали с данными) уже растянута.
+        assert _columns_fill_viewport()
+        dock.set_variant_diagnostics("strict", [
+            {"line": 5, "severity": "error", "column": 2,
+             "message": "undefined reference to `foo'"}])
+        assert _columns_fill_viewport()
+        # Сообщение забирает остаток ширины, а не равную с остальными долю.
+        assert dock.table.columnWidth(3) > dock.table.columnWidth(0)
+    finally:
+        dock.hide()
+        dock.deleteLater()
+
+
 def test_main_window_ide_tooling_wiring(tmp_path: Path) -> None:
     """Offscreen: новые действия/док терминала есть; карта вкладка→вариант."""
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
