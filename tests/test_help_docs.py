@@ -106,3 +106,41 @@ def test_help_dialog_tabs_and_lazy_reference(tmp_path, monkeypatch):
     finally:
         dlg.close()
         dlg.deleteLater()
+
+
+@pytest.mark.skipif(os.environ.get("MCU_IDE_NO_QT"), reason="Qt отключён окружением")
+def test_help_dialog_has_docs_overview_minimap():
+    """У вкладок справки есть мини-карта документа (DocsOverview):
+    длинный справочник прокручивается прыжком по карте."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication
+        from gui.widgets.docs_overview import DocsOverview
+        from gui.widgets.help_dialog import HelpDialog
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+
+    dlg = HelpDialog(initial_doc="MODULE_REFERENCE.md")
+    try:
+        dlg.show()
+        QApplication.processEvents()
+        browser = dlg.current_browser()
+        assert browser is not None
+        overviews = dlg.findChildren(DocsOverview)
+        assert overviews  # мини-карты созданы у вкладок
+        overview = next(o for o in overviews if o.browser is browser)
+        # Документ действительно длинный — карта осмысленна
+        assert browser.document().size().height() > dlg.height()
+        # Прыжок по карте прокручивает браузер к нужной доле документа
+        scrollbar = browser.verticalScrollBar()
+        scrollbar.setValue(0)
+        overview._jump(overview.height() * 0.75)
+        assert scrollbar.value() > 0
+        # Отрисовка карты не падает
+        overview.resize(overview.width(), 300)
+        overview.repaint()
+        QApplication.processEvents()
+    finally:
+        dlg.close()
+        dlg.deleteLater()
