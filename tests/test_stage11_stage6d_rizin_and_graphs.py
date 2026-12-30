@@ -576,3 +576,35 @@ def test_unreliable_is_entry_flag_does_not_promote_generic_function():
     graph = build_call_graph(db)
     assert graph.nodes["0x0000"].role == "entry"
     assert graph.nodes["0x0100"].role == "normal"
+
+
+def test_graph_ir_status_reason_and_mcu_normalization():
+    """IR-режимы графа: не канонический mcu_type нормализуется, а пустой
+    IR показывает точную причину вместо общего «Нет узлов»."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    from PySide6.QtWidgets import QApplication
+
+    from gui.widgets.graph_widget import GraphWidget
+
+    app = QApplication.instance() or QApplication([])
+    # Регистр отличается от канонического ключа профиля — раньше IR-падение
+    # маскировалось статусом «Нет узлов для отображения».
+    db = AnalysisDB(mcu_type="ATmega2560", architecture="avr")
+    gw = GraphWidget(theme_name="dark")
+    try:
+        gw.set_data(db, SAMPLE_ASM)
+        gw.show()
+        app.processEvents()
+        gw.cmb_mode.setCurrentIndex(gw.cmb_mode.findData("call_ir"))
+        app.processEvents()
+        assert gw._current_graph.nodes, gw.lbl_status.text()
+        gw.cmb_mode.setCurrentIndex(gw.cmb_mode.findData("cfg_ir"))
+        app.processEvents()
+        assert gw._current_graph.nodes, gw.lbl_status.text()
+        # Видимая вкладка + пустой ASM: refresh срабатывает сразу, статус
+        # обязан называть причину, а не общее «нет узлов».
+        gw.set_data(db, "")
+        app.processEvents()
+        assert "нет ASM" in gw.lbl_status.text()
+    finally:
+        gw.deleteLater()
