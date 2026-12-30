@@ -1270,13 +1270,210 @@ def classify_program(program: Any, bodies: Optional[dict[int, str]] = None) -> C
     return cls
 
 
+_API_SIGNATURES: dict[str, tuple[int, int]] = {
+    # имя -> (ширина возврата в байтах AVR ABI, число аргументов C++ API);
+    # ширина 0 — void (присваивание результата недопустимо)
+    "pinMode": (0, 2),
+    "digitalWrite": (0, 2),
+    "analogWrite": (0, 2),
+    "analogReference": (0, 1),
+    "delay": (0, 1),
+    "delayMicroseconds": (0, 1),
+    "init": (0, 0),
+    "digitalRead": (1, 1),
+    "analogRead": (1, 1),
+    "micros": (4, 0),
+    "millis": (4, 0),
+    "pulseIn": (4, 2),
+}
+for _serial_obj in ("Serial", "Serial1", "Serial2", "Serial3"):
+    _API_SIGNATURES[f"{_serial_obj}.begin"] = (0, 1)
+    _API_SIGNATURES[f"{_serial_obj}.write"] = (1, 1)
+    _API_SIGNATURES[f"{_serial_obj}.read"] = (1, 0)
+    _API_SIGNATURES[f"{_serial_obj}.flush"] = (0, 0)
+    _API_SIGNATURES[f"{_serial_obj}.available"] = (1, 0)
+
+_ABI_BYTE_ORDER = (24, 25, 22, 23, 18, 19, 20, 21)
+_ABI_BYTE_INDEX = {r: i for i, r in enumerate(_ABI_BYTE_ORDER)}
+
+
+def _split_call_args(text: str) -> list[str]:
+    """Аргументы вызова по запятым верхнего уровня (с учётом вложенности)."""
+    if not text.strip():
+        return []
+    out: list[str] = []
+    depth = 0
+    cur: list[str] = []
+    quote = ""
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            cur.append(ch)
+            if ch == "\\" and i + 1 < len(text):
+                cur.append(text[i + 1])
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append("".join(cur).strip())
+            cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    tail = "".join(cur).strip()
+    if tail or out:
+        out.append(tail)
+    return out
+
+
+def _matching_paren(code: str, open_idx: int) -> Optional[int]:
+    """Индекс закрывающей скобки для '(' в open_idx (строки/комментарии пропускаются)."""
+    depth = 0
+    quote = ""
+    i = open_idx
+    while i < len(code):
+        ch = code[i]
+        nxt = code[i + 1] if i + 1 < len(code) else ""
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = ""
+            i += 1
+            continue
+        if ch == "/" and nxt == "/":
+            nl = code.find("\n", i)
+            i = len(code) if nl < 0 else nl
+            continue
+        if ch == "/" and nxt == "*":
+            end = code.find("*/", i + 2)
+            i = len(code) if end < 0 else end + 2
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _compose_abi_args(args: list[str], arity: int) -> Optional[str]:
+    """Собрать аргументы C++ API из байтовых ABI-регистров (r24/r25/r22/…).
+
+    Транслитерация эмитит вызов регистровыми аргументами; для настоящего
+    Arduino API нужен один аргумент на параметр. Один широкий аргумент
+    собирается из байтов по позициям ABI, несколько — по парам регистров.
+    """
+    regs: list[int] = []
+    for a in args:
+        m = re.fullmatch(r"r(\d+)", a.strip())
+        if not m or int(m.group(1)) not in _ABI_BYTE_INDEX:
+            return None
+        regs.append(int(m.group(1)))
+    if arity == 1:
+        terms = []
+        for r in regs:
+            shift = _ABI_BYTE_INDEX[r] * 8
+            terms.append(f"((unsigned long)r{r} << {shift})" if shift
+                         else f"(unsigned long)r{r}")
+        return " | ".join(terms) if terms else None
+    groups: list[list[tuple[int, int]]] = [[] for _ in range(arity)]
+    for r in regs:
+        idx = _ABI_BYTE_INDEX[r]
+        g = idx // 2
+        if g >= arity:
+            continue
+        groups[g].append(((idx % 2) * 8, r))
+    out: list[str] = []
+    for grp in groups:
+        if not grp:
+            out.append("0")
+        elif len(grp) == 1:
+            out.append(f"r{grp[0][1]}")
+        else:
+            out.append(" | ".join(
+                f"(r{r} << {shift})" if shift else f"r{r}" for shift, r in grp))
+    return ", ".join(out)
+
+
+def _normalize_api_call_args(name: str, args_text: str) -> str:
+    sig = _API_SIGNATURES.get(name)
+    if sig is None:
+        return args_text
+    arity = sig[1]
+    args = _split_call_args(args_text)
+    if len(args) == arity:
+        return args_text
+    if arity == 0:
+        return ""
+    composed = _compose_abi_args(args, arity)
+    if composed is not None:
+        return composed
+    args = args[:arity]
+    while len(args) < arity:
+        args.append("0")
+    return ", ".join(args)
+
+
+def _normalize_api_calls(code: str) -> str:
+    """Привести вызовы известных Arduino API к их настоящим сигнатурам.
+
+    Транслитерация не знает API: `r24 = (uint8_t)delay(r24, r22);` — void
+    функция с двумя аргументами вместо одного unsigned long. Нормализация:
+    число аргументов — по таблице API (байтовые регистры компонуются),
+    присваивание результата void-API убирается.
+    """
+    for name in _API_SIGNATURES:
+        if name not in code:
+            continue
+        pat = re.compile(rf"\b{re.escape(name)}\s*\(")
+        for m in reversed(list(pat.finditer(code))):
+            open_idx = m.end() - 1
+            close_idx = _matching_paren(code, open_idx)
+            if close_idx is None:
+                continue
+            inner = code[open_idx + 1:close_idx]
+            new_inner = _normalize_api_call_args(name, inner)
+            if new_inner != inner:
+                code = code[:open_idx + 1] + new_inner + code[close_idx:]
+    for name, (width, _arity) in _API_SIGNATURES.items():
+        if width != 0 or name not in code:
+            continue
+        pat = re.compile(
+            rf"^([ \t]*)[A-Za-z_]\w*\s*=\s*(?:\([^()]*\)\s*)?"
+            rf"{re.escape(name)}\s*\((.*)\);[ \t]*$", re.M)
+        code = pat.sub(lambda m: f"{m.group(1)}{name}({m.group(2)});", code)
+    return code
+
+
 def apply_api_names(code: str, names: dict[int, str]) -> str:
-    """Переименовать вызовы fn_0x… в узнанные имена Arduino API."""
+    """Переименовать вызовы fn_0x… в узнанные имена Arduino API.
+
+    После переименования вызовы известных API приводятся к настоящим
+    сигнатурам (см. _normalize_api_calls): иначе `delay(r24, r22)` с
+    присваиванием void-результата не компилируется в Arduino IDE.
+    """
     if not code or not names:
         return code
     for addr, name in sorted(names.items()):
         code = re.sub(rf"\bfn_0x{addr:04X}\s*\(", f"{name}(", code)
-    return code
+    return _normalize_api_calls(code)
 
 
 _FN_HEADER_RE = re.compile(r"^// fn_0x([0-9A-Fa-f]+) \(")

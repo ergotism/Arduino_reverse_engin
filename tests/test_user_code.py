@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from core.analysis.avr_hardware_defs import get_hardware_defs
-from core.analysis.heuristic_cpp import build_heuristic_cpp
+from core.analysis.heuristic_cpp import _stub_definition, build_heuristic_cpp
 from core.analysis.ir_program import build_ir_program
 from core.analysis.user_code import (
     apply_api_names, classify_program, filter_lifted_code,
@@ -194,6 +194,60 @@ def test_apply_api_names_renames_calls():
     code = "fn_0x0400(13, 1);\nfn_0x0520(65);\nfn_0x0300();\n"
     out = apply_api_names(code, {0x0400: "pinMode", 0x0520: "Serial.write"})
     assert out == "pinMode(13, 1);\nSerial.write(65);\nfn_0x0300();\n"
+
+
+def test_apply_api_names_normalizes_known_signatures():
+    # Реальный «222»: void delay(...) с лишним аргументом и присваиванием.
+    out = apply_api_names(
+        "r24 = (uint8_t)fn_0x1111(r24, r22);\n", {0x1111: "delay"})
+    assert out == "delay((unsigned long)r24 | ((unsigned long)r22 << 16));\n"
+    # milllis/micros не принимают аргументов: регистровый хвост отбрасывается.
+    out = apply_api_names(
+        "r24 = (uint8_t)fn_0x0600(r24);\n", {0x0600: "millis"})
+    assert out == "r24 = (uint8_t)millis();\n"
+    # pinMode(pin:int, mode:int): ABI-байты компонуются в два аргумента.
+    out = apply_api_names(
+        "fn_0x0400(r24, r25, r22);\n", {0x0400: "pinMode"})
+    assert out == "pinMode(r24 | (r25 << 8), r22);\n"
+
+
+def test_heuristic_call_args_do_not_depend_on_callee_order():
+    # Вызывающая (0x0100) младше callee (0x0200): параметры callee должны
+    # быть известны до её собственной транслитерации, иначе вызов уйдёт
+    # с нулём аргументов при непустом прототипе («too few arguments»).
+    records = {
+        0x0100: _rec("ldi", ["r24", "0x01"]),
+        0x0102: _rec("ldi", ["r25", "0x02"]),
+        0x0104: _rec("ld", ["r16", "Z"]),  # pointer-op: тело — транслитерация
+        0x0106: _rec("call", ["sub_0200"], target="0x0200"),
+        0x010A: _rec("ret"),
+        0x0200: _rec("add", ["r24", "r25"]),
+        0x0202: _rec("ld", ["r16", "Z"]),
+        0x0204: _rec("ret"),
+    }
+    prog = SimpleNamespace(
+        mcu_type="atmega2560", f_cpu=16_000_000, reset_address=0x0100,
+        functions={
+            0x0100: _fn(0x0100, [0x0100, 0x0102, 0x0104, 0x0106, 0x010A],
+                        callees={0x0200}),
+            0x0200: _fn(0x0200, [0x0200, 0x0202, 0x0204]),
+        },
+        records=records, flash={}, vectors=[],
+    )
+    code = build_heuristic_cpp(prog, f_cpu=16_000_000, user_only=False).code
+    assert "static uint8_t fn_0x0200(uint8_t arg_hi)" in code
+    assert "fn_0x0200(r25)" in code
+    assert "fn_0x0200()" not in code
+
+
+def test_stub_definition_for_excluded_callable():
+    out = _stub_definition(
+        "static uint8_t fn_0x1FE6(uint8_t arg_hi);", 0x1FE6, "библиотека")
+    assert out.startswith(
+        "static uint8_t fn_0x1FE6(uint8_t arg_hi) { /* GUESS stub_body @0x1FE6:")
+    assert out.endswith("return 0; }")
+    out = _stub_definition("static void fn_0x0700(void);", 0x0700, "ядро")
+    assert out.startswith("static void fn_0x0700(void) { /* GUESS stub_body @0x0700:")
 
 
 def test_filter_lifted_code_removes_bodies_and_prototypes():
