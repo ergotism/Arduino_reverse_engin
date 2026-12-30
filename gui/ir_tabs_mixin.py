@@ -36,9 +36,12 @@ from core.mcu_profiles import board_fqbn, get_mcu_profile
 from core.profiler import profile_program
 from gui.widgets.dependencies_dialog import DependenciesDialog
 from core.artifacts import (
+    STAGES,
+    STAGE_ASM_SKELETON,
     STAGE_CPP_HEURISTIC,
     STAGE_CPP_STRICT,
     STAGE_C_SKELETON,
+    STAGE_IR_SKELETON,
     STAGE_MERGED_CPP,
     STAGE_PSEUDO_C,
     STAGE_SKETCH,
@@ -892,14 +895,15 @@ class IrTabsMixin:
         rel = stage_relpath("cpp_strict", self._arduino_project_name())
         return (root / rel).parent if rel else None
 
-    def _variant_for_doc_path(self, doc_path: str) -> str | None:
-        """Вариант по пути документа дерева проекта.
+    def _doc_stage(self, doc_path: str) -> str | None:
+        """Каноническая стадия файла документа дерева проекта или None.
 
-        Канонические файлы стадий в каталоге скетча (strict.cpp /
-        heuristic.cpp / merged.cpp / c_skeleton.c / pseudo.c / <проект>.ino)
-        мапятся на варианты; любой другой .ino напрямую в каталоге скетча —
-        тоже скетч. Иначе None (не файл варианта; reconstructed.cpp — обычный
-        документ, не трек).
+        Канонические файлы стадий (strict.cpp / heuristic.cpp / merged.cpp /
+        c_skeleton.c / pseudo.c / <проект>.ino / asm_skeleton.asm /
+        ir_skeleton.txt / disasm/firmware.asm) мапятся на стадии
+        core.artifacts; любой другой .ino напрямую в каталоге скетча —
+        тоже стадия sketch. Иначе None (не файл стадии; reconstructed.cpp —
+        обычный документ, не трек).
         """
         root = self._project_root()
         if root is None or not doc_path:
@@ -908,22 +912,14 @@ class IrTabsMixin:
             target = Path(doc_path).resolve()
         except OSError:
             return None
-        stages = (
-            (STAGE_CPP_STRICT, "strict"),
-            (STAGE_CPP_HEURISTIC, "heuristic"),
-            (STAGE_MERGED_CPP, "merged"),
-            (STAGE_C_SKELETON, "c_skeleton"),
-            (STAGE_PSEUDO_C, "pseudo"),
-            (STAGE_SKETCH, "sketch"),
-        )
         project_name = self._arduino_project_name()
-        for stage, variant in stages:
+        for stage in STAGES:
             rel = stage_relpath(stage, project_name)
             if not rel:
                 continue
             try:
                 if (root / rel).resolve() == target:
-                    return variant
+                    return stage
             except OSError:
                 continue
         sketch_dir = self._project_sketch_dir()
@@ -936,8 +932,23 @@ class IrTabsMixin:
         if not same_dir:
             return None
         if target.suffix == ".ino":
-            return "sketch"
+            return STAGE_SKETCH
         return None
+
+    def _variant_for_doc_path(self, doc_path: str) -> str | None:
+        """Вариант компиляции по пути документа дерева проекта.
+
+        Стадии C++-треков и скетч мапятся на варианты; стадии скелетов
+        (asm_skeleton / ir_skeleton) и asm — не варианты компиляции → None.
+        """
+        return {
+            STAGE_CPP_STRICT: "strict",
+            STAGE_CPP_HEURISTIC: "heuristic",
+            STAGE_MERGED_CPP: "merged",
+            STAGE_C_SKELETON: "c_skeleton",
+            STAGE_PSEUDO_C: "pseudo",
+            STAGE_SKETCH: "sketch",
+        }.get(self._doc_stage(doc_path) or "")
 
     def _current_variant_editor(self):
         """(variant, editor) текущей открытой страницы или (None, None).
@@ -1665,6 +1676,127 @@ class IrTabsMixin:
         self.statusBar().showMessage(f"Сохранено: {path}")
         self._refresh_project_files()
 
+    def _doc_kind_buttons(self, kind: str | None, editor=None) -> list:
+        """Кнопки специфичного функционала прямо на вкладке-файле дерева.
+
+        Функционал представления доступен при открытии его вкладки, а не
+        только через тулбар/pool-страницу: скетч — анализ/сгенерировать/
+        собрать/проверить; IR-скелет — весь набор его pool-страницы
+        (построить + все треки + перегенерация); ASM-скелет — построить и
+        перегенерировать; треки C++ — перегенерировать/скомпилировать/
+        проверить синтаксис/запустить. Обычные файлы — без кнопок.
+        """
+        def _btn(text_key, slot, tip_key=None):
+            b = QPushButton(tr(text_key))
+            b.setStyleSheet("padding: 1px 6px; font-size: 11px;")
+            if tip_key:
+                b.setToolTip(tr(tip_key))
+            b.clicked.connect(slot)
+            return b
+
+        if kind == STAGE_SKETCH:
+            def _compile(_=False):
+                # Текст документ-вкладки — источник правды для сборки:
+                # синхронизируем pool-редактор перед компиляцией (как
+                # action_compile_current_variant для sketch).
+                self._adopt_doc_editor_text("sketch", editor)
+                self.action_arduino_compile()
+
+            def _check(_=False):
+                self._adopt_doc_editor_text("sketch", editor)
+                self.action_check_current_syntax()
+
+            return [
+                _btn("btn_arduino_evidence",
+                     lambda _=False: self.action_arduino_evidence(),
+                     "tip_arduino_tab"),
+                _btn("btn_arduino_generate",
+                     lambda _=False: self.action_arduino_generate(),
+                     "tip_arduino_tab"),
+                _btn("btn_arduino_compile", _compile, "tip_arduino_tab"),
+                _btn("btn_verify_current", _check, "tip_compile_current"),
+            ]
+        if kind == STAGE_IR_SKELETON:
+            return [
+                _btn("btn_build_skeletons",
+                     lambda _=False: self.action_build_skeletons(IR_SKELETON_TAB),
+                     "tip_ir_skeleton"),
+                _btn("btn_cpp_strict_track",
+                     lambda _=False: self.action_show_strict_track(),
+                     "tip_cpp_strict_track"),
+                _btn("btn_cpp_heuristic_track",
+                     lambda _=False: self.action_show_heuristic_track(),
+                     "tip_cpp_heuristic_track"),
+                _btn("btn_pseudo_c_track",
+                     lambda _=False: self.action_show_pseudo_c_track(),
+                     "tip_pseudo_c_track"),
+                _btn("btn_c_skeleton",
+                     lambda _=False: self.action_show_c_skeleton_track(),
+                     "tip_c_skeleton_track"),
+                _btn("btn_merged_track",
+                     lambda _=False: self.action_show_merged_track(),
+                     "tip_merged_track"),
+                _btn("btn_regen_stage",
+                     lambda _=False: self.action_regenerate_stage(STAGE_IR_SKELETON),
+                     "tip_regen_stage"),
+            ]
+        if kind == STAGE_ASM_SKELETON:
+            return [
+                _btn("btn_build_skeletons",
+                     lambda _=False: self.action_build_skeletons(ASM_SKELETON_TAB),
+                     "tip_asm_skeleton"),
+                _btn("btn_regen_stage",
+                     lambda _=False: self.action_regenerate_stage(STAGE_ASM_SKELETON),
+                     "tip_regen_stage"),
+            ]
+        if kind in (STAGE_CPP_STRICT, STAGE_CPP_HEURISTIC, STAGE_PSEUDO_C,
+                    STAGE_C_SKELETON, STAGE_MERGED_CPP):
+            return [
+                _btn("btn_regen_stage",
+                     lambda _=False, s=kind: self.action_regenerate_stage(s),
+                     "tip_regen_stage"),
+                _btn("tbtn_compile_current",
+                     lambda _=False: self.action_compile_current_variant(),
+                     "tip_compile_current"),
+                _btn("btn_check_syntax",
+                     lambda _=False: self.action_check_current_syntax()),
+                _btn("tbtn_run",
+                     lambda _=False: self.action_run_current_variant()),
+            ]
+        return []
+
+    def _make_doc_header(self, path: Path, buttons: list, on_save=None) -> QWidget:
+        """Шапка документ-вкладки: имя файла, кнопки функционала её
+        представления (больше трёх уезжают во вторую строку, как на
+        скелетных pool-страницах) и «Сохранить» для редактируемых вкладок."""
+        outer = QWidget()
+        layout = QVBoxLayout(outer)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        row = QHBoxLayout()
+        row.setContentsMargins(4, 2, 4, 2)
+        row.setSpacing(4)
+        name_label = QLabel(path.name)
+        name_label.setToolTip(str(path))
+        row.addWidget(name_label)
+        row.addStretch()
+        for button in buttons[:3]:
+            row.addWidget(button)
+        if on_save is not None:
+            save_btn = QPushButton(tr("btn_save_file"))
+            save_btn.clicked.connect(on_save)
+            row.addWidget(save_btn)
+        layout.addLayout(row)
+        if len(buttons) > 3:
+            extra = QHBoxLayout()
+            extra.setContentsMargins(4, 0, 4, 2)
+            extra.setSpacing(4)
+            for button in buttons[3:]:
+                extra.addWidget(button)
+            extra.addStretch(1)
+            layout.addLayout(extra)
+        return outer
+
     def _open_file_tab(self, path: Path) -> None:
         """Исходный файл проекта — собственная редактируемая вкладка с кнопкой
         «Сохранить» в свой файл. Несколько файлов одного типа (cpp, ino, asm…)
@@ -1696,18 +1828,9 @@ class IrTabsMixin:
             AsmHighlighter(editor.document(), theme_name=theme_name)
         else:
             CppHighlighter(editor.document(), theme_name=theme_name)
-        header = QWidget()
-        header_layout = QHBoxLayout(header)
-        header_layout.setContentsMargins(4, 2, 4, 2)
-        header_layout.setSpacing(4)
-        name_label = QLabel(path.name)
-        name_label.setToolTip(str(path))
-        header_layout.addWidget(name_label)
-        header_layout.addStretch()
-        save_btn = QPushButton(tr("btn_save_file"))
-        save_btn.clicked.connect(
-            lambda _=False, e=editor, p=path: self._save_file_tab(e, p))
-        header_layout.addWidget(save_btn)
+        header = self._make_doc_header(
+            path, self._doc_kind_buttons(self._doc_stage(key), editor),
+            on_save=lambda _=False, e=editor, p=path: self._save_file_tab(e, p))
         page = QWidget()
         page_layout = QVBoxLayout(page)
         page_layout.setContentsMargins(0, 0, 0, 0)
@@ -1751,6 +1874,12 @@ class IrTabsMixin:
         page_layout = QVBoxLayout(page)
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.setSpacing(0)
+        # Файл представления (ir_skeleton.txt и т.п.) — read-only вкладка,
+        # но со своим функционалом в шапке, как у редактируемых вкладок;
+        # обычные документы шапки не получают (как раньше).
+        kind_buttons = self._doc_kind_buttons(self._doc_stage(key), editor)
+        if kind_buttons:
+            page_layout.addWidget(self._make_doc_header(path, kind_buttons))
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)

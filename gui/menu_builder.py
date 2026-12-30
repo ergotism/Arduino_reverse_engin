@@ -18,6 +18,11 @@ def build_menus(win) -> None:
     win.file_menu = menu.addMenu(tr("menu_file"))
     win.act_m_new = win.file_menu.addAction(tr("btn_new_project"), win.action_new_project)
     win.act_m_open_proj = win.file_menu.addAction(tr("btn_open_project"), win.action_open_project)
+    # Недавние проекты (сессия): наполнение — MainWindow._refresh_recent_projects_menu
+    # (вызывается при построении меню, после открытия/сброса списка и retranslate).
+    win.menu_recent_projects = win.file_menu.addMenu(tr("menu_recent_projects"))
+    win._recent_menu_actions = []
+    win._refresh_recent_projects_menu()
     win.act_m_open_hex = win.file_menu.addAction(tr("btn_open_hex"), win.action_open_hex)
     win.act_m_dump = win.file_menu.addAction(tr("btn_dump_mcu"), win.action_dump_mcu)
     win.act_m_flash = win.file_menu.addAction(tr("btn_flash_mcu"), win.action_flash_mcu)
