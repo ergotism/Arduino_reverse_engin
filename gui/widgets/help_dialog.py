@@ -5,7 +5,9 @@
 встроенная справка (HELP_HTML), далее — остальные документы каталога docs/
 (MODULE_REFERENCE.md и пр.). Документы рендерятся лениво при первом открытии
 вкладки (MODULE_REFERENCE.md велик), ссылки .md внутри текста переключают
-вкладки, http(s) уходят во внешний браузер.
+вкладки, http(s) уходят во внешний браузер. Справа от текста каждого
+документа — мини-карта (DocsOverview, аналог карты кода редактора):
+длинные документы по ней листаются щелчком/перетаскиванием.
 """
 from pathlib import Path
 from typing import Optional
@@ -20,10 +22,12 @@ from PySide6.QtWidgets import (
     QTabWidget,
     QTextBrowser,
     QVBoxLayout,
+    QWidget,
 )
 
 from core.docs_viewer import find_docs_dir, list_manual_documents, render_markdown_html
 from core.i18n import tr
+from gui.widgets.docs_overview import DocsOverview
 
 
 HELP_HTML = """
@@ -96,31 +100,38 @@ class HelpDialog(QDialog):
         documents = list_manual_documents(self._docs_dir) if self._docs_dir else []
 
         # Вкладки документов: браузер создаётся сразу, HTML — лениво.
+        # Страница вкладки = браузер + мини-карта документа справа.
         for title, path in documents:
-            browser = QTextBrowser(self.tabs)
+            browser = QTextBrowser()
             browser.setOpenLinks(False)
             browser.anchorClicked.connect(self._on_anchor_clicked)
             browser.setProperty("doc_path", str(path))
             browser.setProperty("loaded", False)
-            self.tabs.addTab(browser, _tab_label(title))
+            page = self._make_doc_page(browser)
+            page.setProperty("doc_path", str(path))
+            self.tabs.addTab(page, _tab_label(title))
 
         # Краткая встроенная справка — сразу после руководства.
-        brief = QTextBrowser(self.tabs)
+        brief = QTextBrowser()
         brief.setOpenLinks(False)
         brief.anchorClicked.connect(self._on_anchor_clicked)
         brief.setProperty("doc_path", "")
         brief.setProperty("loaded", True)
         brief.setHtml(HELP_HTML)
+        brief_page = self._make_doc_page(brief)
+        brief_page.setProperty("doc_path", "")
         brief_index = 1 if documents else 0
-        self.tabs.insertTab(brief_index, brief, tr("help_tab_brief"))
+        self.tabs.insertTab(brief_index, brief_page, tr("help_tab_brief"))
 
         if not documents:
-            note = QTextBrowser(self.tabs)
+            note = QTextBrowser()
             note.setOpenLinks(False)
             note.setProperty("doc_path", "")
             note.setProperty("loaded", True)
             note.setHtml("<p>%s</p>" % tr("help_no_docs"))
-            self.tabs.addTab(note, tr("help_no_docs_tab"))
+            note_page = self._make_doc_page(note)
+            note_page.setProperty("doc_path", "")
+            self.tabs.addTab(note_page, tr("help_no_docs_tab"))
 
         # Поиск по текущей вкладке + кнопка папки docs.
         row = QHBoxLayout()
@@ -151,9 +162,23 @@ class HelpDialog(QDialog):
 
     # -- внутреннее -----------------------------------------------------
 
+    def _make_doc_page(self, browser: QTextBrowser) -> QWidget:
+        """Страница вкладки справки: текст документа + мини-карта справа."""
+        page = QWidget(self.tabs)
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(browser, 1)
+        layout.addWidget(DocsOverview(browser, page))
+        return page
+
     def current_browser(self) -> Optional[QTextBrowser]:
         widget = self.tabs.currentWidget()
-        return widget if isinstance(widget, QTextBrowser) else None
+        if isinstance(widget, QTextBrowser):
+            return widget
+        if widget is not None:
+            return widget.findChild(QTextBrowser)
+        return None
 
     def _find_in_current(self) -> None:
         browser = self.current_browser()
