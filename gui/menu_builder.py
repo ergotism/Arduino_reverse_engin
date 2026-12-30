@@ -143,5 +143,5 @@ def build_menus(win) -> None:
     win.act_m_settings = menu.addAction(tr("menu_settings"), win.open_settings)
     win.act_m_help = menu.addAction(tr("menu_help"), win.open_help)
     win.act_m_help.setShortcut("F1")
-    win.act_m_help_ref = menu.addAction(
-        tr("menu_help_ref"), lambda: win.open_help("MODULE_REFERENCE.md"))
+    # Отдельного пункта «Справочник модулей» в меню больше нет: MODULE_REFERENCE.md
+    # открывается вкладкой внутри «Справки» (все документы docs/ — там).
