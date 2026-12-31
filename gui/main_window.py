@@ -36,6 +36,7 @@ from core.backends.base_backend import BaseBackend
 from core.backends.registry import default_backend_registry
 from core.behavioral_verifier import BehavioralVerifier
 from core.config_manager import config
+from core.version import __version__
 from core.cpp_compiler import CppCompiler, stale_build_reason
 from core.emulator.emulator_engine import EmulatorEngine
 from core.git_tracker import ProjectGitTracker
@@ -65,6 +66,7 @@ from gui.widgets.problems_dock import ProblemsDockWidget
 from gui.widgets.terminal_dock import TerminalDockWidget
 from gui.widgets.debug_monitor_dock import DebugMonitorDockWidget
 from gui.widgets.graph_widget import GraphWidget
+from gui.widgets.about_dialog import AboutDialog
 from gui.widgets.help_dialog import HelpDialog
 from gui.widgets.hex_entropy_widget import HexEntropyWidget
 from gui.widgets.serial_dock import SerialDockWidget
@@ -76,7 +78,7 @@ from gui.worker_results import WorkerResultsMixin
 class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QMainWindow):
     def __init__(self, toolchain: ToolchainPaths | None = None, workspace_dir: str | Path | None = None):
         super().__init__()
-        self.setWindowTitle(tr("app_title"))
+        self.setWindowTitle(f"{tr('app_title')} · v{__version__}")
         self.setWindowIcon(create_app_icon(128))
         self.resize(1380, 860)
 
@@ -923,7 +925,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def retranslate_ui(self) -> None:
         """Обновляет все видимые тексты главного окна и доков без перезапуска."""
-        self.setWindowTitle(tr("app_title"))
+        self.setWindowTitle(f"{tr('app_title')} · v{__version__}")
 
         self.file_menu.setTitle(tr("menu_file"))
         self.act_m_new.setText(tr("btn_new_project"))
@@ -968,6 +970,7 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
         self.act_m_settings.setText(tr("menu_settings"))
         self.act_m_help.setText(tr("menu_help"))
+        self.act_m_about.setText(tr("menu_about"))
 
         self.act_t_disasm.setText(tr("tbtn_disasm"))
         self.act_t_static.setText(tr("tbtn_static"))
@@ -1156,6 +1159,10 @@ class MainWindow(AsmViewMixin, IrTabsMixin, PinListMixin, WorkerResultsMixin, QM
 
     def open_help(self, doc_name=None):
         dlg = HelpDialog(self, initial_doc=doc_name)
+        dlg.exec()
+
+    def open_about(self):
+        dlg = AboutDialog(self)
         dlg.exec()
 
     def action_new_project(self):

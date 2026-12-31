@@ -2,7 +2,7 @@
 
 <!-- Сгенерировано tools/gen_module_docs.py. Не править вручную: после изменения кода выполните `python tools/gen_module_docs.py` и закоммитьте результат. -->
 
-Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 141. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
+Покрытие: `main.py`, пакеты `core/`, `gui/`, `tools/` — модулей: 143. По каждому модулю: докстринг, константы верхнего уровня, классы с методами и функции с сигнатурами. Человеческое руководство — в [мануале](MANUAL.md); здесь — только структура кода, без интерпретаций.
 
 ## `core`
 
@@ -4648,7 +4648,7 @@ Compare observed scalar channels by name (or an explicit name mapping).
 
 ## `core.i18n`
 
-Константы модуля: `TRANSLATIONS = {'en': {'act_asm_skeleton': 'ASM Skeleton', 'act_ir_skeleton': 'IR Skeleton',…`
+Константы модуля: `TRANSLATIONS = {'en': {'about_version': 'Version: {version}', 'act_asm_skeleton': 'ASM Skele…`
 
 ### Функция `tr(key: str) -> str`
 
@@ -5485,6 +5485,29 @@ main = функция, вызываемая из reset хвостом, либо 
 
 Собирает скетч из merged-тел и выносит метку готовности.
 
+## `core.version`
+
+> Модуль:
+> Версия приложения — единственный источник правды.
+>
+> pyproject.toml берёт её динамически (tool.setuptools.dynamic), заголовок
+> окна, splash-экран, диалог «О программе» и первая строка лога — отсюда же.
+> Никаких вторых копий: splash раньше показывал захардкоженный v1.0.0 при
+> pyproject 0.1.0.
+>
+> Релиз: убрать суффикс .devN (версия станет ровно X.Y.Z), переписать
+> секцию «Не выпущено» в docs/CHANGELOG.md в релизную с датой, поставить
+> тег vX.Y.Z и создать GitHub Release. Между релизами разработка идёт
+> к следующему минору с суффиксом .dev0 (PEP 440): после v1.0.0 — 1.1.0.dev0.
+
+### Функция `version_info() -> tuple[int, int, int]`
+
+(major, minor, patch) из __version__; (0, 0, 0) при непарсибельном значении.
+
+### Функция `is_dev_build() -> bool`
+
+True для промежуточных сборок между релизами (суффикс .devN).
+
 ## `gui`
 
 ## `gui.asm_view_mixin`
@@ -5996,6 +6019,8 @@ HEX-файл → страница HEX: инспектор бинарника п�
 
 #### Метод `open_help(self, doc_name=None)`
 
+#### Метод `open_about(self)`
+
 #### Метод `action_new_project(self)`
 
 #### Метод `action_open_project(self)`
@@ -6270,6 +6295,20 @@ ASM-текст ELF-секций через objdump-бэкенд по архит�
 ### Функция `apply_theme(target, theme_name: str='dark')`
 
 ## `gui.widgets`
+
+## `gui.widgets.about_dialog`
+
+> Модуль:
+> Диалог «О программе»: версия приложения и окружение.
+>
+> Версия — из единственного источника (core.version.__version__); те же
+> строки Python/Qt полезны в багрепортах («какая версия и на чём собран»).
+
+### Класс `AboutDialog(QDialog)`
+
+Краткая карточка приложения: имя, версия, описание, Python/Qt.
+
+#### Метод `__init__(self, parent=None)`
 
 ## `gui.widgets.agent_review_dialog`
 

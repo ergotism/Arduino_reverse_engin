@@ -755,6 +755,34 @@ def test_recent_projects_menu_and_restore_session(
         win.deleteLater()
 
 
+def test_about_dialog_and_window_title_carry_version(tmp_path: Path) -> None:
+    """Версия из core.version видна в заголовке окна и в «О программе»."""
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    try:
+        from PySide6.QtWidgets import QApplication, QLabel
+        from gui.main_window import MainWindow
+        from gui.widgets.about_dialog import AboutDialog
+    except ImportError as exc:  # libGL и т.п.
+        pytest.skip(f"Qt недоступен: {exc}")
+    QApplication.instance() or QApplication([])
+    from core.version import __version__
+
+    win = MainWindow(workspace_dir=tmp_path)
+    try:
+        assert __version__ in win.windowTitle()
+        assert win.act_m_about is not None
+        dlg = AboutDialog(win)
+        try:
+            texts = [w.text() for w in dlg.findChildren(QLabel)]
+            assert any(__version__ in t for t in texts)
+        finally:
+            dlg.close()
+            dlg.deleteLater()
+    finally:
+        win.close()
+        win.deleteLater()
+
+
 # ----------------------------------------------------------------------- logging
 
 def test_log_setup_writes_file_and_is_idempotent(tmp_path: Path, monkeypatch) -> None:

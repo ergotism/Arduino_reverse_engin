@@ -10,6 +10,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, QPoint
 from PySide6.QtGui import QColor
 
+from core.version import __version__
+
 
 class AppSplashScreen(QWidget):
     def __init__(self, parent=None):
@@ -74,7 +76,7 @@ class AppSplashScreen(QWidget):
         top_layout = QHBoxLayout()
         self.lbl_badge = QLabel("⚡ MCU RECONSTRUCTION IDE", self.container)
         self.lbl_badge.setStyleSheet("color: #0EA5E9; font-size: 11px; font-weight: 800; letter-spacing: 1px;")
-        self.lbl_version = QLabel("v1.0.0", self.container)
+        self.lbl_version = QLabel(f"v{__version__}", self.container)
         self.lbl_version.setStyleSheet("color: #64748B; font-size: 11px; font-weight: 600;")
         top_layout.addWidget(self.lbl_badge)
         top_layout.addStretch()

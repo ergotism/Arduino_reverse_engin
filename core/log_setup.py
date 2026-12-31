@@ -10,9 +10,12 @@
 from __future__ import annotations
 
 import logging
+import platform
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Optional, Union
+
+from core.version import __version__
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_LOG_PATH = ROOT_DIR / "logs" / "mcu_ide.log"
@@ -53,6 +56,9 @@ def setup_logging(log_path: Union[str, Path, None] = None, *,
     root.setLevel(_resolve_level(level))
     _CONFIGURED_PATH = path
     logging.getLogger(__name__).info("Лог поднят: %s", path)
+    logging.getLogger(__name__).info(
+        "MCU Reconstruction IDE v%s (Python %s)", __version__,
+        platform.python_version())
     return path
 
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mcu-reconstruction-ide"
-version = "0.1.0"
+dynamic = ["version"]  # источник правды — core/version.py (__version__)
 description = "MCU Reconstruction IDE: reverse engineering AVR firmware into C++ tracks and Arduino sketches"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,9 @@ dev = ["pytest>=7"]
 
 [project.scripts]
 mcu-reconstruction-ide = "main:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "core.version.__version__"}
 
 [tool.setuptools]
 py-modules = ["main"]
